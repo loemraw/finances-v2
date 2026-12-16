@@ -298,7 +298,14 @@ def test_empty_seed_profile_starts_with_zero_assets_and_accounts(
     with httpx.Client(base_url=empty_live_stack.app_url, timeout=10.0) as empty_client:
         health = empty_client.get("/api/health")
         assert health.status_code == 200
-        assert health.json()["status"] == "ok"
+        health_payload = health.json()
+        assert health_payload["status"] == "ok"
+        assert health_payload["head_commit_id"] is None
+        assert health_payload["commit_count"] == 0
+
+        settings_resp = empty_client.get("/api/settings")
+        assert settings_resp.status_code == 200
+        assert settings_resp.json() == []
 
         assets_resp = empty_client.get("/api/assets")
         assert assets_resp.status_code == 200
@@ -431,6 +438,7 @@ def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_
         active_from_all = [a for a in all_accounts if a["status"] == "active"]
         assert [a["id"] for a in active_from_all] == [a["id"] for a in active_accounts]
         assert len(archived_accounts) >= 1
+        assert any(len(a["holdings"]) >= 1 for a in archived_accounts)
 
         active_ids = {a["id"] for a in active_accounts}
         for archived in archived_accounts:
@@ -484,6 +492,7 @@ def test_assets_crud_normalization_null_symbols_and_ledger_history(
     assert get_resp.json() == created
 
     assert client.get("/api/assets/99999999").status_code == 404
+    assert client.get("/api/assets/999999999999999999999999").status_code == 404
 
     # Multiple assets with null symbol (omitted, explicit null, blank) are all allowed.
     shared_name = _next_tag("RealProperty")
@@ -975,8 +984,10 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
     assert acct_id in all_ids
     assert client.get(f"/api/accounts/{acct_id}").status_code == 200
 
-    # Setting status="archived" again is idempotent and preserves archived_at across seconds.
+    # Setting status="archived" again is idempotent, preserves archived_at across
+    # seconds, and does not append a spurious 0-patch ledger commit.
     time.sleep(1.1)
+    prev_head = _head_commit_id(client)
     rearchive_resp = client.patch(
         f"/api/accounts/{acct_id}",
         json={"status": "archived", "reason": "Idempotent archive"},
@@ -984,6 +995,7 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
     assert rearchive_resp.status_code == 200
     assert rearchive_resp.json()["status"] == "archived"
     assert rearchive_resp.json()["archived_at"] == original_archived_at
+    assert _head_commit_id(client) == prev_head
 
     # Unarchive clears archived_at and restores account to default GET /api/accounts.
     prev_head = _head_commit_id(client)
@@ -999,11 +1011,13 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
 
     assert acct_id in {a["id"] for a in client.get("/api/accounts").json()}
 
-    # Idempotent active -> active keeps archived_at=None.
+    # Idempotent active -> active keeps archived_at=None with no spurious commit.
+    prev_head = _head_commit_id(client)
     re_active = client.patch(f"/api/accounts/{acct_id}", json={"status": "active"})
     assert re_active.status_code == 200
     assert re_active.json()["status"] == "active"
     assert re_active.json()["archived_at"] is None
+    assert _head_commit_id(client) == prev_head
 
     # Hard DELETE is forbidden (405 Method Not Allowed) and leaves account intact.
     prev_head = _head_commit_id(client)
@@ -1012,8 +1026,9 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
     assert _head_commit_id(client) == prev_head
     assert client.get(f"/api/accounts/{acct_id}").status_code == 200
 
-    # Missing account -> 404.
+    # Missing account (including out-of-SQLite-int64-range ID) -> 404.
     assert client.get("/api/accounts/99999999").status_code == 404
+    assert client.get("/api/accounts/999999999999999999999999").status_code == 404
     assert (
         client.patch("/api/accounts/99999999", json={"name": "Nope"}).status_code == 404
     )
@@ -1502,6 +1517,9 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
     assert _has_patch(
         s0_commit, tables=SNAPSHOT_TABLES, op="insert", row_pk=snap_s0["id"]
     )
+    assert not _has_patch(
+        s0_commit, tables=HOLDING_TABLES, op="update", row_pk=holding_id
+    )
 
     h = _current_holding()
     assert h["quantity"] == "10.5"
@@ -1766,6 +1784,10 @@ def test_snapshots_query_filtering_limit_and_error_cases(client: httpx.Client) -
         {"start": "not-a-time"},
         {"end": "2026-01-02T08:00:00"},
         {"end": "2026-01-02"},
+        {"start": "9999-12-31T23:59:59-08:00"},
+        {"start": "0001-01-01T00:00:00+08:00"},
+        {"end": "9999-12-31T23:59:59-08:00"},
+        {"end": "0001-01-01T00:00:00+08:00"},
         {"start": "2026-01-04T08:00:00Z", "end": "2026-01-02T08:00:00Z"},
         # Cross-timezone start (13:00Z) > end (12:00Z)
         {"start": "2026-01-02T05:00:00-08:00", "end": "2026-01-02T12:00:00Z"},
@@ -2146,6 +2168,8 @@ def test_timestamp_normalization_and_validation(client: httpx.Client) -> None:
         "   ",
         "not-a-timestamp",
         "2026-02-30T00:00:00Z",
+        "9999-12-31T23:59:59-08:00",  # UTC overflow
+        "0001-01-01T00:00:00+08:00",  # UTC underflow
     ]
     prev_head = _head_commit_id(client)
     for bad_ts in invalid_timestamps:
@@ -2158,31 +2182,41 @@ def test_timestamp_normalization_and_validation(client: httpx.Client) -> None:
 
     other_asset = _create_asset(client, name=_next_tag("TsAssetTwo"))
     prev_head = _head_commit_id(client)
-    assert (
-        client.post(
-            f"/api/accounts/{acct_id}/holdings",
-            json={
-                "asset_id": other_asset["id"],
-                "quantity": "1",
-                "as_of": "2026-12-16T08:00:00",
-            },
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            "/api/accounts",
-            json={
-                "name": _next_tag("BadInitTs"),
-                "initial_holdings": [
-                    {
-                        "asset_id": other_asset["id"],
-                        "quantity": "1",
-                        "as_of": "2026-12-16",
-                    }
-                ],
-            },
-        ).status_code
-        == 422
-    )
+    for bad_ts in (
+        "2026-12-16T08:00:00",
+        "9999-12-31T23:59:59-08:00",
+        "0001-01-01T00:00:00+08:00",
+    ):
+        assert (
+            client.post(
+                f"/api/accounts/{acct_id}/holdings",
+                json={
+                    "asset_id": other_asset["id"],
+                    "quantity": "1",
+                    "as_of": bad_ts,
+                },
+            ).status_code
+            == 422
+        )
+    for bad_ts in (
+        "2026-12-16",
+        "9999-12-31T23:59:59-08:00",
+        "0001-01-01T00:00:00+08:00",
+    ):
+        assert (
+            client.post(
+                "/api/accounts",
+                json={
+                    "name": _next_tag("BadInitTs"),
+                    "initial_holdings": [
+                        {
+                            "asset_id": other_asset["id"],
+                            "quantity": "1",
+                            "as_of": bad_ts,
+                        }
+                    ],
+                },
+            ).status_code
+            == 422
+        )
     assert _head_commit_id(client) == prev_head
