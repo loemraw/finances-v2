@@ -3163,7 +3163,12 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
         json={
             "splits": [
                 {"id": c1["id"], "amount_cents": -7000, "category_id": cat2["id"]},
-                {"amount_cents": -3000, "category_id": cat1["id"]},
+                {
+                    "amount_cents": -3000,
+                    "category_id": cat1["id"],
+                    "note": "Child 3 note",
+                    "tag_ids": [tag1["id"]],
+                },
             ],
             "reason": "Adjust split and drop transfer leg",
         },
@@ -3184,6 +3189,48 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
     assert updated_c1["payee"] == "KeepChildPayee"
     assert updated_c1["reviewed"] is True
     assert new_c3["id"] not in {c1["id"], c2["id"]}
+    assert new_c3["note"] == "Child 3 note"
+    assert [t["id"] for t in new_c3["tags"]] == [tag1["id"]]
+
+    # Exact idempotent no-op re-split across second boundary -> 200, 0 commits, updated_at unchanged!
+    time.sleep(1.1)
+    prev_head = _head_commit_id(client)
+    noop_resplit = client.put(
+        f"/api/transactions/{parent['id']}/splits",
+        json={
+            "splits": [
+                {
+                    "id": updated_c1["id"],
+                    "amount_cents": updated_c1["amount_cents"],
+                    "category_id": updated_c1["category_id"],
+                    "payee": updated_c1["payee"],
+                    "note": updated_c1["note"],
+                    "reviewed": updated_c1["reviewed"],
+                    "is_transfer": updated_c1["is_transfer"],
+                    "tag_ids": [t["id"] for t in updated_c1["tags"]],
+                },
+                {
+                    "id": new_c3["id"],
+                    "amount_cents": new_c3["amount_cents"],
+                    "category_id": new_c3["category_id"],
+                    "payee": new_c3["payee"],
+                    "note": new_c3["note"],
+                    "reviewed": new_c3["reviewed"],
+                    "is_transfer": new_c3["is_transfer"],
+                    "tag_ids": [t["id"] for t in new_c3["tags"]],
+                },
+            ],
+            "reason": "Idempotent no-op resplit",
+        },
+    )
+    assert noop_resplit.status_code == 200, noop_resplit.text
+    noop_sp = noop_resplit.json()
+    _assert_transaction_shape(noop_sp)
+    assert _head_commit_id(client) == prev_head
+    assert noop_sp["updated_at"] == sp2["updated_at"]
+    assert [c["updated_at"] for c in noop_sp["splits"]] == [
+        c["updated_at"] for c in sp2["splits"]
+    ]
 
     c2_after = client.get(f"/api/transactions/{c2['id']}").json()
     assert c2_after["deleted_at"] is not None
@@ -3461,6 +3508,13 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
             "transfer_account_id": acct_b["id"],
             "date": "2026-04-12",
             "amount_cents": 0,
+        },
+        # Same-currency MIN_INT64 where negated counterpart_amount_cents overflows int64 max
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_b["id"],
+            "date": "2026-04-12",
+            "amount_cents": INT64_MIN,
         },
         # Explicit is_transfer=False
         {
@@ -3987,11 +4041,30 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     uncat_data = c.get("/api/transactions", params={"uncategorized": "true"}).json()
     _assert_transaction_list_shape(uncat_data)
     uncat_ids = {i["id"] for i in uncat_data["items"]}
-    assert txs["uncat"]["id"] in uncat_ids
-    assert all(i["category_id"] is None for i in uncat_data["items"])
+    assert uncat_ids == {txs["uncat"]["id"]}
     assert _ids({"uncategorized": "true", "transfer_status": "none"}) == {
         txs["uncat"]["id"]
     }
+    not_uncat_data = c.get(
+        "/api/transactions", params={"uncategorized": "false"}
+    ).json()
+    _assert_transaction_list_shape(not_uncat_data)
+    not_uncat_ids = {i["id"] for i in not_uncat_data["items"]}
+    assert txs["uncat"]["id"] not in not_uncat_ids
+    assert {
+        txs["groceries"]["id"],
+        txs["dining_pending"]["id"],
+        txs["salary"]["id"],
+        txs["excluded_cat"]["id"],
+        txs["eur_expense"]["id"],
+        txs["eur_refund"]["id"],
+        txs["child_groc"]["id"],
+        txs["child_reimb"]["id"],
+    }.issubset(not_uncat_ids)
+    assert all(
+        i["category_id"] is not None or i["is_transfer"]
+        for i in not_uncat_data["items"]
+    )
 
     # tag_id repeatable + tag_match all vs any
     assert _ids([("tag_id", tags["work"]["id"])]) == {
@@ -4138,6 +4211,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         {"limit": 0},
         {"limit": 201},
         {"offset": -1},
+        {"offset": 999999999999999999999999},
     ]
     for params in invalid_queries:
         resp = c.get("/api/transactions", params=params)
