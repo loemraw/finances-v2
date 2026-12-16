@@ -2,32 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, HTTPException, Query
 
-from ..config import Settings
 from ..schemas import HealthOut, LedgerCommitOut, SettingOut, SettingUpdateIn
 from ..services import system
+from .accounts import router as accounts_router
+from .deps import AppSettings, DbSession, get_app_settings, get_db
+
+__all__ = ["AppSettings", "DbSession", "get_app_settings", "get_db", "router"]
 
 router = APIRouter(prefix="/api")
-
-
-def get_db(request: Request) -> Iterator[Session]:
-    factory = request.app.state.session_factory
-    with factory() as session:
-        yield session
-
-
-def get_app_settings(request: Request) -> Settings:
-    settings: Settings = request.app.state.settings
-    return settings
-
-
-DbSession = Annotated[Session, Depends(get_db)]
-AppSettings = Annotated[Settings, Depends(get_app_settings)]
 
 
 @router.get("/health", response_model=HealthOut, tags=["system"])
@@ -55,3 +41,6 @@ def history_commits(
     table_name: Annotated[str | None, Query()] = None,
 ) -> list[LedgerCommitOut]:
     return system.list_ledger_commits(db, limit=limit, table_name=table_name)
+
+
+router.include_router(accounts_router)
