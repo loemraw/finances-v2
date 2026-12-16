@@ -149,18 +149,16 @@ class Transaction(Base):
         Integer,
         ForeignKey("account.id", name="fk_transaction_account_id"),
         nullable=False,
-        index=True,
     )
     parent_transaction_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("transaction.id", name="fk_transaction_parent_transaction_id"),
         nullable=True,
-        index=True,
     )
     is_split_parent: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("0")
     )
-    date: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    date: Mapped[str] = mapped_column(String(10), nullable=False)
     amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     currency: Mapped[str] = mapped_column(
         String(3), nullable=False, default="USD", server_default=text("'USD'")

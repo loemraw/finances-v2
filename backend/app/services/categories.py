@@ -136,7 +136,7 @@ def create_category_group(
 ) -> CategoryGroupOut:
     dup = session.scalar(
         select(CategoryGroup.id)
-        .where(func.lower(CategoryGroup.name) == payload.name.lower())
+        .where(func.lower(CategoryGroup.name) == func.lower(payload.name))
         .limit(1)
     )
     if dup is not None:
@@ -207,11 +207,11 @@ def update_category_group(
         else group.status
     )
 
-    if next_name.lower() != group.name.lower():
+    if next_name != group.name:
         dup = session.scalar(
             select(CategoryGroup.id)
             .where(
-                func.lower(CategoryGroup.name) == next_name.lower(),
+                func.lower(CategoryGroup.name) == func.lower(next_name),
                 CategoryGroup.id != group_id,
             )
             .limit(1)
@@ -299,7 +299,7 @@ def create_category(
         select(Category.id)
         .where(
             Category.group_id == payload.group_id,
-            func.lower(Category.name) == payload.name.lower(),
+            func.lower(Category.name) == func.lower(payload.name),
         )
         .limit(1)
     )
@@ -394,12 +394,12 @@ def update_category(
             f"Cannot activate category while its group {target_group.id} is archived"
         )
 
-    if next_group_id != category.group_id or next_name.lower() != category.name.lower():
+    if next_group_id != category.group_id or next_name != category.name:
         dup = session.scalar(
             select(Category.id)
             .where(
                 Category.group_id == next_group_id,
-                func.lower(Category.name) == next_name.lower(),
+                func.lower(Category.name) == func.lower(next_name),
                 Category.id != category_id,
             )
             .limit(1)
@@ -453,7 +453,7 @@ def list_tags(session: Session, *, include_archived: bool = False) -> list[TagOu
 
 def create_tag(session: Session, payload: TagCreateIn, *, actor: str = "user") -> TagOut:
     dup = session.scalar(
-        select(Tag.id).where(func.lower(Tag.name) == payload.name.lower()).limit(1)
+        select(Tag.id).where(func.lower(Tag.name) == func.lower(payload.name)).limit(1)
     )
     if dup is not None:
         raise ConflictError(f"Tag {payload.name!r} already exists")
@@ -512,10 +512,10 @@ def update_tag(
         else tag.status
     )
 
-    if next_name.lower() != tag.name.lower():
+    if next_name != tag.name:
         dup = session.scalar(
             select(Tag.id)
-            .where(func.lower(Tag.name) == next_name.lower(), Tag.id != tag_id)
+            .where(func.lower(Tag.name) == func.lower(next_name), Tag.id != tag_id)
             .limit(1)
         )
         if dup is not None:

@@ -25,8 +25,7 @@ from ..schemas import (
     HoldingUpdateIn,
 )
 from ..validation import (
-    MAX_INT64,
-    MIN_INT64,
+    in_int64_range,
     normalize_reason,
     normalize_utc_timestamp,
     utc_now_iso,
@@ -37,8 +36,7 @@ _UNIQUE_ASSET_SYMBOL_ERR = "UNIQUE constraint failed: asset.symbol"
 _UNIQUE_HOLDING_ACCOUNT_ASSET_ERR = "UNIQUE constraint failed: holding.account_id, holding.asset_id"
 
 
-def _in_int64_range(value: int) -> bool:
-    return MIN_INT64 <= value <= MAX_INT64
+_in_int64_range = in_int64_range
 
 
 def _is_unique_violation(exc: IntegrityError, constraint_fragment: str) -> bool:

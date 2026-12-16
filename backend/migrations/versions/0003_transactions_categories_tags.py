@@ -206,14 +206,6 @@ def upgrade() -> None:
                 name="ck_transaction_deleted_with_parent",
             ),
         )
-        op.create_index("ix_transaction_account_id", "transaction", ["account_id"], unique=False)
-        op.create_index(
-            "ix_transaction_parent_transaction_id",
-            "transaction",
-            ["parent_transaction_id"],
-            unique=False,
-        )
-        op.create_index("ix_transaction_date", "transaction", ["date"], unique=False)
         op.create_index("ix_transaction_category_id", "transaction", ["category_id"], unique=False)
         op.create_index("ix_transaction_deleted_at", "transaction", ["deleted_at"], unique=False)
         op.create_index(

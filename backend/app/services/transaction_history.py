@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from ..ledger import LedgerCommit, LedgerPatch, compute_patch_diff
@@ -199,15 +199,14 @@ def get_transaction_history(
 
     tx_pk = str(transaction_id)
     tx_row = session.get(Transaction, transaction_id)
-    root_patches_exist = (
-        session.scalar(
-            select(LedgerPatch.id)
+    root_patches = list(
+        session.scalars(
+            select(LedgerPatch)
             .where(LedgerPatch.table_name == "transaction", LedgerPatch.row_pk == tx_pk)
-            .limit(1)
-        )
-        is not None
+            .order_by(LedgerPatch.id.asc())
+        ).all()
     )
-    if tx_row is None and not root_patches_exist:
+    if tx_row is None and not root_patches:
         raise NotFoundError(f"Transaction {transaction_id} not found")
 
     current_child_ids = set(
@@ -215,51 +214,75 @@ def get_transaction_history(
             select(Transaction.id).where(Transaction.parent_transaction_id == transaction_id)
         ).all()
     )
-    historical_child_pks = session.scalars(
-        select(LedgerPatch.row_pk).where(
-            LedgerPatch.table_name == "transaction",
-            or_(
-                func.json_extract(LedgerPatch.before_json, "$.parent_transaction_id")
-                == transaction_id,
-                func.json_extract(LedgerPatch.after_json, "$.parent_transaction_id")
-                == transaction_id,
-            ),
-        )
-    ).all()
+
+    ever_was_split_parent = (tx_row is not None and tx_row.is_split_parent) or bool(
+        current_child_ids
+    )
+    root_is_split_child = tx_row.parent_transaction_id is not None if tx_row is not None else False
+    if not ever_was_split_parent or tx_row is None:
+        for patch in reversed(root_patches):
+            for raw_json in (patch.after_json, patch.before_json):
+                if not raw_json:
+                    continue
+                snap = json.loads(raw_json)
+                if snap.get("is_split_parent"):
+                    ever_was_split_parent = True
+                if tx_row is None and snap.get("parent_transaction_id") is not None:
+                    root_is_split_child = True
+
     child_ids: set[int] = set(current_child_ids)
-    for pk in historical_child_pks:
-        try:
-            child_ids.add(int(pk))
-        except ValueError:
-            continue
+    if ever_was_split_parent:
+        historical_child_pks = session.scalars(
+            select(LedgerPatch.row_pk).where(
+                LedgerPatch.table_name == "transaction",
+                or_(
+                    func.json_extract(LedgerPatch.before_json, "$.parent_transaction_id")
+                    == transaction_id,
+                    func.json_extract(LedgerPatch.after_json, "$.parent_transaction_id")
+                    == transaction_id,
+                ),
+            )
+        ).all()
+        for pk in historical_child_pks:
+            try:
+                child_ids.add(int(pk))
+            except ValueError:
+                continue
 
     all_tx_ids: set[int] = {transaction_id} | child_ids
-    all_tx_pks: set[str] = {str(tid) for tid in all_tx_ids}
+    sorted_tx_pks = sorted(str(tid) for tid in all_tx_ids)
 
-    root_is_split_child = False
-    if tx_row is not None:
-        root_is_split_child = tx_row.parent_transaction_id is not None
-    else:
-        root_snaps = _latest_patch_snapshots(session, "transaction", {transaction_id})
-        root_snap = root_snaps.get(transaction_id)
-        if root_snap is not None:
-            root_is_split_child = root_snap.get("parent_transaction_id") is not None
+    tx_patches: list[LedgerPatch] = list(root_patches)
+    if child_ids:
+        sorted_child_pks = sorted(str(cid) for cid in child_ids)
+        for i in range(0, len(sorted_child_pks), 200):
+            chunk = sorted_child_pks[i : i + 200]
+            tx_patches.extend(
+                session.scalars(
+                    select(LedgerPatch).where(
+                        LedgerPatch.table_name == "transaction",
+                        LedgerPatch.row_pk.in_(chunk),
+                    )
+                ).all()
+            )
 
-    tx_patches = session.scalars(
-        select(LedgerPatch).where(
-            LedgerPatch.table_name == "transaction",
-            LedgerPatch.row_pk.in_(all_tx_pks),
+    tag_patches: list[LedgerPatch] = []
+    for i in range(0, len(sorted_tx_pks), 100):
+        pk_chunk = sorted_tx_pks[i : i + 100]
+        range_clause = or_(
+            *(
+                and_(LedgerPatch.row_pk >= f"{pk}:", LedgerPatch.row_pk < f"{pk};")
+                for pk in pk_chunk
+            )
         )
-    ).all()
-
-    tag_patches = session.scalars(
-        select(LedgerPatch).where(
-            LedgerPatch.table_name == "transaction_tag",
-            func.substr(LedgerPatch.row_pk, 1, func.instr(LedgerPatch.row_pk, ":") - 1).in_(
-                all_tx_pks
-            ),
+        tag_patches.extend(
+            session.scalars(
+                select(LedgerPatch).where(
+                    LedgerPatch.table_name == "transaction_tag",
+                    range_clause,
+                )
+            ).all()
         )
-    ).all()
 
     parsed_by_commit: dict[int, list[_ParsedTxChange | _ParsedTagChange]] = defaultdict(list)
 
@@ -284,6 +307,12 @@ def get_transaction_history(
         )
 
     for patch in tag_patches:
+        if patch.op == "insert":
+            tag_op: Literal["added", "removed"] = "added"
+        elif patch.op == "delete":
+            tag_op = "removed"
+        else:
+            continue
         raw_json = patch.after_json or patch.before_json
         if not raw_json:
             continue
@@ -292,7 +321,6 @@ def get_transaction_history(
         if target_tx_id not in all_tx_ids:
             continue
         tag_id = int(snap["tag_id"])
-        tag_op: Literal["added", "removed"] = "added" if patch.op == "insert" else "removed"
         is_child = (target_tx_id in child_ids) or (
             target_tx_id == transaction_id and root_is_split_child
         )

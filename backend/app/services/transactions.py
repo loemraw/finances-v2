@@ -6,7 +6,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, case, delete, exists, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, delete, exists, func, or_, select, union_all
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload
 
 from ..ledger import ledger_commit
@@ -122,31 +123,92 @@ def _load_tx_tag_ids(session: Session, tx_ids: set[int]) -> dict[int, set[int]]:
     return result
 
 
-def _load_active_children(session: Session, parent_id: int) -> list[Transaction]:
-    return list(
+def _is_unique_violation(exc: IntegrityError, fragment: str = "UNIQUE constraint failed") -> bool:
+    return fragment in str(exc.orig)
+
+
+def _load_categories_map_or_404(session: Session, category_ids: set[int]) -> dict[int, Category]:
+    if not category_ids:
+        return {}
+    for cid in category_ids:
+        if not in_int64_range(cid):
+            raise NotFoundError(f"Category {cid} not found")
+    rows = (
         session.scalars(
-            select(Transaction)
-            .where(
-                Transaction.parent_transaction_id == parent_id,
-                Transaction.deleted_at.is_(None),
-            )
-            .order_by(Transaction.id.asc())
-        ).all()
+            select(Category)
+            .where(Category.id.in_(category_ids))
+            .options(joinedload(Category.group))
+            .execution_options(populate_existing=True)
+        )
+        .unique()
+        .all()
     )
+    found = {cat.id: cat for cat in rows}
+    for cid in sorted(category_ids):
+        if cid not in found:
+            raise NotFoundError(f"Category {cid} not found")
+    return found
+
+
+def _load_active_children_by_parent(
+    session: Session, parent_ids: list[int]
+) -> dict[int, list[Transaction]]:
+    grouped: dict[int, list[Transaction]] = {pid: [] for pid in parent_ids}
+    if not parent_ids:
+        return grouped
+    rows = session.scalars(
+        select(Transaction)
+        .where(
+            Transaction.parent_transaction_id.in_(parent_ids),
+            Transaction.deleted_at.is_(None),
+        )
+        .order_by(Transaction.id.asc())
+    ).all()
+    for child in rows:
+        if child.parent_transaction_id is not None:
+            grouped[child.parent_transaction_id].append(child)
+    return grouped
+
+
+def _batch_check_counterparts_active(
+    session: Session, txs: list[Transaction]
+) -> dict[int, Transaction]:
+    cp_ids = {tx.transfer_transaction_id for tx in txs if tx.transfer_transaction_id is not None}
+    if not cp_ids:
+        return {}
+    cp_rows = session.scalars(select(Transaction).where(Transaction.id.in_(cp_ids))).all()
+    cp_by_id = {cp.id: cp for cp in cp_rows}
+    acct_ids = {cp.account_id for cp in cp_rows}
+    accts_by_id = (
+        {
+            acct.id: acct
+            for acct in session.scalars(select(Account).where(Account.id.in_(acct_ids))).all()
+        }
+        if acct_ids
+        else {}
+    )
+    result: dict[int, Transaction] = {}
+    for tx in txs:
+        if tx.transfer_transaction_id is None:
+            continue
+        cp = cp_by_id.get(tx.transfer_transaction_id)
+        if cp is None:
+            continue
+        cp_acct = accts_by_id.get(cp.account_id)
+        if cp_acct is not None and cp_acct.status != "active":
+            raise ConflictError(
+                f"Transfer counterpart account {cp_acct.id} is archived and cannot be modified"
+            )
+        result[tx.id] = cp
+    return result
+
+
+def _load_active_children(session: Session, parent_id: int) -> list[Transaction]:
+    return _load_active_children_by_parent(session, [parent_id])[parent_id]
 
 
 def _check_counterpart_account_active(session: Session, tx: Transaction) -> Transaction | None:
-    if tx.transfer_transaction_id is None:
-        return None
-    cp = session.get(Transaction, tx.transfer_transaction_id)
-    if cp is None:
-        return None
-    cp_account = session.get(Account, cp.account_id)
-    if cp_account is not None and cp_account.status != "active":
-        raise ConflictError(
-            f"Transfer counterpart account {cp_account.id} is archived and cannot be modified"
-        )
-    return cp
+    return _batch_check_counterparts_active(session, [tx]).get(tx.id)
 
 
 def _hydrate_transactions(
@@ -495,17 +557,25 @@ def update_transaction(
     if tx.is_split_parent:
         active_children = _load_active_children(session, tx.id)
         if next_currency != tx.currency or next_account_id != tx.account_id:
-            for child in active_children:
-                if child.transfer_transaction_id is not None:
-                    if next_currency != tx.currency:
-                        raise ConflictError(
-                            "Cannot change currency of a split parent with a paired transfer child"
-                        )
-                    child_cp = session.get(Transaction, child.transfer_transaction_id)
-                    if child_cp is not None and next_account_id == child_cp.account_id:
-                        raise ConflictError(
-                            "Cannot move split parent to a paired child's counterpart account"
-                        )
+            paired_cp_ids = {
+                child.transfer_transaction_id
+                for child in active_children
+                if child.transfer_transaction_id is not None
+            }
+            if paired_cp_ids and next_currency != tx.currency:
+                raise ConflictError(
+                    "Cannot change currency of a split parent with a paired transfer child"
+                )
+            if paired_cp_ids and next_account_id != tx.account_id:
+                cp_acct_ids = set(
+                    session.scalars(
+                        select(Transaction.account_id).where(Transaction.id.in_(paired_cp_ids))
+                    ).all()
+                )
+                if next_account_id in cp_acct_ids:
+                    raise ConflictError(
+                        "Cannot move split parent to a paired child's counterpart account"
+                    )
 
     added_tag_ids: set[int] = set()
     removed_tag_ids: set[int] = set()
@@ -543,43 +613,48 @@ def update_transaction(
         or next_status != tx.status
     )
 
-    with ledger_commit(
-        session,
-        actor=actor,
-        reason=payload.reason,
-        metadata={"entity": "transaction", "transaction_id": tx.id},
-    ):
-        now = utc_now_iso()
-        if tx_columns_changed:
-            tx.account_id = next_account_id
-            tx.date = next_date
-            tx.amount_cents = next_amount_cents
-            tx.currency = next_currency
-            tx.payee = next_payee
-            tx.note = next_note
-            tx.category_id = next_category_id
-            tx.status = next_status
-            tx.reviewed = next_reviewed
-            tx.is_transfer = next_is_transfer
-            tx.updated_at = now
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=payload.reason,
+            metadata={"entity": "transaction", "transaction_id": tx.id},
+        ):
+            now = utc_now_iso()
+            if tx_columns_changed:
+                tx.account_id = next_account_id
+                tx.date = next_date
+                tx.amount_cents = next_amount_cents
+                tx.currency = next_currency
+                tx.payee = next_payee
+                tx.note = next_note
+                tx.category_id = next_category_id
+                tx.status = next_status
+                tx.reviewed = next_reviewed
+                tx.is_transfer = next_is_transfer
+                tx.updated_at = now
 
-        if propagate_to_children:
-            for child in active_children:
-                child.account_id = next_account_id
-                child.currency = next_currency
-                child.date = next_date
-                child.status = next_status
-                child.updated_at = now
+            if propagate_to_children:
+                for child in active_children:
+                    child.account_id = next_account_id
+                    child.currency = next_currency
+                    child.date = next_date
+                    child.status = next_status
+                    child.updated_at = now
 
-        if removed_tag_ids:
-            session.execute(
-                delete(TransactionTag).where(
-                    TransactionTag.transaction_id == tx.id,
-                    TransactionTag.tag_id.in_(removed_tag_ids),
+            if removed_tag_ids:
+                session.execute(
+                    delete(TransactionTag).where(
+                        TransactionTag.transaction_id == tx.id,
+                        TransactionTag.tag_id.in_(removed_tag_ids),
+                    )
                 )
-            )
-        for tid in sorted(added_tag_ids):
-            session.add(TransactionTag(transaction_id=tx.id, tag_id=tid))
+            for tid in sorted(added_tag_ids):
+                session.add(TransactionTag(transaction_id=tx.id, tag_id=tid))
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, "transaction_tag"):
+            raise ConflictError("Transaction tags were modified concurrently") from exc
+        raise
 
     return _build_transaction_out(session, tx.id)
 
@@ -606,15 +681,10 @@ def soft_delete_transaction(
     if tx.deleted_at is not None:
         return
 
-    tx_counterpart = _check_counterpart_account_active(session, tx)
-    active_children: list[Transaction] = []
-    child_counterparts: dict[int, Transaction] = {}
-    if tx.is_split_parent:
-        active_children = _load_active_children(session, tx.id)
-        for child in active_children:
-            cp = _check_counterpart_account_active(session, child)
-            if cp is not None:
-                child_counterparts[child.id] = cp
+    active_children = _load_active_children(session, tx.id) if tx.is_split_parent else []
+    counterparts = _batch_check_counterparts_active(session, [tx, *active_children])
+    tx_counterpart = counterparts.get(tx.id)
+    child_counterparts = counterparts
 
     with ledger_commit(
         session,
@@ -715,14 +785,19 @@ def add_transaction_tags(
     if not to_add:
         return _build_transaction_out(session, tx.id)
 
-    with ledger_commit(
-        session,
-        actor=actor,
-        reason=payload.reason,
-        metadata={"entity": "transaction_tag", "transaction_id": tx.id},
-    ):
-        for tid in to_add:
-            session.add(TransactionTag(transaction_id=tx.id, tag_id=tid))
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=payload.reason,
+            metadata={"entity": "transaction_tag", "transaction_id": tx.id},
+        ):
+            for tid in to_add:
+                session.add(TransactionTag(transaction_id=tx.id, tag_id=tid))
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, "transaction_tag"):
+            raise ConflictError("Transaction tags were modified concurrently") from exc
+        raise
 
     return _build_transaction_out(session, tx.id)
 
@@ -808,9 +883,7 @@ def replace_transaction_splits(
     parent_existing_tags = existing_tags_by_tx[parent.id]
 
     all_cat_ids = {line.category_id for line in payload.splits if line.category_id is not None}
-    categories_by_id: dict[int, Category] = {}
-    for cid in sorted(all_cat_ids):
-        categories_by_id[cid] = _load_category_with_group_or_404(session, cid)
+    categories_by_id = _load_categories_map_or_404(session, all_cat_ids)
 
     all_tag_ids: set[int] = set()
     for line in payload.splits:
@@ -891,11 +964,7 @@ def replace_transaction_splits(
             )
 
     omitted_children = [c for c in existing_children if c.id not in kept_ids]
-    omitted_counterparts: dict[int, Transaction] = {}
-    for child in omitted_children:
-        cp = _check_counterpart_account_active(session, child)
-        if cp is not None:
-            omitted_counterparts[child.id] = cp
+    omitted_counterparts = _batch_check_counterparts_active(session, omitted_children)
 
     parent_needs_update = (
         not parent.is_split_parent
@@ -923,90 +992,95 @@ def replace_transaction_splits(
     if not parent_needs_update and not any_child_change:
         return _build_transaction_out(session, parent.id)
 
-    with ledger_commit(
-        session,
-        actor=actor,
-        reason=payload.reason,
-        metadata={"entity": "transaction", "transaction_id": parent.id},
-    ):
-        now = utc_now_iso()
-        if parent_existing_tags:
-            session.execute(
-                delete(TransactionTag).where(TransactionTag.transaction_id == parent.id)
-            )
-        if not parent.is_split_parent or parent.category_id is not None or parent.is_transfer:
-            parent.is_split_parent = True
-            parent.category_id = None
-            parent.is_transfer = False
-            parent.updated_at = now
-
-        for child in omitted_children:
-            cp = omitted_counterparts.get(child.id)
-            if cp is not None:
-                child.transfer_transaction_id = None
-                cp.transfer_transaction_id = None
-                cp.updated_at = now
-            child.deleted_at = now
-            child.deleted_with_parent = False
-            child.updated_at = now
-
-        for rl in resolved_lines:
-            if rl.id is not None:
-                child = existing_by_id[rl.id]
-                child_cols_changed = (
-                    child.amount_cents != rl.amount_cents
-                    or child.category_id != rl.category_id
-                    or child.payee != rl.payee
-                    or child.note != rl.note
-                    or child.reviewed != rl.reviewed
-                    or child.is_transfer != rl.is_transfer
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=payload.reason,
+            metadata={"entity": "transaction", "transaction_id": parent.id},
+        ):
+            now = utc_now_iso()
+            if parent_existing_tags:
+                session.execute(
+                    delete(TransactionTag).where(TransactionTag.transaction_id == parent.id)
                 )
-                if child_cols_changed:
-                    child.amount_cents = rl.amount_cents
-                    child.category_id = rl.category_id
-                    child.payee = rl.payee
-                    child.note = rl.note
-                    child.reviewed = rl.reviewed
-                    child.is_transfer = rl.is_transfer
-                    child.updated_at = now
+            if not parent.is_split_parent or parent.category_id is not None or parent.is_transfer:
+                parent.is_split_parent = True
+                parent.category_id = None
+                parent.is_transfer = False
+                parent.updated_at = now
 
-                prev_tags = existing_tags_by_tx[child.id]
-                to_remove = prev_tags - rl.tag_ids
-                to_add = rl.tag_ids - prev_tags
-                if to_remove:
-                    session.execute(
-                        delete(TransactionTag).where(
-                            TransactionTag.transaction_id == child.id,
-                            TransactionTag.tag_id.in_(to_remove),
-                        )
+            for child in omitted_children:
+                cp = omitted_counterparts.get(child.id)
+                if cp is not None:
+                    child.transfer_transaction_id = None
+                    cp.transfer_transaction_id = None
+                    cp.updated_at = now
+                child.deleted_at = now
+                child.deleted_with_parent = False
+                child.updated_at = now
+
+            for rl in resolved_lines:
+                if rl.id is not None:
+                    child = existing_by_id[rl.id]
+                    child_cols_changed = (
+                        child.amount_cents != rl.amount_cents
+                        or child.category_id != rl.category_id
+                        or child.payee != rl.payee
+                        or child.note != rl.note
+                        or child.reviewed != rl.reviewed
+                        or child.is_transfer != rl.is_transfer
                     )
-                for tid in sorted(to_add):
-                    session.add(TransactionTag(transaction_id=child.id, tag_id=tid))
-            else:
-                new_child = Transaction(
-                    account_id=parent.account_id,
-                    parent_transaction_id=parent.id,
-                    is_split_parent=False,
-                    date=parent.date,
-                    amount_cents=rl.amount_cents,
-                    currency=parent.currency,
-                    payee=rl.payee,
-                    note=rl.note,
-                    category_id=rl.category_id,
-                    status=parent.status,
-                    reviewed=rl.reviewed,
-                    is_transfer=rl.is_transfer,
-                    transfer_transaction_id=None,
-                    source="manual",
-                    deleted_at=None,
-                    deleted_with_parent=False,
-                    created_at=now,
-                    updated_at=now,
-                )
-                session.add(new_child)
-                session.flush()
-                for tid in sorted(rl.tag_ids):
-                    session.add(TransactionTag(transaction_id=new_child.id, tag_id=tid))
+                    if child_cols_changed:
+                        child.amount_cents = rl.amount_cents
+                        child.category_id = rl.category_id
+                        child.payee = rl.payee
+                        child.note = rl.note
+                        child.reviewed = rl.reviewed
+                        child.is_transfer = rl.is_transfer
+                        child.updated_at = now
+
+                    prev_tags = existing_tags_by_tx[child.id]
+                    to_remove = prev_tags - rl.tag_ids
+                    to_add = rl.tag_ids - prev_tags
+                    if to_remove:
+                        session.execute(
+                            delete(TransactionTag).where(
+                                TransactionTag.transaction_id == child.id,
+                                TransactionTag.tag_id.in_(to_remove),
+                            )
+                        )
+                    for tid in sorted(to_add):
+                        session.add(TransactionTag(transaction_id=child.id, tag_id=tid))
+                else:
+                    new_child = Transaction(
+                        account_id=parent.account_id,
+                        parent_transaction_id=parent.id,
+                        is_split_parent=False,
+                        date=parent.date,
+                        amount_cents=rl.amount_cents,
+                        currency=parent.currency,
+                        payee=rl.payee,
+                        note=rl.note,
+                        category_id=rl.category_id,
+                        status=parent.status,
+                        reviewed=rl.reviewed,
+                        is_transfer=rl.is_transfer,
+                        transfer_transaction_id=None,
+                        source="manual",
+                        deleted_at=None,
+                        deleted_with_parent=False,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(new_child)
+                    session.flush()
+                    for tid in sorted(rl.tag_ids):
+                        session.add(TransactionTag(transaction_id=new_child.id, tag_id=tid))
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, "transaction_tag"):
+            raise ConflictError("Transaction tags were modified concurrently") from exc
+        raise
 
     return _build_transaction_out(session, parent.id)
 
@@ -1039,11 +1113,7 @@ def unsplit_transaction(
                 raise ConflictError(f"Tag {tid} is archived")
 
     active_children = _load_active_children(session, parent.id)
-    child_counterparts: dict[int, Transaction] = {}
-    for child in active_children:
-        cp = _check_counterpart_account_active(session, child)
-        if cp is not None:
-            child_counterparts[child.id] = cp
+    child_counterparts = _batch_check_counterparts_active(session, active_children)
 
     with ledger_commit(
         session,
@@ -1112,26 +1182,33 @@ def link_transfer(
     if tx.transfer_transaction_id is not None or cp.transfer_transaction_id is not None:
         raise ConflictError("One or both transactions are already paired to another transfer")
 
-    with ledger_commit(
-        session,
-        actor=actor,
-        reason=payload.reason,
-        metadata={
-            "entity": "transaction",
-            "transaction_id": tx.id,
-            "counterpart_transaction_id": cp.id,
-        },
-    ):
-        now = utc_now_iso()
-        tx.is_transfer = True
-        tx.category_id = None
-        tx.transfer_transaction_id = cp.id
-        tx.updated_at = now
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=payload.reason,
+            metadata={
+                "entity": "transaction",
+                "transaction_id": tx.id,
+                "counterpart_transaction_id": cp.id,
+            },
+        ):
+            now = utc_now_iso()
+            tx.is_transfer = True
+            tx.category_id = None
+            tx.transfer_transaction_id = cp.id
+            tx.updated_at = now
 
-        cp.is_transfer = True
-        cp.category_id = None
-        cp.transfer_transaction_id = tx.id
-        cp.updated_at = now
+            cp.is_transfer = True
+            cp.category_id = None
+            cp.transfer_transaction_id = tx.id
+            cp.updated_at = now
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, "transfer_transaction_id"):
+            raise ConflictError(
+                "One or both transactions are already paired to another transfer"
+            ) from exc
+        raise
 
     return _build_transaction_out(session, tx.id)
 
@@ -1320,7 +1397,11 @@ def list_transactions(
 ) -> TransactionListOut:
     if limit < 1 or limit > 200:
         raise DomainValidationError("limit must be between 1 and 200")
-    if offset < 0:
+    try:
+        clean_offset = validate_int64(offset, field="offset")
+    except ValueError as exc:
+        raise DomainValidationError(str(exc)) from exc
+    if clean_offset < 0:
         raise DomainValidationError("offset must be >= 0")
 
     if uncategorized is True and (category_id is not None or category_group_id is not None):
@@ -1494,9 +1575,10 @@ def list_transactions(
 
     totals_by_currency: dict[str, CurrencyTotalsOut] = {}
     if view == "leaf":
+        leaf_cat = aliased(Category)
         is_excluded_expr = or_(
             Transaction.is_transfer.is_(True),
-            func.coalesce(Category.exclude_from_totals, False).is_(True),
+            func.coalesce(leaf_cat.exclude_from_totals, False).is_(True),
         )
         agg_rows = session.execute(
             select(
@@ -1532,7 +1614,7 @@ def list_transactions(
                     func.sum(case((is_excluded_expr, Transaction.amount_cents), else_=0)), 0
                 ),
             )
-            .outerjoin(Category, Transaction.category_id == Category.id)
+            .outerjoin(leaf_cat, Transaction.category_id == leaf_cat.id)
             .where(*clauses)
             .group_by(Transaction.currency)
             .order_by(Transaction.currency.asc())
@@ -1545,134 +1627,121 @@ def list_transactions(
                 excluded_net_cents=int(excl_c),
             )
     else:
-        matched_top = session.execute(
+        regular_branch = select(
+            Transaction.currency.label("currency"),
+            Transaction.amount_cents.label("amount_cents"),
+            Transaction.is_transfer.label("is_transfer"),
+            Transaction.category_id.label("category_id"),
+        ).where(*clauses, Transaction.is_split_parent.is_(False))
+
+        matched_parents_sq = (
             select(
-                Transaction.id,
-                Transaction.is_split_parent,
-                Transaction.deleted_at,
-                Transaction.currency,
-                Transaction.amount_cents,
-                Transaction.is_transfer,
-                Transaction.category_id,
-            ).where(*clauses)
-        ).all()
+                Transaction.id.label("parent_id"),
+                Transaction.deleted_at.label("parent_deleted_at"),
+            )
+            .where(*clauses, Transaction.is_split_parent.is_(True))
+            .subquery("matched_parents")
+        )
+        child_tx = aliased(Transaction)
+        child_branch = (
+            select(
+                child_tx.currency.label("currency"),
+                child_tx.amount_cents.label("amount_cents"),
+                child_tx.is_transfer.label("is_transfer"),
+                child_tx.category_id.label("category_id"),
+            )
+            .select_from(matched_parents_sq)
+            .join(child_tx, child_tx.parent_transaction_id == matched_parents_sq.c.parent_id)
+            .where(
+                or_(
+                    and_(
+                        matched_parents_sq.c.parent_deleted_at.is_(None),
+                        child_tx.deleted_at.is_(None),
+                    ),
+                    and_(
+                        matched_parents_sq.c.parent_deleted_at.is_not(None),
+                        child_tx.deleted_with_parent.is_(True),
+                    ),
+                )
+            )
+        )
 
-        leaf_tuples: list[tuple[str, int, bool, int | None]] = []
-        active_split_parent_ids: list[int] = []
-        deleted_split_parent_ids: list[int] = []
-        for row_id, is_parent, del_at, ccy, amt, is_tr, cat_id in matched_top:
-            if is_parent:
-                if del_at is None:
-                    active_split_parent_ids.append(int(row_id))
-                else:
-                    deleted_split_parent_ids.append(int(row_id))
-            else:
-                leaf_tuples.append(
-                    (
-                        str(ccy),
-                        int(amt),
-                        bool(is_tr),
-                        int(cat_id) if cat_id is not None else None,
-                    )
-                )
-
-        if active_split_parent_ids:
-            child_rows = session.execute(
-                select(
-                    Transaction.currency,
-                    Transaction.amount_cents,
-                    Transaction.is_transfer,
-                    Transaction.category_id,
-                ).where(
-                    Transaction.parent_transaction_id.in_(active_split_parent_ids),
-                    Transaction.deleted_at.is_(None),
-                )
-            ).all()
-            for ccy, amt, is_tr, cat_id in child_rows:
-                leaf_tuples.append(
-                    (
-                        str(ccy),
-                        int(amt),
-                        bool(is_tr),
-                        int(cat_id) if cat_id is not None else None,
-                    )
-                )
-
-        if deleted_split_parent_ids:
-            child_rows = session.execute(
-                select(
-                    Transaction.currency,
-                    Transaction.amount_cents,
-                    Transaction.is_transfer,
-                    Transaction.category_id,
-                ).where(
-                    Transaction.parent_transaction_id.in_(deleted_split_parent_ids),
-                    Transaction.deleted_with_parent.is_(True),
-                )
-            ).all()
-            for ccy, amt, is_tr, cat_id in child_rows:
-                leaf_tuples.append(
-                    (
-                        str(ccy),
-                        int(amt),
-                        bool(is_tr),
-                        int(cat_id) if cat_id is not None else None,
-                    )
-                )
-
-        cat_ids_in_leaves = {cat_id for _, _, _, cat_id in leaf_tuples if cat_id is not None}
-        excluded_cat_ids: set[int] = set()
-        if cat_ids_in_leaves:
-            excluded_cat_ids = set(
-                session.scalars(
-                    select(Category.id).where(
-                        Category.id.in_(cat_ids_in_leaves),
-                        Category.exclude_from_totals.is_(True),
-                    )
-                ).all()
+        top_leaves_sq = union_all(regular_branch, child_branch).subquery("top_leaves")
+        leaf_cat = aliased(Category)
+        is_excluded_expr = or_(
+            top_leaves_sq.c.is_transfer.is_(True),
+            func.coalesce(leaf_cat.exclude_from_totals, False).is_(True),
+        )
+        top_agg_stmt = (
+            select(
+                top_leaves_sq.c.currency,
+                func.coalesce(
+                    func.sum(case((is_excluded_expr, 0), else_=top_leaves_sq.c.amount_cents)), 0
+                ),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                and_(~is_excluded_expr, top_leaves_sq.c.amount_cents > 0),
+                                top_leaves_sq.c.amount_cents,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                and_(~is_excluded_expr, top_leaves_sq.c.amount_cents < 0),
+                                top_leaves_sq.c.amount_cents,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(case((is_excluded_expr, top_leaves_sq.c.amount_cents), else_=0)), 0
+                ),
+            )
+            .select_from(top_leaves_sq)
+            .outerjoin(leaf_cat, top_leaves_sq.c.category_id == leaf_cat.id)
+        )
+        if not include_excluded:
+            top_agg_stmt = top_agg_stmt.where(~is_excluded_expr)
+        top_agg_stmt = top_agg_stmt.group_by(top_leaves_sq.c.currency).order_by(
+            top_leaves_sq.c.currency.asc()
+        )
+        for ccy, net_c, in_c, out_c, excl_c in session.execute(top_agg_stmt).all():
+            totals_by_currency[str(ccy)] = CurrencyTotalsOut(
+                net_cents=int(net_c),
+                inflow_cents=int(in_c),
+                outflow_cents=int(out_c),
+                excluded_net_cents=int(excl_c),
             )
 
-        buckets: dict[str, list[int]] = {}
-        for ccy, amt, is_tr, cat_id in leaf_tuples:
-            is_excl = is_tr or (cat_id is not None and cat_id in excluded_cat_ids)
-            if is_excl and not include_excluded:
-                continue
-            bucket = buckets.setdefault(ccy, [0, 0, 0, 0])
-            if is_excl:
-                bucket[3] += amt
-            else:
-                bucket[0] += amt
-                if amt > 0:
-                    bucket[1] += amt
-                elif amt < 0:
-                    bucket[2] += amt
-
-        for ccy in sorted(buckets):
-            net_c, in_c, out_c, excl_c = buckets[ccy]
-            totals_by_currency[ccy] = CurrencyTotalsOut(
-                net_cents=net_c,
-                inflow_cents=in_c,
-                outflow_cents=out_c,
-                excluded_net_cents=excl_c,
-            )
-
-    order_primary, order_secondary = _order_by_for_sort(sort)
-    page_rows = list(
-        session.scalars(
-            select(Transaction)
-            .where(*clauses)
-            .order_by(order_primary, order_secondary)
-            .offset(offset)
-            .limit(limit)
-        ).all()
-    )
-    items = _hydrate_transactions(session, page_rows)
+    if clean_offset >= total_count:
+        items: list[TransactionOut] = []
+    else:
+        order_primary, order_secondary = _order_by_for_sort(sort)
+        page_rows = list(
+            session.scalars(
+                select(Transaction)
+                .where(*clauses)
+                .order_by(order_primary, order_secondary)
+                .offset(clean_offset)
+                .limit(limit)
+            ).all()
+        )
+        items = _hydrate_transactions(session, page_rows)
 
     return TransactionListOut(
         items=items,
         total_count=total_count,
         limit=limit,
-        offset=offset,
+        offset=clean_offset,
         totals_by_currency=totals_by_currency,
     )
 
@@ -1697,27 +1766,19 @@ def bulk_mutate_transactions(
 
     ordered_targets = [tx_by_id[tid] for tid in payload.transaction_ids]
 
+    target_category: Category | None = None
+    tags_map: dict[int, Tag] = {}
     if payload.action == "set_category" and payload.category_id is not None:
-        cat = _load_category_with_group_or_404(session, payload.category_id)
-        _require_active_category(cat)
-    elif payload.action == "add_tags":
+        target_category = _load_category_with_group_or_404(session, payload.category_id)
+    elif payload.action in ("add_tags", "remove_tags"):
         assert payload.tag_ids is not None
         tags_map = _load_tags_map_or_404(session, set(payload.tag_ids))
-        for tag_id in sorted(tags_map):
-            if tags_map[tag_id].status != "active":
-                raise ConflictError(f"Tag {tag_id} is archived")
-    elif payload.action == "remove_tags":
-        assert payload.tag_ids is not None
-        _load_tags_map_or_404(session, set(payload.tag_ids))
 
     account_ids = {tx.account_id for tx in ordered_targets}
     accounts_by_id = {
         acct.id: acct
         for acct in session.scalars(select(Account).where(Account.id.in_(account_ids))).all()
     }
-
-    children_by_parent: dict[int, list[Transaction]] = {}
-    counterparts_to_unlink: dict[int, Transaction] = {}
 
     for tx in ordered_targets:
         acct = accounts_by_id[tx.account_id]
@@ -1726,17 +1787,6 @@ def bulk_mutate_transactions(
         if payload.action == "soft_delete":
             if tx.parent_transaction_id is not None:
                 raise ConflictError(f"Cannot directly soft-delete split child transaction {tx.id}")
-            if tx.deleted_at is None:
-                cp = _check_counterpart_account_active(session, tx)
-                if cp is not None:
-                    counterparts_to_unlink[tx.id] = cp
-                if tx.is_split_parent:
-                    children = _load_active_children(session, tx.id)
-                    children_by_parent[tx.id] = children
-                    for child in children:
-                        child_cp = _check_counterpart_account_active(session, child)
-                        if child_cp is not None:
-                            counterparts_to_unlink[child.id] = child_cp
         else:
             if tx.deleted_at is not None:
                 raise ConflictError(f"Transaction {tx.id} is deleted and cannot be modified")
@@ -1750,13 +1800,24 @@ def bulk_mutate_transactions(
                     raise DomainValidationError(
                         f"Cannot modify tags on split parent transaction {tx.id}"
                     )
-            elif payload.action == "set_status":
-                if tx.parent_transaction_id is not None:
-                    raise DomainValidationError(
-                        f"Cannot directly set status on split child transaction {tx.id}"
-                    )
-                if tx.is_split_parent:
-                    children_by_parent[tx.id] = _load_active_children(session, tx.id)
+            elif payload.action == "set_status" and tx.parent_transaction_id is not None:
+                raise DomainValidationError(
+                    f"Cannot directly set status on split child transaction {tx.id}"
+                )
+
+    children_by_parent: dict[int, list[Transaction]] = {}
+    counterparts_to_unlink: dict[int, Transaction] = {}
+    if payload.action == "set_status":
+        split_parent_ids = [tx.id for tx in ordered_targets if tx.is_split_parent]
+        children_by_parent = _load_active_children_by_parent(session, split_parent_ids)
+    elif payload.action == "soft_delete":
+        active_targets = [tx for tx in ordered_targets if tx.deleted_at is None]
+        split_parent_ids = [tx.id for tx in active_targets if tx.is_split_parent]
+        children_by_parent = _load_active_children_by_parent(session, split_parent_ids)
+        txs_to_check: list[Transaction] = list(active_targets)
+        for child_list in children_by_parent.values():
+            txs_to_check.extend(child_list)
+        counterparts_to_unlink = _batch_check_counterparts_active(session, txs_to_check)
 
     existing_tags_by_tx: dict[int, set[int]] = {}
     if payload.action in ("add_tags", "remove_tags"):
@@ -1799,64 +1860,77 @@ def bulk_mutate_transactions(
     if not affected_targets:
         return BulkTransactionResultOut(commit_id=None, affected_count=0, transaction_ids=[])
 
+    if payload.action == "set_category" and target_category is not None:
+        _require_active_category(target_category)
+    elif payload.action == "add_tags":
+        newly_added_tag_ids = {tid for tids in tags_delta.values() for tid in tids}
+        for tag_id in sorted(newly_added_tag_ids):
+            if tags_map[tag_id].status != "active":
+                raise ConflictError(f"Tag {tag_id} is archived")
+
     affected_ids = [tx.id for tx in affected_targets]
-    with ledger_commit(
-        session,
-        actor=actor,
-        reason=payload.reason,
-        metadata={
-            "entity": "transaction",
-            "bulk_action": payload.action,
-            "count": len(affected_ids),
-        },
-    ) as commit_id:
-        now = utc_now_iso()
-        for tx in affected_targets:
-            if payload.action == "set_category":
-                tx.category_id = payload.category_id
-                tx.updated_at = now
-            elif payload.action == "add_tags":
-                for tid in tags_delta[tx.id]:
-                    session.add(TransactionTag(transaction_id=tx.id, tag_id=tid))
-            elif payload.action == "remove_tags":
-                session.execute(
-                    delete(TransactionTag).where(
-                        TransactionTag.transaction_id == tx.id,
-                        TransactionTag.tag_id.in_(tags_delta[tx.id]),
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=payload.reason,
+            metadata={
+                "entity": "transaction",
+                "bulk_action": payload.action,
+                "count": len(affected_ids),
+            },
+        ) as commit_id:
+            now = utc_now_iso()
+            for tx in affected_targets:
+                if payload.action == "set_category":
+                    tx.category_id = payload.category_id
+                    tx.updated_at = now
+                elif payload.action == "add_tags":
+                    for tid in tags_delta[tx.id]:
+                        session.add(TransactionTag(transaction_id=tx.id, tag_id=tid))
+                elif payload.action == "remove_tags":
+                    session.execute(
+                        delete(TransactionTag).where(
+                            TransactionTag.transaction_id == tx.id,
+                            TransactionTag.tag_id.in_(tags_delta[tx.id]),
+                        )
                     )
-                )
-            elif payload.action == "set_reviewed":
-                assert payload.reviewed is not None
-                tx.reviewed = payload.reviewed
-                tx.updated_at = now
-            elif payload.action == "set_status":
-                assert payload.status is not None
-                tx.status = payload.status
-                tx.updated_at = now
-                if tx.is_split_parent:
-                    for child in children_by_parent.get(tx.id, []):
-                        child.status = payload.status
-                        child.updated_at = now
-            elif payload.action == "soft_delete":
-                if tx.transfer_transaction_id is not None:
-                    cp = counterparts_to_unlink.get(tx.id)
-                    tx.transfer_transaction_id = None
-                    if cp is not None:
-                        cp.transfer_transaction_id = None
-                        cp.updated_at = now
-                tx.deleted_at = now
-                tx.updated_at = now
-                if tx.is_split_parent:
-                    for child in children_by_parent.get(tx.id, []):
-                        if child.transfer_transaction_id is not None:
-                            child_cp = counterparts_to_unlink.get(child.id)
-                            child.transfer_transaction_id = None
-                            if child_cp is not None:
-                                child_cp.transfer_transaction_id = None
-                                child_cp.updated_at = now
-                        child.deleted_at = now
-                        child.deleted_with_parent = True
-                        child.updated_at = now
+                elif payload.action == "set_reviewed":
+                    assert payload.reviewed is not None
+                    tx.reviewed = payload.reviewed
+                    tx.updated_at = now
+                elif payload.action == "set_status":
+                    assert payload.status is not None
+                    tx.status = payload.status
+                    tx.updated_at = now
+                    if tx.is_split_parent:
+                        for child in children_by_parent.get(tx.id, []):
+                            child.status = payload.status
+                            child.updated_at = now
+                elif payload.action == "soft_delete":
+                    if tx.transfer_transaction_id is not None:
+                        cp = counterparts_to_unlink.get(tx.id)
+                        tx.transfer_transaction_id = None
+                        if cp is not None:
+                            cp.transfer_transaction_id = None
+                            cp.updated_at = now
+                    tx.deleted_at = now
+                    tx.updated_at = now
+                    if tx.is_split_parent:
+                        for child in children_by_parent.get(tx.id, []):
+                            if child.transfer_transaction_id is not None:
+                                child_cp = counterparts_to_unlink.get(child.id)
+                                child.transfer_transaction_id = None
+                                if child_cp is not None:
+                                    child_cp.transfer_transaction_id = None
+                                    child_cp.updated_at = now
+                            child.deleted_at = now
+                            child.deleted_with_parent = True
+                            child.updated_at = now
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, "transaction_tag"):
+            raise ConflictError("Transaction tags were modified concurrently") from exc
+        raise
 
     return BulkTransactionResultOut(
         commit_id=commit_id,

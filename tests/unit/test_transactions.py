@@ -42,7 +42,7 @@ from app.validation import (
     validate_int64,
 )
 from fastapi import FastAPI
-from sqlalchemy import inspect, select, text
+from sqlalchemy import MetaData, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1951,11 +1951,28 @@ def test_top_level_deleted_resplit_pagination_and_bulk_edge_cases(
         ).status_code
         == 200
     )
+    # Bulk add_tags when child_id ALREADY holds archived t1 is an idempotent no-op (0 commits).
+    other_child_id = sp2["splits"][1]["id"]
+    noop_arch = api_client.post(
+        "/api/transactions/bulk",
+        json={
+            "transaction_ids": [child_id],
+            "action": "add_tags",
+            "tag_ids": [t1["id"]],
+        },
+    )
+    assert noop_arch.status_code == 200
+    assert noop_arch.json() == {
+        "commit_id": None,
+        "affected_count": 0,
+        "transaction_ids": [],
+    }
+    # Newly adding archived t1 to other_child_id fails atomically with 409!
     assert (
         api_client.post(
             "/api/transactions/bulk",
             json={
-                "transaction_ids": [child_id],
+                "transaction_ids": [child_id, other_child_id],
                 "action": "add_tags",
                 "tag_ids": [t1["id"]],
             },
@@ -2058,3 +2075,482 @@ def test_top_level_deleted_resplit_pagination_and_bulk_edge_cases(
     ]
     assert len(child_tag_removals) == 1
     assert child_tag_removals[0]["tag_name"] == "t1"
+
+
+def test_alembic_0003_upgrades_genuine_0002_legacy_db_with_existing_data(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "legacy_0002.db"
+    db_url = f"sqlite:///{db_path}"
+    env = os.environ.copy()
+    env["DATABASE_URL"] = db_url
+
+    def _run_alembic(*args: str) -> None:
+        subprocess.run(
+            ["uv", "run", "--project", str(BACKEND_DIR), "alembic", *args],
+            cwd=str(BACKEND_DIR),
+            env=env,
+            check=True,
+        )
+
+    # Build a genuine pre-0003 (0002-only) database with existing account data.
+    legacy_tables = {
+        "ledger_commit",
+        "ledger_patch",
+        "_ledger_active_commit",
+        "app_setting",
+        "asset",
+        "account",
+        "holding",
+        "holding_snapshot",
+    }
+    legacy_meta = MetaData()
+    for table in Base.metadata.sorted_tables:
+        if table.name in legacy_tables:
+            table.to_metadata(legacy_meta)
+
+    engine = build_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            legacy_meta.create_all(conn)
+            install_ledger_triggers(conn, legacy_meta)
+    finally:
+        engine.dispose()
+
+    _run_alembic("stamp", "0002_accounts_and_holdings")
+    engine = build_engine(db_url)
+    try:
+        with engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "account" in tables
+            assert "transaction" not in tables
+            assert verify_ledger_triggers(conn) == []
+
+        factory = build_session_factory(engine)
+        with (
+            factory() as session,
+            ledger_commit(session, actor="test", reason="Pre-0003 account"),
+        ):
+            session.add(
+                Account(
+                    name="Legacy Checking",
+                    created_at="2026-01-01T00:00:00Z",
+                    updated_at="2026-01-01T00:00:00Z",
+                )
+            )
+    finally:
+        engine.dispose()
+
+    # Upgrade genuine 0002 DB to 0003 (head), executing all 0003 op.create_table/create_index paths.
+    _run_alembic("upgrade", "head")
+    engine = build_engine(db_url)
+    try:
+        with engine.connect() as conn:
+            insp = inspect(conn)
+            tables = set(insp.get_table_names())
+            assert {
+                "category_group",
+                "category",
+                "tag",
+                "transaction",
+                "transaction_tag",
+            }.issubset(tables)
+
+            tx_indexes = {idx["name"] for idx in insp.get_indexes("transaction")}
+            # Redundant single-column prefix indexes must NOT exist.
+            assert "ix_transaction_account_id" not in tx_indexes
+            assert "ix_transaction_date" not in tx_indexes
+            assert "ix_transaction_parent_transaction_id" not in tx_indexes
+            # Non-redundant and composite indexes MUST exist.
+            assert {
+                "ix_transaction_account_date_id",
+                "ix_transaction_date_id",
+                "ix_transaction_parent_deleted",
+                "ix_transaction_category_id",
+                "ix_transaction_deleted_at",
+            }.issubset(tx_indexes)
+            # Case-insensitive unique indexes created by 0003 exist in sqlite_master.
+            all_indexes = {
+                row[0]
+                for row in conn.execute(
+                    text("SELECT name FROM sqlite_master WHERE type = 'index'")
+                )
+            }
+            assert "uq_category_group_name_lower" in all_indexes
+            assert "uq_category_group_id_name_lower" in all_indexes
+            assert "uq_tag_name_lower" in all_indexes
+            assert verify_ledger_triggers(conn) == []
+
+        factory = build_session_factory(engine)
+        with factory() as session:
+            legacy_acct = session.scalars(select(Account)).one()
+            assert legacy_acct.name == "Legacy Checking"
+            # Verify writing to the newly created 0003 transaction table works inside ledger_commit.
+            with ledger_commit(session, actor="test", reason="Post-0003 tx"):
+                session.add(
+                    Transaction(
+                        account_id=legacy_acct.id,
+                        date="2026-12-16",
+                        amount_cents=-1234,
+                        currency="USD",
+                        created_at="2026-12-16T12:00:00Z",
+                        updated_at="2026-12-16T12:00:00Z",
+                    )
+                )
+    finally:
+        engine.dispose()
+
+    # Downgrade back to 0002 and re-upgrade to head; legacy account stays intact.
+    _run_alembic("downgrade", "0002_accounts_and_holdings")
+    engine = build_engine(db_url)
+    try:
+        with engine.connect() as conn:
+            assert "transaction" not in set(inspect(conn).get_table_names())
+            assert verify_ledger_triggers(conn) == []
+        factory = build_session_factory(engine)
+        with factory() as session:
+            assert session.scalars(select(Account)).one().name == "Legacy Checking"
+    finally:
+        engine.dispose()
+
+    _run_alembic("upgrade", "head")
+    engine = build_engine(db_url)
+    try:
+        with engine.connect() as conn:
+            assert verify_ledger_triggers(conn) == []
+    finally:
+        engine.dispose()
+
+
+def test_int64_overflow_guards_noop_resplit_uncategorized_false_and_bulk_archived_noop(
+    api_client: SyncAsgiClient,
+) -> None:
+    acct1 = _create_account(api_client, "Checking")
+    acct2 = _create_account(api_client, "Savings")
+    grp = _create_group(api_client, "Living", "expense")
+    cat = _create_category(api_client, grp["id"], "Food")
+    tag = _create_tag(api_client, "essential")
+
+    # 1. offset > MAX_INT64 returns 422 (never 500 OverflowError).
+    assert (
+        api_client.get(f"/api/transactions?offset={MAX_INT64 + 1}").status_code == 422
+    )
+    assert api_client.get("/api/transactions?offset=-1").status_code == 422
+
+    # 2. POST /api/transactions with amount_cents=MIN_INT64 and transfer_account_id -> 422.
+    min_tr = api_client.post(
+        "/api/transactions",
+        json={
+            "account_id": acct1["id"],
+            "transfer_account_id": acct2["id"],
+            "date": "2026-12-01",
+            "amount_cents": MIN_INT64,
+        },
+    )
+    assert min_tr.status_code == 422
+
+    # 3. Exact idempotent no-op PUT /splits creates 0 commits and preserves updated_at.
+    parent = _create_tx(
+        api_client,
+        account_id=acct1["id"],
+        date="2026-12-02",
+        amount_cents=-5000,
+        payee="Market",
+    )
+    first_split = api_client.put(
+        f"/api/transactions/{parent['id']}/splits",
+        json={
+            "splits": [
+                {
+                    "amount_cents": -3000,
+                    "category_id": cat["id"],
+                    "note": "Produce",
+                    "tag_ids": [tag["id"]],
+                },
+                {"amount_cents": -2000, "note": "Other"},
+            ]
+        },
+    ).json()
+    c1, c2 = first_split["splits"]
+    commits_before = _commit_count(api_client)
+    noop_split = api_client.put(
+        f"/api/transactions/{parent['id']}/splits",
+        json={
+            "splits": [
+                {
+                    "id": c1["id"],
+                    "amount_cents": -3000,
+                    "category_id": cat["id"],
+                    "payee": "Market",
+                    "note": "Produce",
+                    "reviewed": False,
+                    "tag_ids": [tag["id"]],
+                },
+                {
+                    "id": c2["id"],
+                    "amount_cents": -2000,
+                    "note": "Other",
+                },
+            ]
+        },
+    )
+    assert noop_split.status_code == 200
+    assert _commit_count(api_client) == commits_before
+    assert noop_split.json()["updated_at"] == first_split["updated_at"]
+    assert noop_split.json()["splits"][0]["updated_at"] == c1["updated_at"]
+    assert noop_split.json()["splits"][1]["updated_at"] == c2["updated_at"]
+
+    # 4. uncategorized=false in both view=leaf and view=top_level.
+    uncat_reg = _create_tx(
+        api_client,
+        account_id=acct1["id"],
+        date="2026-12-03",
+        amount_cents=-1000,
+        payee="Uncat",
+    )
+    tr_reg = _create_tx(
+        api_client,
+        account_id=acct1["id"],
+        date="2026-12-04",
+        amount_cents=-1500,
+        payee="Transfer",
+        is_transfer=True,
+    )
+    leaf_not_uncat = api_client.get(
+        "/api/transactions?view=leaf&uncategorized=false"
+    ).json()
+    leaf_ids = {item["id"] for item in leaf_not_uncat["items"]}
+    assert c1["id"] in leaf_ids
+    assert tr_reg["id"] in leaf_ids
+    assert c2["id"] not in leaf_ids
+    assert uncat_reg["id"] not in leaf_ids
+
+    top_not_uncat = api_client.get(
+        "/api/transactions?view=top_level&uncategorized=false"
+    ).json()
+    top_ids = {item["id"] for item in top_not_uncat["items"]}
+    assert parent["id"] in top_ids  # has categorized child c1
+    assert tr_reg["id"] in top_ids
+    assert uncat_reg["id"] not in top_ids
+
+    # 5. Bulk set_category & add_tags idempotent no-op when already holding archived cat/tag,
+    #    vs atomic 409 when any target does not already hold it!
+    assert (
+        api_client.patch(
+            f"/api/categories/{cat['id']}", json={"status": "archived"}
+        ).status_code
+        == 200
+    )
+    assert (
+        api_client.patch(
+            f"/api/tags/{tag['id']}", json={"status": "archived"}
+        ).status_code
+        == 200
+    )
+
+    commits_before = _commit_count(api_client)
+    bulk_cat_noop = api_client.post(
+        "/api/transactions/bulk",
+        json={
+            "transaction_ids": [c1["id"]],
+            "action": "set_category",
+            "category_id": cat["id"],
+        },
+    )
+    assert bulk_cat_noop.status_code == 200
+    assert bulk_cat_noop.json() == {
+        "commit_id": None,
+        "affected_count": 0,
+        "transaction_ids": [],
+    }
+    assert _commit_count(api_client) == commits_before
+
+    bulk_tag_noop = api_client.post(
+        "/api/transactions/bulk",
+        json={
+            "transaction_ids": [c1["id"]],
+            "action": "add_tags",
+            "tag_ids": [tag["id"]],
+        },
+    )
+    assert bulk_tag_noop.status_code == 200
+    assert bulk_tag_noop.json() == {
+        "commit_id": None,
+        "affected_count": 0,
+        "transaction_ids": [],
+    }
+    assert _commit_count(api_client) == commits_before
+
+    # Including uncat_reg (which does NOT have archived cat/tag) fails atomically with 409!
+    assert (
+        api_client.post(
+            "/api/transactions/bulk",
+            json={
+                "transaction_ids": [c1["id"], uncat_reg["id"]],
+                "action": "set_category",
+                "category_id": cat["id"],
+            },
+        ).status_code
+        == 409
+    )
+    assert (
+        api_client.post(
+            "/api/transactions/bulk",
+            json={
+                "transaction_ids": [c1["id"], uncat_reg["id"]],
+                "action": "add_tags",
+                "tag_ids": [tag["id"]],
+            },
+        ).status_code
+        == 409
+    )
+    assert _commit_count(api_client) == commits_before
+
+
+def test_history_transfer_counterpart_hard_delete_label_fallback(
+    tmp_path: Path,
+) -> None:
+    db_url = f"sqlite:///{tmp_path / 'transfer_fallback.db'}"
+    app = create_app(Settings(database_url=db_url))
+    with SyncAsgiClient(app) as client:
+        acct_a = _create_account(client, "Origin Checking")
+        acct_b = _create_account(client, "Counterpart Vault")
+        paired = _create_tx(
+            client,
+            account_id=acct_a["id"],
+            transfer_account_id=acct_b["id"],
+            date="2026-12-10",
+            amount_cents=-25000,
+            reason="Create paired transfer",
+        )
+        cp_id = paired["transfer_counterpart"]["transaction_id"]
+
+        # Unlink then hard-delete the counterpart transaction AND its account to force patch fallback.
+        assert (
+            client.delete(f"/api/transactions/{paired['id']}/transfer-link").status_code
+            == 200
+        )
+        factory = app.state.session_factory
+        with (
+            factory() as session,
+            ledger_commit(
+                session, actor="test", reason="Hard-delete counterpart tx and account"
+            ),
+        ):
+            session.execute(text(f'DELETE FROM "transaction" WHERE id = {cp_id}'))
+            session.execute(text(f"DELETE FROM account WHERE id = {acct_b['id']}"))
+
+        hist = client.get(f"/api/transactions/{paired['id']}/history").json()
+        transfer_labels: list[str] = []
+        for entry in hist:
+            for change in entry["changes"]:
+                if (
+                    change["kind"] == "transaction"
+                    and "transfer_transaction_id" in change["fields"]
+                ):
+                    field = change["fields"]["transfer_transaction_id"]
+                    for lbl in (field["old_label"], field["new_label"]):
+                        if lbl is not None:
+                            transfer_labels.append(lbl)
+        assert f"#{cp_id} (Counterpart Vault)" in transfer_labels
+
+
+def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
+    tmp_path: Path,
+) -> None:
+    db_url = f"sqlite:///{tmp_path / 'top_level_scale.db'}"
+    app = create_app(Settings(database_url=db_url))
+    with SyncAsgiClient(app) as client:
+        acct = _create_account(client, "HighVolume")
+        grp = _create_group(client, "Expenses", "expense")
+        cat_inc = _create_category(client, grp["id"], "Normal")
+        cat_exc = _create_category(
+            client, grp["id"], "Reimbursable", exclude_from_totals=True
+        )
+
+        # Insert 1,050 split parents + 2,100 children (past SQLite's classic 999 SQL variable limit).
+        split_count = 1050
+        now = "2026-12-15T12:00:00Z"
+        factory = app.state.session_factory
+        with (
+            factory() as session,
+            ledger_commit(session, actor="test", reason="Seed high-volume splits"),
+        ):
+            parents: list[Transaction] = []
+            for idx in range(split_count):
+                p = Transaction(
+                    account_id=acct["id"],
+                    is_split_parent=True,
+                    date="2026-12-15",
+                    amount_cents=-1000,
+                    currency="USD",
+                    payee=f"Split #{idx}",
+                    status="cleared",
+                    reviewed=True,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(p)
+                parents.append(p)
+            session.flush()
+            children: list[Transaction] = []
+            for p in parents:
+                children.append(
+                    Transaction(
+                        account_id=acct["id"],
+                        parent_transaction_id=p.id,
+                        is_split_parent=False,
+                        date="2026-12-15",
+                        amount_cents=-600,
+                        currency="USD",
+                        payee=p.payee,
+                        category_id=cat_inc["id"],
+                        status="cleared",
+                        reviewed=True,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                children.append(
+                    Transaction(
+                        account_id=acct["id"],
+                        parent_transaction_id=p.id,
+                        is_split_parent=False,
+                        date="2026-12-15",
+                        amount_cents=-400,
+                        currency="USD",
+                        payee=p.payee,
+                        category_id=cat_exc["id"],
+                        status="cleared",
+                        reviewed=True,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            session.add_all(children)
+
+        # Query view=top_level with include_excluded=true and include_excluded=false.
+        res_all = client.get("/api/transactions?view=top_level&limit=5&offset=0")
+        assert res_all.status_code == 200
+        body_all = res_all.json()
+        assert body_all["total_count"] == split_count
+        assert len(body_all["items"]) == 5
+        assert body_all["totals_by_currency"]["USD"] == {
+            "net_cents": -600 * split_count,
+            "inflow_cents": 0,
+            "outflow_cents": -600 * split_count,
+            "excluded_net_cents": -400 * split_count,
+        }
+
+        res_inc = client.get(
+            "/api/transactions?view=top_level&include_excluded=false&limit=5&offset=0"
+        )
+        assert res_inc.status_code == 200
+        body_inc = res_inc.json()
+        assert body_inc["total_count"] == split_count
+        assert body_inc["totals_by_currency"]["USD"] == {
+            "net_cents": -600 * split_count,
+            "inflow_cents": 0,
+            "outflow_cents": -600 * split_count,
+            "excluded_net_cents": 0,
+        }
