@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,9 +50,14 @@ def _wait_ready(url: str, timeout: float = 15.0) -> None:
     raise RuntimeError(f"Service did not become ready at {url}")
 
 
-@pytest.fixture(scope="module")
-def live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
-    workdir = tmp_path_factory.mktemp("acceptance_stack")
+@contextmanager
+def run_live_stack(
+    tmp_path_factory: pytest.TempPathFactory,
+    *,
+    seed_profile: str = "realistic",
+    log_filename: str = "acceptance-backend.log",
+) -> Iterator[LiveStack]:
+    workdir = tmp_path_factory.mktemp(f"acceptance_stack_{seed_profile}")
     db_path = workdir / "app.db"
     key_path = workdir / "fernet.key"
     key_path.write_text(Fernet.generate_key().decode("utf-8") + "\n", encoding="utf-8")
@@ -59,7 +65,7 @@ def live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
     # Save backend logs in a predictable path so CI can upload them on failure.
     log_dir = ROOT / ".local" / "ci-artifacts"
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / "acceptance-backend.log"
+    log_path = log_dir / log_filename
 
     sfin_srv = simplefin.make_server("127.0.0.1", 0, workdir / "simplefin.json")
     plaid_srv = plaid.make_server("127.0.0.1", 0, workdir / "plaid.json")
@@ -100,7 +106,7 @@ def live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
             "-m",
             "app.services.seed",
             "--profile",
-            "realistic",
+            seed_profile,
         ],
         cwd=str(BACKEND_DIR),
         env=env,
@@ -147,3 +153,23 @@ def live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
         sfin_srv.server_close()
         plaid_srv.shutdown()
         plaid_srv.server_close()
+
+
+@pytest.fixture(scope="module")
+def live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
+    with run_live_stack(
+        tmp_path_factory,
+        seed_profile="realistic",
+        log_filename="acceptance-backend.log",
+    ) as stack:
+        yield stack
+
+
+@pytest.fixture(scope="module")
+def empty_live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
+    with run_live_stack(
+        tmp_path_factory,
+        seed_profile="empty",
+        log_filename="acceptance-backend-empty.log",
+    ) as stack:
+        yield stack
