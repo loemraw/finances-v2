@@ -3842,15 +3842,15 @@ def test_listing_views_and_per_currency_totals_zero_double_counting(
     c: httpx.Client = listing_env["client"]
     txs = listing_env["txs"]
 
-    # Default view is "leaf": 12 active leaf rows (9 standalone + 3 split children), 0 split parents, 0 deleted
+    # Default view is "leaf": 13 active leaf rows (10 standalone + 3 split children), 0 split parents, 0 deleted
     leaf_resp = c.get("/api/transactions")
     assert leaf_resp.status_code == 200
     leaf = leaf_resp.json()
     _assert_transaction_list_shape(leaf)
     assert leaf["limit"] == 50
     assert leaf["offset"] == 0
-    assert leaf["total_count"] == 12
-    assert len(leaf["items"]) == 12
+    assert leaf["total_count"] == 13
+    assert len(leaf["items"]) == 13
     leaf_ids = {item["id"] for item in leaf["items"]}
     assert txs["split_parent"]["id"] not in leaf_ids
     assert txs["deleted"]["id"] not in leaf_ids
@@ -3876,13 +3876,13 @@ def test_listing_views_and_per_currency_totals_zero_double_counting(
     }
     assert leaf["totals_by_currency"] == expected_full_totals
 
-    # view="top_level": 10 active top-level rows (9 standalone + 1 split parent with 3 embedded splits)
+    # view="top_level": 11 active top-level rows (10 standalone + 1 split parent with 3 embedded splits)
     top_resp = c.get("/api/transactions", params={"view": "top_level"})
     assert top_resp.status_code == 200
     top = top_resp.json()
     _assert_transaction_list_shape(top)
-    assert top["total_count"] == 10
-    assert len(top["items"]) == 10
+    assert top["total_count"] == 11
+    assert len(top["items"]) == 11
     top_ids = {item["id"] for item in top["items"]}
     assert txs["split_parent"]["id"] in top_ids
     assert txs["child_groc"]["id"] not in top_ids
@@ -4075,11 +4075,11 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         txs["child_reimb"]["id"],
         txs["child_xfer"]["id"],
     }
-    assert len(_ids({"view": "leaf", "is_split": "false"})) == 9
+    assert len(_ids({"view": "leaf", "is_split": "false"})) == 10
     assert _ids({"view": "top_level", "is_split": "true"}) == {
         txs["split_parent"]["id"]
     }
-    assert len(_ids({"view": "top_level", "is_split": "false"})) == 9
+    assert len(_ids({"view": "top_level", "is_split": "false"})) == 10
 
     # transfer_status: none, unlinked, paired, any_transfer
     assert _ids({"transfer_status": "unlinked"}) == {
@@ -4096,13 +4096,13 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         txs["paired_in"]["id"],
         txs["child_xfer"]["id"],
     }
-    assert len(_ids({"transfer_status": "none"})) == 8
+    assert len(_ids({"transfer_status": "none"})) == 9
 
     # include_deleted
     assert txs["deleted"]["id"] not in _ids({})
     with_del = _ids({"include_deleted": "true"})
     assert txs["deleted"]["id"] in with_del
-    assert len(with_del) == 13
+    assert len(with_del) == 14
 
     # q: case-insensitive substring on payee, note, and child match in top_level
     assert _ids({"q": "whole foods"}) == {txs["groceries"]["id"]}
@@ -4176,13 +4176,14 @@ def test_listing_sorting_tie_breaking_and_pagination_totals_independence(
         [(i["amount_cents"], i["id"]) for i in amt_asc]
     )
 
-    # Pagination across all 12 rows (limit=3) preserves order & keeps totals_by_currency constant across every page!
+    # Pagination across all 13 rows (limit=3) preserves order & keeps totals_by_currency constant across every page!
     full = c.get("/api/transactions", params={"sort": "date_desc"}).json()
     full_ids = [i["id"] for i in full["items"]]
+    assert len(full_ids) == 13
     expected_totals = full["totals_by_currency"]
 
     collected_ids: list[int] = []
-    for offset in (0, 3, 6, 9):
+    for offset, expected_page_len in ((0, 3), (3, 3), (6, 3), (9, 3), (12, 1)):
         page = c.get(
             "/api/transactions",
             params={"sort": "date_desc", "limit": 3, "offset": offset},
@@ -4190,8 +4191,8 @@ def test_listing_sorting_tie_breaking_and_pagination_totals_independence(
         _assert_transaction_list_shape(page)
         assert page["limit"] == 3
         assert page["offset"] == offset
-        assert page["total_count"] == 12
-        assert len(page["items"]) == 3
+        assert page["total_count"] == 13
+        assert len(page["items"]) == expected_page_len
         assert page["totals_by_currency"] == expected_totals
         collected_ids.extend(i["id"] for i in page["items"])
     assert collected_ids == full_ids
@@ -4199,11 +4200,11 @@ def test_listing_sorting_tie_breaking_and_pagination_totals_independence(
     # Past-the-end offset returns empty items, but total_count & totals_by_currency remain full-match!
     tail_page = c.get(
         "/api/transactions",
-        params={"sort": "date_desc", "limit": 3, "offset": 12},
+        params={"sort": "date_desc", "limit": 3, "offset": 13},
     ).json()
     _assert_transaction_list_shape(tail_page)
     assert tail_page["items"] == []
-    assert tail_page["total_count"] == 12
+    assert tail_page["total_count"] == 13
     assert tail_page["totals_by_currency"] == expected_totals
 
 
