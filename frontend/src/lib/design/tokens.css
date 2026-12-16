@@ -82,7 +82,6 @@
 		--topbar-border-width: var(--border-thin);
 		--topbar-mobile-border-strong: var(--color-border-strong);
 		--topbar-link-ink: var(--color-ink);
-		--topbar-link-hover-bg: var(--color-surface);
 		--topbar-link-active-border: var(--color-border-strong);
 		--topbar-mobile-bg: var(--color-surface);
 		--topbar-mobile-border: var(--color-border);

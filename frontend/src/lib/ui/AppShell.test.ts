@@ -191,4 +191,113 @@ describe('AppShell', () => {
 		expect(container.querySelector('#mobile-nav-panel')).toBeNull();
 		expect(menuButton).toHaveAttribute('aria-expanded', 'false');
 	});
+
+	it('closes mobile menu when Menu button is clicked a second time', async () => {
+		const { container } = render(AppShell, {
+			props: {
+				currentPath: '/',
+				children: contentSnippet('Body')
+			}
+		});
+
+		const menuButton = screen.getByRole('button', { name: 'Menu' });
+		await fireEvent.click(menuButton);
+		expect(container.querySelector('#mobile-nav-panel')).not.toBeNull();
+		expect(menuButton).toHaveAttribute('aria-expanded', 'true');
+
+		await fireEvent.click(menuButton);
+		expect(container.querySelector('#mobile-nav-panel')).toBeNull();
+		expect(menuButton).toHaveAttribute('aria-expanded', 'false');
+		expect(menuButton).toHaveAttribute('data-state', 'closed');
+	});
+
+	it('closes mobile menu when the brand link is clicked', async () => {
+		const { container } = render(AppShell, {
+			props: {
+				currentPath: '/',
+				children: contentSnippet('Body')
+			}
+		});
+
+		const menuButton = screen.getByRole('button', { name: 'Menu' });
+		await fireEvent.click(menuButton);
+		expect(container.querySelector('#mobile-nav-panel')).not.toBeNull();
+
+		const brandLink = screen.getByRole('link', { name: 'finances-v2' });
+		brandLink.addEventListener('click', (event) => event.preventDefault());
+		await fireEvent.click(brandLink);
+
+		expect(container.querySelector('#mobile-nav-panel')).toBeNull();
+		expect(menuButton).toHaveAttribute('aria-expanded', 'false');
+	});
+
+	it('does not steal focus when Escape is pressed while mobile menu is closed', async () => {
+		render(AppShell, {
+			props: {
+				currentPath: '/',
+				children: contentSnippet('Body')
+			}
+		});
+
+		const brandLink = screen.getByRole('link', { name: 'finances-v2' });
+		const menuButton = screen.getByRole('button', { name: 'Menu' });
+		brandLink.focus();
+		expect(brandLink).toHaveFocus();
+
+		await fireEvent.keyDown(window, { key: 'Escape' });
+
+		expect(brandLink).toHaveFocus();
+		expect(menuButton).not.toHaveFocus();
+	});
+
+	it('closes mobile menu automatically when viewport crosses to desktop breakpoint', async () => {
+		const listeners = new Set<(event: MediaQueryListEvent) => void>();
+		const originalMatchMedia = window.matchMedia;
+		Object.defineProperty(window, 'matchMedia', {
+			configurable: true,
+			writable: true,
+			value: (query: string) => ({
+				matches: false,
+				media: query,
+				onchange: null,
+				addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+					listeners.add(listener);
+				},
+				removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+					listeners.delete(listener);
+				},
+				addListener: () => {},
+				removeListener: () => {},
+				dispatchEvent: () => true
+			})
+		});
+
+		try {
+			const { container } = render(AppShell, {
+				props: {
+					currentPath: '/',
+					children: contentSnippet('Body')
+				}
+			});
+
+			const menuButton = screen.getByRole('button', { name: 'Menu' });
+			await fireEvent.click(menuButton);
+			expect(container.querySelector('#mobile-nav-panel')).not.toBeNull();
+
+			for (const listener of listeners) {
+				listener({ matches: true, media: '(min-width: 768px)' } as MediaQueryListEvent);
+			}
+
+			// Flush microtask queue so Svelte applies state updates.
+			await Promise.resolve();
+			expect(container.querySelector('#mobile-nav-panel')).toBeNull();
+			expect(menuButton).toHaveAttribute('aria-expanded', 'false');
+		} finally {
+			Object.defineProperty(window, 'matchMedia', {
+				configurable: true,
+				writable: true,
+				value: originalMatchMedia
+			});
+		}
+	});
 });

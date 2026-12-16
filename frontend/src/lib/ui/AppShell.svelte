@@ -72,6 +72,25 @@
 		}
 	});
 
+	$effect(() => {
+		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+			return;
+		}
+		const mediaQuery = window.matchMedia('(min-width: 768px)');
+		const handleViewportChange = (event: MediaQueryListEvent) => {
+			if (event.matches) {
+				menuOpen = false;
+			}
+		};
+		if (mediaQuery.matches) {
+			menuOpen = false;
+		}
+		mediaQuery.addEventListener('change', handleViewportChange);
+		return () => {
+			mediaQuery.removeEventListener('change', handleViewportChange);
+		};
+	});
+
 	const settingsActive = $derived(isRouteActive(currentPath, settingsHref));
 </script>
 
@@ -85,7 +104,7 @@
 	<header class="ui-topbar" data-ui="topbar">
 		<div class="ui-topbar__inner" data-ui="topbar-inner">
 			<div class="ui-topbar__left" data-ui="topbar-left">
-				<a href={brandHref} class="ui-topbar__brand" data-ui="brand-link">
+				<a href={brandHref} class="ui-topbar__brand" data-ui="brand-link" onclick={closeMenu}>
 					{brandLabel}
 				</a>
 

@@ -111,7 +111,7 @@ Shared UI primitives in `frontend/src/lib/ui/` do **not** use Svelte scoped `<st
 
 Every component token defaults to a semantic token so overriding a semantic token re-themes the entire app while overriding a component token tunes a single primitive:
 
-- **Topbar:** `--topbar-bg`, `--topbar-ink`, `--topbar-border-color`, `--topbar-border-width`, `--topbar-mobile-border-strong`, `--topbar-link-ink`, `--topbar-link-hover-bg`, `--topbar-link-active-border`, `--topbar-mobile-bg`, `--topbar-mobile-border`
+- **Topbar:** `--topbar-bg`, `--topbar-ink`, `--topbar-border-color`, `--topbar-border-width`, `--topbar-mobile-border-strong`, `--topbar-link-ink`, `--topbar-link-active-border`, `--topbar-mobile-bg`, `--topbar-mobile-border`
 - **Button:** `--button-bg`, `--button-bg-hover`, `--button-ink`, `--button-border-color`, `--button-primary-bg`, `--button-primary-bg-hover`, `--button-primary-ink`, `--button-primary-border-color`, `--button-disabled-bg`, `--button-disabled-ink`, `--button-disabled-border-color`, `--button-radius`, `--button-padding-y`, `--button-padding-x`
 - **Notice:** `--notice-bg`, `--notice-ink`, `--notice-border-color`, `--notice-accent-color`, `--notice-status-accent`, `--notice-error-accent`, `--notice-bar-width`, `--notice-padding-y`, `--notice-padding-x`, `--notice-radius`
 - **Page Header:** `--page-header-title-size`, `--page-header-title-ink`, `--page-header-lead-ink`, `--page-header-border-color`, `--page-header-gap`
@@ -136,7 +136,7 @@ Every canonical primitive in `frontend/src/lib/ui/` accepts an optional `class` 
 
 | Primitive | Root Class | `data-ui` | Data Attributes | Key Sub-Parts |
 | --- | --- | --- | --- | --- |
-| `AppShell` | `.ui-app-shell` | `app-shell` | — | `.ui-skip-link` (`skip-link`), `.ui-skip-link__inner`, `.ui-topbar` (`topbar`), `.ui-topbar__inner` (`topbar-inner`), `.ui-topbar__brand` (`brand-link`), `.ui-topbar__nav` (`primary-nav`), `.ui-topbar__link` (`nav-link`, `data-active`), `.ui-topbar__utils` (`utility-nav`), `.ui-topbar__menu-button` (`menu-toggle`, `data-state`), `.ui-topbar__mobile-panel` (`mobile-menu`, `data-state="open"`), `.ui-topbar__mobile-nav` (`mobile-nav`), `.ui-topbar__mobile-link` (`mobile-nav-link`, `data-active`), `.ui-topbar__mobile-utils` (`mobile-utility-nav`), `.ui-main` (`main`), `.ui-container` (`container`) |
+| `AppShell` | `.ui-app-shell` | `app-shell` | — | `.ui-skip-link` (`skip-link`), `.ui-skip-link__inner`, `.ui-topbar` (`topbar`), `.ui-topbar__inner` (`topbar-inner`), `.ui-topbar__left` (`topbar-left`), `.ui-topbar__brand` (`brand-link`), `.ui-topbar__nav` (`primary-nav`), `.ui-topbar__link` (`nav-link`, `data-active`), `.ui-topbar__utils` (`utility-nav`), `.ui-topbar__menu-button` (`menu-toggle`, `data-state`), `.ui-topbar__mobile-panel` (`mobile-menu`, `data-state="open"`), `.ui-topbar__mobile-nav` (`mobile-nav`), `.ui-topbar__mobile-link` (`mobile-nav-link`, `data-active`), `.ui-topbar__mobile-utils` (`mobile-utility-nav`), `.ui-topbar__mobile-theme-toggle`, `.ui-main` (`main`), `.ui-container` (`container`) |
 | `ThemeToggle` | `.ui-theme-toggle` | `theme-toggle` | `data-theme-mode="system\|light\|dark"` | — |
 | `Button` | `.ui-button` | `button` | `data-variant="secondary\|primary"` | `.ui-button--secondary`, `.ui-button--primary` |
 | `PageHeader` | `.ui-page-header` | `page-header` | — | `.ui-page-header__body` (`page-header-body`), `.ui-page-header__title` (`page-header-title`), `.ui-page-header__lead` (`page-header-lead`), `.ui-page-header__actions` (`page-header-actions`) |
@@ -148,23 +148,46 @@ Every canonical primitive in `frontend/src/lib/ui/` accepts an optional `class` 
 
 ## 7. Custom Theme Override Example
 
-Edit `frontend/src/lib/design/custom.css` (unlayered, loaded last in `+layout.svelte`) to swap tokens or target any `.ui-*` selector cleanly without `!important`:
+Edit `frontend/src/lib/design/custom.css` (unlayered, loaded last in `+layout.svelte`) to swap tokens or target any `.ui-*` selector cleanly without `!important`.
+
+**Important cascade note for color tokens:** Because unlayered CSS always wins over `@layer tokens`, overriding a color token on an unlayered `:root` alone would also beat the layered dark-mode rules in `tokens.css` (leaving dark-mode ink on a light background). Use one of these safe patterns:
 
 ```css
-/* Example 1: Re-theme semantic tokens across the entire application */
+/* Pattern A: Override light AND dark color tokens together (unlayered) */
 :root {
 	--color-bg: #faf8f2;
 	--color-accent: #0f4c5c;
 	--color-accent-hover: #09303b;
 }
 
-/* Example 2: Tune a single component via component tokens */
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']) {
+		--color-bg: #121413;
+		--color-accent: #7fd4e6;
+		--color-accent-hover: #a8e4f0;
+	}
+}
+
+:root[data-theme='dark'] {
+	--color-bg: #121413;
+	--color-accent: #7fd4e6;
+	--color-accent-hover: #a8e4f0;
+}
+
+/* Pattern B: Override light-only colors inside @layer tokens so built-in dark mode still applies */
+@layer tokens {
+	:root {
+		--color-bg: #faf8f2;
+		--topbar-bg: #e8e5d8;
+	}
+}
+
+/* Non-color structural tokens can be overridden directly on unlayered :root */
 :root {
-	--topbar-bg: #e8e5d8;
 	--button-radius: 0px;
 }
 
-/* Example 3: Target a stable component selector directly */
+/* Target a stable component selector directly */
 .ui-notice[data-tone='error'] {
 	font-weight: var(--font-weight-semibold);
 }
