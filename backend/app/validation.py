@@ -28,7 +28,10 @@ def normalize_utc_timestamp(raw: object, *, field: str = "timestamp") -> str:
         raise ValueError(f"{field} must be a valid ISO-8601 datetime") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"{field} must include a timezone offset or 'Z'")
-    utc_dt = parsed.astimezone(UTC).replace(microsecond=0)
+    try:
+        utc_dt = parsed.astimezone(UTC).replace(microsecond=0)
+    except OverflowError as exc:
+        raise ValueError(f"{field} is out of representable UTC datetime range") from exc
     return utc_dt.isoformat().replace("+00:00", "Z")
 
 

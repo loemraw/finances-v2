@@ -128,6 +128,8 @@ def api_client(tmp_path: Path) -> Iterator[SyncAsgiClient]:
         ("2026-12-16T08:00:00.999999Z", "2026-12-16T08:00:00Z"),
         ("2026-12-16T23:59:59.999999Z", "2026-12-16T23:59:59Z"),
         ("  2026-12-16T00:00:00.750-08:00  ", "2026-12-16T08:00:00Z"),
+        ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00Z"),
+        ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z"),
     ],
 )
 def test_normalize_utc_timestamp_valid(raw: str, expected: str) -> None:
@@ -143,6 +145,8 @@ def test_normalize_utc_timestamp_valid(raw: str, expected: str) -> None:
         "2026-12-16T08:00:00",
         "2026-12-16 08:00:00",
         "2026-02-30T00:00:00Z",
+        "9999-12-31T23:59:59-08:00",
+        "0001-01-01T00:00:00+08:00",
         "not-a-timestamp",
         1734336000,
         None,
@@ -365,10 +369,10 @@ def test_alembic_upgrade_from_legacy_0001_and_downgrade_roundtrip(
                 idx["name"] for idx in inspect(conn).get_indexes("holding_snapshot")
             }
             assert {
-                "ix_holding_snapshot_holding_id",
                 "ix_holding_snapshot_as_of",
                 "ix_holding_snapshot_holding_as_of_id",
             }.issubset(snap_indexes)
+            assert "ix_holding_snapshot_holding_id" not in snap_indexes
             assert verify_ledger_triggers(conn) == []
     finally:
         engine.dispose()
@@ -414,6 +418,66 @@ def test_alembic_upgrade_from_legacy_0001_and_downgrade_roundtrip(
             assert {"asset", "account", "holding", "holding_snapshot"}.issubset(
                 table_names
             )
+            assert verify_ledger_triggers(conn) == []
+    finally:
+        engine.dispose()
+
+
+def test_alembic_0002_upgrade_ignores_future_uncreated_tables_in_metadata(
+    tmp_path: Path,
+) -> None:
+    """Running 0002.upgrade() must succeed even if a future migration adds tables to Base."""
+    db_path = tmp_path / "forward_compat_0001.db"
+    db_url = f"sqlite:///{db_path}"
+    env = os.environ.copy()
+    env["DATABASE_URL"] = db_url
+
+    engine = build_engine(db_url)
+    try:
+        legacy_meta = Base.metadata.__class__()
+        for tname in (
+            "ledger_commit",
+            "ledger_patch",
+            "_ledger_active_commit",
+            "app_setting",
+        ):
+            Base.metadata.tables[tname].to_metadata(legacy_meta)
+        with engine.begin() as conn:
+            legacy_meta.create_all(conn)
+            install_ledger_triggers(conn, legacy_meta)
+            conn.execute(
+                text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+            )
+            conn.execute(
+                text("INSERT INTO alembic_version VALUES ('0001_initial_schema')")
+            )
+    finally:
+        engine.dispose()
+
+    script = (
+        "from alembic import command\n"
+        "from alembic.config import Config\n"
+        "from sqlalchemy import Column, Integer, Table\n"
+        "from app.db import Base\n"
+        "Table('future_0003_table', Base.metadata, Column('id', Integer, primary_key=True))\n"
+        "cfg = Config('alembic.ini')\n"
+        "command.upgrade(cfg, '0002_accounts_and_holdings')\n"
+    )
+    subprocess.run(
+        ["uv", "run", "--project", str(BACKEND_DIR), "python", "-c", script],
+        cwd=str(BACKEND_DIR),
+        env=env,
+        check=True,
+    )
+
+    engine = build_engine(db_url)
+    try:
+        with engine.connect() as conn:
+            table_names = set(inspect(conn).get_table_names())
+            assert {"asset", "account", "holding", "holding_snapshot"}.issubset(
+                table_names
+            )
+            assert "future_0003_table" not in table_names
             assert verify_ledger_triggers(conn) == []
     finally:
         engine.dispose()
@@ -826,7 +890,8 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     assert len(base_snaps) == 1
     s1_id = base_snaps[0]["id"]
 
-    # Insert backdated snapshot -> holding cached values stay at 2026-12-10.
+    # Insert backdated snapshot -> holding cached values stay at 2026-12-10
+    # and NO spurious holding update patch is emitted.
     s_back = api_client.post(
         f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots",
         json={
@@ -834,6 +899,7 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
             "market_value_cents": 5000,
             "as_of": "2026-12-01T12:00:00Z",
             "note": "Backdated",
+            "reason": "Backdated snapshot",
         },
     )
     assert s_back.status_code == 201
@@ -841,6 +907,9 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     acct_after_back = api_client.get(f"/api/accounts/{acct1['id']}").json()
     assert acct_after_back["holdings"][0]["quantity"] == "100.5"
     assert acct_after_back["holdings"][0]["as_of"] == "2026-12-10T12:00:00Z"
+    back_commit = api_client.get("/api/history/commits?limit=1").json()[0]
+    assert back_commit["reason"] == "Backdated snapshot"
+    assert [p["table_name"] for p in back_commit["patches"]] == ["holding_snapshot"]
 
     # Insert same-as_of snapshot -> tie-break by id DESC updates holding cache!
     s_tie = api_client.post(
@@ -1018,6 +1087,248 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     assert reset_holding["as_of"] is None
 
 
+def test_noop_patches_emit_zero_commits_and_historical_delete_avoids_holding_patch(
+    api_client: SyncAsgiClient,
+) -> None:
+    usd = api_client.post(
+        "/api/assets",
+        json={"name": "US Dollar", "symbol": "USD", "notes": "Cash"},
+    ).json()
+    acct = api_client.post(
+        "/api/accounts",
+        json={
+            "name": "Checking",
+            "institution_name": "Mercury",
+            "mask": "4821",
+            "initial_holdings": [
+                {
+                    "asset_id": usd["id"],
+                    "quantity": "100",
+                    "market_value_cents": 10000,
+                    "as_of": "2026-12-10T12:00:00Z",
+                    "notes": "Main cash",
+                }
+            ],
+        },
+    ).json()
+    holding_id = acct["holdings"][0]["id"]
+
+    # Add a historical (backdated) snapshot so we can later delete it as non-latest.
+    old_snap = api_client.post(
+        f"/api/accounts/{acct['id']}/holdings/{holding_id}/snapshots",
+        json={
+            "quantity": "50",
+            "market_value_cents": 5000,
+            "as_of": "2026-12-01T12:00:00Z",
+        },
+    ).json()
+
+    commits_before = api_client.get("/api/health").json()["commit_count"]
+
+    # No-op PATCH on asset (empty and unchanged values) creates 0 commits.
+    assert api_client.patch(f"/api/assets/{usd['id']}", json={}).status_code == 200
+    assert (
+        api_client.patch(
+            f"/api/assets/{usd['id']}",
+            json={"name": "US Dollar", "symbol": "usd", "notes": "Cash"},
+        ).status_code
+        == 200
+    )
+
+    # No-op PATCH on account (empty and unchanged values) creates 0 commits.
+    assert api_client.patch(f"/api/accounts/{acct['id']}", json={}).status_code == 200
+    assert (
+        api_client.patch(
+            f"/api/accounts/{acct['id']}",
+            json={
+                "name": "Checking",
+                "institution_name": "Mercury",
+                "mask": "4821",
+                "status": "active",
+            },
+        ).status_code
+        == 200
+    )
+
+    # No-op PATCH on holding (empty and unchanged notes) creates 0 commits.
+    assert (
+        api_client.patch(
+            f"/api/accounts/{acct['id']}/holdings/{holding_id}", json={}
+        ).status_code
+        == 200
+    )
+    assert (
+        api_client.patch(
+            f"/api/accounts/{acct['id']}/holdings/{holding_id}",
+            json={"notes": "Main cash"},
+        ).status_code
+        == 200
+    )
+
+    assert api_client.get("/api/health").json()["commit_count"] == commits_before
+
+    # Deleting a non-latest historical snapshot emits only holding_snapshot delete (no holding update).
+    del_old = api_client.delete(
+        f"/api/accounts/{acct['id']}/holdings/{holding_id}/snapshots/{old_snap['id']}",
+        params={"reason": "Drop historical snapshot"},
+    )
+    assert del_old.status_code == 204
+    del_commit = api_client.get("/api/history/commits?limit=1").json()[0]
+    assert del_commit["reason"] == "Drop historical snapshot"
+    assert [(p["table_name"], p["op"]) for p in del_commit["patches"]] == [
+        ("holding_snapshot", "delete")
+    ]
+
+    # Archive account once (+1 commit), then idempotent re-archive creates 0 commits.
+    archived = api_client.patch(
+        f"/api/accounts/{acct['id']}", json={"status": "archived"}
+    ).json()
+    commits_after_archive = api_client.get("/api/health").json()["commit_count"]
+    re_archived = api_client.patch(
+        f"/api/accounts/{acct['id']}", json={"status": "archived"}
+    ).json()
+    assert re_archived["archived_at"] == archived["archived_at"]
+    assert api_client.get("/api/health").json()["commit_count"] == commits_after_archive
+
+    # No-op PATCH on holding of archived account still returns 409.
+    assert (
+        api_client.patch(
+            f"/api/accounts/{acct['id']}/holdings/{holding_id}", json={}
+        ).status_code
+        == 409
+    )
+
+
+def test_extreme_timestamps_return_422_and_huge_ids_return_404(
+    api_client: SyncAsgiClient,
+) -> None:
+    usd = api_client.post(
+        "/api/assets", json={"name": "US Dollar", "symbol": "USD"}
+    ).json()
+    acct = api_client.post(
+        "/api/accounts",
+        json={
+            "name": "Checking",
+            "initial_holdings": [{"asset_id": usd["id"], "quantity": "10"}],
+        },
+    ).json()
+    holding_id = acct["holdings"][0]["id"]
+
+    # Extreme timestamps overflowing UTC bounds return 422 (never 500).
+    for bad_ts in ("9999-12-31T23:59:59-08:00", "0001-01-01T00:00:00+08:00"):
+        assert (
+            api_client.post(
+                f"/api/accounts/{acct['id']}/holdings/{holding_id}/snapshots",
+                json={"quantity": "15", "as_of": bad_ts},
+            ).status_code
+            == 422
+        )
+        assert (
+            api_client.get(
+                f"/api/accounts/{acct['id']}/holdings/{holding_id}/snapshots",
+                params={"start": bad_ts},
+            ).status_code
+            == 422
+        )
+        assert (
+            api_client.get(
+                f"/api/accounts/{acct['id']}/holdings/{holding_id}/snapshots",
+                params={"end": bad_ts},
+            ).status_code
+            == 422
+        )
+
+    # Integer IDs outside signed 64-bit SQLite bounds cleanly return 404 (never 500).
+    for huge_id in (MAX_INT64 + 1, MIN_INT64 - 1, 10**30):
+        assert api_client.get(f"/api/assets/{huge_id}").status_code == 404
+        assert (
+            api_client.patch(f"/api/assets/{huge_id}", json={"name": "X"}).status_code
+            == 404
+        )
+        assert api_client.get(f"/api/accounts/{huge_id}").status_code == 404
+        assert (
+            api_client.patch(f"/api/accounts/{huge_id}", json={"name": "X"}).status_code
+            == 404
+        )
+        assert (
+            api_client.post(
+                "/api/accounts",
+                json={
+                    "name": "Huge Ref",
+                    "initial_holdings": [{"asset_id": huge_id, "quantity": "1"}],
+                },
+            ).status_code
+            == 404
+        )
+        assert (
+            api_client.post(
+                f"/api/accounts/{huge_id}/holdings",
+                json={"asset_id": usd["id"], "quantity": "1"},
+            ).status_code
+            == 404
+        )
+        assert (
+            api_client.post(
+                f"/api/accounts/{acct['id']}/holdings",
+                json={"asset_id": huge_id, "quantity": "1"},
+            ).status_code
+            == 404
+        )
+        assert (
+            api_client.patch(
+                f"/api/accounts/{acct['id']}/holdings/{huge_id}",
+                json={"notes": "Nope"},
+            ).status_code
+            == 404
+        )
+        assert (
+            api_client.get(
+                f"/api/accounts/{acct['id']}/holdings/{huge_id}/snapshots"
+            ).status_code
+            == 404
+        )
+        assert (
+            api_client.post(
+                f"/api/accounts/{acct['id']}/holdings/{huge_id}/snapshots",
+                json={"quantity": "1"},
+            ).status_code
+            == 404
+        )
+        assert (
+            api_client.delete(
+                f"/api/accounts/{acct['id']}/holdings/{holding_id}/snapshots/{huge_id}"
+            ).status_code
+            == 404
+        )
+
+
+def test_unrelated_integrity_error_is_not_masked_as_conflict(
+    db_session: Session,
+) -> None:
+    from app.schemas import AssetCreateIn
+    from app.services.accounts import _is_unique_violation, create_asset
+
+    unrelated = IntegrityError(
+        "INSERT", {}, Exception("CHECK constraint failed: ck_something")
+    )
+    assert not _is_unique_violation(unrelated, "UNIQUE constraint failed: asset.symbol")
+    matching = IntegrityError(
+        "INSERT", {}, Exception("UNIQUE constraint failed: asset.symbol")
+    )
+    assert _is_unique_violation(matching, "UNIQUE constraint failed: asset.symbol")
+
+    # Dropping the active-commit sentinel trigger or firing a CHECK error must re-raise IntegrityError.
+    db_session.execute(
+        text(
+            "CREATE TRIGGER trg_test_fail_asset BEFORE INSERT ON asset "
+            "BEGIN SELECT RAISE(ABORT, 'CHECK constraint failed: custom_guard'); END;"
+        )
+    )
+    db_session.commit()
+    with pytest.raises(IntegrityError, match="custom_guard"):
+        create_asset(db_session, AssetCreateIn(name="Blocked", symbol="BLK"))
+
+
 # ---------------------------------------------------------------------------
 # Seeding: realistic (single commit, idempotent, consistent caches) & empty
 # ---------------------------------------------------------------------------
@@ -1054,22 +1365,36 @@ def test_seed_realistic_is_single_commit_idempotent_and_consistent(
             assert assets["Vanguard Total Stock Market ETF"].symbol == "VTI"
             assert assets["123 Main St"].symbol is None
 
-            # Verify active & archived accounts and holding cache consistency.
+            # Verify temporal consistency across all seeded entities.
+            for a in assets.values():
+                assert a.created_at <= a.updated_at
+
             accounts = session.scalars(select(Account)).all()
+            accounts_by_id = {a.id: a for a in accounts}
             active = [a for a in accounts if a.status == "active"]
             archived = [a for a in accounts if a.status == "archived"]
             assert len(active) >= 4
             assert len(archived) >= 1
-            assert all(a.archived_at is not None for a in archived)
+            for a in accounts:
+                assert a.created_at <= a.updated_at
+            for a in archived:
+                assert a.archived_at is not None
+                assert a.created_at <= a.archived_at
 
             holdings = session.scalars(select(Holding)).all()
             for h in holdings:
+                parent_acct = accounts_by_id[h.account_id]
+                assert parent_acct.created_at <= h.created_at
+                assert h.created_at <= h.updated_at
                 snaps = session.scalars(
                     select(HoldingSnapshot)
                     .where(HoldingSnapshot.holding_id == h.id)
                     .order_by(HoldingSnapshot.as_of.desc(), HoldingSnapshot.id.desc())
                 ).all()
                 assert len(snaps) >= 1
+                for s in snaps:
+                    assert h.created_at <= s.created_at
+                    assert h.created_at <= s.as_of
                 latest = snaps[0]
                 assert h.quantity == latest.quantity
                 assert h.market_value_cents == latest.market_value_cents

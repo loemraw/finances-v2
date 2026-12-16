@@ -24,6 +24,15 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _install_triggers_for_existing_tables(bind: sa.Connection) -> None:
+    existing_tables = set(sa.inspect(bind).get_table_names())
+    filtered_meta = sa.MetaData()
+    for table in Base.metadata.sorted_tables:
+        if table.name in existing_tables:
+            table.to_metadata(filtered_meta)
+    install_ledger_triggers(bind, filtered_meta)
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     existing_tables = set(sa.inspect(bind).get_table_names())
@@ -117,9 +126,6 @@ def upgrade() -> None:
                 name="ck_holding_snapshot_valuation_pair",
             ),
         )
-        op.create_index(
-            "ix_holding_snapshot_holding_id", "holding_snapshot", ["holding_id"], unique=False
-        )
         op.create_index("ix_holding_snapshot_as_of", "holding_snapshot", ["as_of"], unique=False)
         op.create_index(
             "ix_holding_snapshot_holding_as_of_id",
@@ -128,7 +134,7 @@ def upgrade() -> None:
             unique=False,
         )
 
-    install_ledger_triggers(bind, Base.metadata)
+    _install_triggers_for_existing_tables(bind)
 
 
 def downgrade() -> None:
@@ -139,9 +145,4 @@ def downgrade() -> None:
         if table_name in existing_tables:
             op.drop_table(table_name)
 
-    remaining_tables = set(sa.inspect(bind).get_table_names())
-    remaining_meta = sa.MetaData()
-    for table in Base.metadata.sorted_tables:
-        if table.name in remaining_tables:
-            table.to_metadata(remaining_meta)
-    install_ledger_triggers(bind, remaining_meta)
+    _install_triggers_for_existing_tables(bind)

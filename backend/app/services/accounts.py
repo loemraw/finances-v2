@@ -24,8 +24,25 @@ from ..schemas import (
     HoldingSnapshotOut,
     HoldingUpdateIn,
 )
-from ..validation import normalize_reason, normalize_utc_timestamp, utc_now_iso
+from ..validation import (
+    MAX_INT64,
+    MIN_INT64,
+    normalize_reason,
+    normalize_utc_timestamp,
+    utc_now_iso,
+)
 from .errors import ConflictError, DomainValidationError, NotFoundError
+
+_UNIQUE_ASSET_SYMBOL_ERR = "UNIQUE constraint failed: asset.symbol"
+_UNIQUE_HOLDING_ACCOUNT_ASSET_ERR = "UNIQUE constraint failed: holding.account_id, holding.asset_id"
+
+
+def _in_int64_range(value: int) -> bool:
+    return MIN_INT64 <= value <= MAX_INT64
+
+
+def _is_unique_violation(exc: IntegrityError, constraint_fragment: str) -> bool:
+    return constraint_fragment in str(exc.orig)
 
 
 def _to_asset_out(asset: Asset) -> AssetOut:
@@ -88,6 +105,8 @@ def _to_account_out(account: Account) -> AccountOut:
 
 
 def _load_account(session: Session, account_id: int) -> Account:
+    if not _in_int64_range(account_id):
+        raise NotFoundError(f"Account {account_id} not found")
     stmt = (
         select(Account)
         .where(Account.id == account_id)
@@ -101,9 +120,13 @@ def _load_account(session: Session, account_id: int) -> Account:
 
 
 def _load_holding(session: Session, account_id: int, holding_id: int) -> tuple[Account, Holding]:
+    if not _in_int64_range(account_id):
+        raise NotFoundError(f"Account {account_id} not found")
     account = session.get(Account, account_id)
     if account is None:
         raise NotFoundError(f"Account {account_id} not found")
+    if not _in_int64_range(holding_id):
+        raise NotFoundError(f"Holding {holding_id} not found for account {account_id}")
     stmt = (
         select(Holding)
         .where(Holding.id == holding_id, Holding.account_id == account_id)
@@ -129,15 +152,28 @@ def _recompute_holding_from_snapshots(session: Session, holding: Holding, *, now
         .limit(1)
     ).first()
     if latest is not None:
-        holding.quantity = latest.quantity
-        holding.market_value_cents = latest.market_value_cents
-        holding.valuation_currency = latest.valuation_currency
-        holding.as_of = latest.as_of
+        next_quantity = latest.quantity
+        next_market_value_cents = latest.market_value_cents
+        next_valuation_currency = latest.valuation_currency
+        next_as_of: str | None = latest.as_of
     else:
-        holding.quantity = "0"
-        holding.market_value_cents = None
-        holding.valuation_currency = None
-        holding.as_of = None
+        next_quantity = "0"
+        next_market_value_cents = None
+        next_valuation_currency = None
+        next_as_of = None
+
+    if (
+        holding.quantity == next_quantity
+        and holding.market_value_cents == next_market_value_cents
+        and holding.valuation_currency == next_valuation_currency
+        and holding.as_of == next_as_of
+    ):
+        return
+
+    holding.quantity = next_quantity
+    holding.market_value_cents = next_market_value_cents
+    holding.valuation_currency = next_valuation_currency
+    holding.as_of = next_as_of
     holding.updated_at = now
 
 
@@ -170,12 +206,16 @@ def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user
             session.add(asset)
             session.flush()
     except IntegrityError as exc:
-        raise ConflictError(f"Asset with symbol {payload.symbol!r} already exists") from exc
+        if _is_unique_violation(exc, _UNIQUE_ASSET_SYMBOL_ERR):
+            raise ConflictError(f"Asset with symbol {payload.symbol!r} already exists") from exc
+        raise
 
     return _to_asset_out(asset)
 
 
 def get_asset(session: Session, asset_id: int) -> AssetOut:
+    if not _in_int64_range(asset_id):
+        raise NotFoundError(f"Asset {asset_id} not found")
     asset = session.get(Asset, asset_id)
     if asset is None:
         raise NotFoundError(f"Asset {asset_id} not found")
@@ -185,16 +225,29 @@ def get_asset(session: Session, asset_id: int) -> AssetOut:
 def update_asset(
     session: Session, asset_id: int, payload: AssetUpdateIn, *, actor: str = "user"
 ) -> AssetOut:
+    if not _in_int64_range(asset_id):
+        raise NotFoundError(f"Asset {asset_id} not found")
     asset = session.get(Asset, asset_id)
     if asset is None:
         raise NotFoundError(f"Asset {asset_id} not found")
 
-    if "symbol" in payload.model_fields_set and payload.symbol is not None:
+    next_name = (
+        payload.name
+        if "name" in payload.model_fields_set and payload.name is not None
+        else asset.name
+    )
+    next_symbol = payload.symbol if "symbol" in payload.model_fields_set else asset.symbol
+    next_notes = payload.notes if "notes" in payload.model_fields_set else asset.notes
+
+    if next_symbol is not None and next_symbol != asset.symbol:
         dup = session.scalar(
-            select(Asset.id).where(Asset.symbol == payload.symbol, Asset.id != asset_id).limit(1)
+            select(Asset.id).where(Asset.symbol == next_symbol, Asset.id != asset_id).limit(1)
         )
         if dup is not None:
-            raise ConflictError(f"Asset with symbol {payload.symbol!r} already exists")
+            raise ConflictError(f"Asset with symbol {next_symbol!r} already exists")
+
+    if next_name == asset.name and next_symbol == asset.symbol and next_notes == asset.notes:
+        return _to_asset_out(asset)
 
     try:
         with ledger_commit(
@@ -203,24 +256,14 @@ def update_asset(
             reason=payload.reason,
             metadata={"entity": "asset", "asset_id": asset_id},
         ):
-            changed = False
-            if (
-                "name" in payload.model_fields_set
-                and payload.name is not None
-                and payload.name != asset.name
-            ):
-                asset.name = payload.name
-                changed = True
-            if "symbol" in payload.model_fields_set and payload.symbol != asset.symbol:
-                asset.symbol = payload.symbol
-                changed = True
-            if "notes" in payload.model_fields_set and payload.notes != asset.notes:
-                asset.notes = payload.notes
-                changed = True
-            if changed:
-                asset.updated_at = utc_now_iso()
+            asset.name = next_name
+            asset.symbol = next_symbol
+            asset.notes = next_notes
+            asset.updated_at = utc_now_iso()
     except IntegrityError as exc:
-        raise ConflictError(f"Asset with symbol {payload.symbol!r} already exists") from exc
+        if _is_unique_violation(exc, _UNIQUE_ASSET_SYMBOL_ERR):
+            raise ConflictError(f"Asset with symbol {next_symbol!r} already exists") from exc
+        raise
 
     return _to_asset_out(asset)
 
@@ -245,6 +288,9 @@ def create_account(
         raise DomainValidationError("Duplicate asset_id in initial_holdings")
 
     if requested_asset_ids:
+        for asset_id in requested_asset_ids:
+            if not _in_int64_range(asset_id):
+                raise NotFoundError(f"Asset {asset_id} not found")
         existing_asset_ids = set(
             session.scalars(select(Asset.id).where(Asset.id.in_(requested_asset_ids))).all()
         )
@@ -313,7 +359,48 @@ def get_account(session: Session, account_id: int) -> AccountOut:
 def update_account(
     session: Session, account_id: int, payload: AccountUpdateIn, *, actor: str = "user"
 ) -> AccountOut:
-    account = _load_account(session, account_id)
+    if not _in_int64_range(account_id):
+        raise NotFoundError(f"Account {account_id} not found")
+    account = session.get(Account, account_id)
+    if account is None:
+        raise NotFoundError(f"Account {account_id} not found")
+
+    next_name = (
+        payload.name
+        if "name" in payload.model_fields_set and payload.name is not None
+        else account.name
+    )
+    next_institution = (
+        payload.institution_name
+        if "institution_name" in payload.model_fields_set
+        else account.institution_name
+    )
+    next_mask = payload.mask if "mask" in payload.model_fields_set else account.mask
+    next_include = (
+        payload.include_in_net_worth
+        if (
+            "include_in_net_worth" in payload.model_fields_set
+            and payload.include_in_net_worth is not None
+        )
+        else account.include_in_net_worth
+    )
+    next_notes = payload.notes if "notes" in payload.model_fields_set else account.notes
+    next_status = (
+        payload.status
+        if "status" in payload.model_fields_set and payload.status is not None
+        else account.status
+    )
+
+    changed = (
+        next_name != account.name
+        or next_institution != account.institution_name
+        or next_mask != account.mask
+        or next_include != account.include_in_net_worth
+        or next_notes != account.notes
+        or next_status != account.status
+    )
+    if not changed:
+        return _to_account_out(_load_account(session, account_id))
 
     with ledger_commit(
         session,
@@ -322,43 +409,15 @@ def update_account(
         metadata={"entity": "account", "account_id": account_id},
     ):
         now = utc_now_iso()
-        changed = False
-        if (
-            "name" in payload.model_fields_set
-            and payload.name is not None
-            and payload.name != account.name
-        ):
-            account.name = payload.name
-            changed = True
-        if (
-            "institution_name" in payload.model_fields_set
-            and payload.institution_name != account.institution_name
-        ):
-            account.institution_name = payload.institution_name
-            changed = True
-        if "mask" in payload.model_fields_set and payload.mask != account.mask:
-            account.mask = payload.mask
-            changed = True
-        if (
-            "include_in_net_worth" in payload.model_fields_set
-            and payload.include_in_net_worth is not None
-            and payload.include_in_net_worth != account.include_in_net_worth
-        ):
-            account.include_in_net_worth = payload.include_in_net_worth
-            changed = True
-        if "notes" in payload.model_fields_set and payload.notes != account.notes:
-            account.notes = payload.notes
-            changed = True
-        if (
-            "status" in payload.model_fields_set
-            and payload.status is not None
-            and payload.status != account.status
-        ):
-            account.status = payload.status
-            account.archived_at = now if payload.status == "archived" else None
-            changed = True
-        if changed:
-            account.updated_at = now
+        account.name = next_name
+        account.institution_name = next_institution
+        account.mask = next_mask
+        account.include_in_net_worth = next_include
+        account.notes = next_notes
+        if next_status != account.status:
+            account.status = next_status
+            account.archived_at = now if next_status == "archived" else None
+        account.updated_at = now
 
     return _to_account_out(_load_account(session, account_id))
 
@@ -366,11 +425,15 @@ def update_account(
 def add_holding(
     session: Session, account_id: int, payload: HoldingCreateIn, *, actor: str = "user"
 ) -> HoldingOut:
+    if not _in_int64_range(account_id):
+        raise NotFoundError(f"Account {account_id} not found")
     account = session.get(Account, account_id)
     if account is None:
         raise NotFoundError(f"Account {account_id} not found")
     _require_active_account(account)
 
+    if not _in_int64_range(payload.asset_id):
+        raise NotFoundError(f"Asset {payload.asset_id} not found")
     asset = session.get(Asset, payload.asset_id)
     if asset is None:
         raise NotFoundError(f"Asset {payload.asset_id} not found")
@@ -423,7 +486,11 @@ def add_holding(
             )
             session.add(snapshot)
     except IntegrityError as exc:
-        raise ConflictError(f"Account {account_id} already holds asset {payload.asset_id}") from exc
+        if _is_unique_violation(exc, _UNIQUE_HOLDING_ACCOUNT_ASSET_ERR):
+            raise ConflictError(
+                f"Account {account_id} already holds asset {payload.asset_id}"
+            ) from exc
+        raise
 
     _, loaded_holding = _load_holding(session, account_id, holding.id)
     return _to_holding_out(loaded_holding)
@@ -440,15 +507,18 @@ def update_holding(
     account, holding = _load_holding(session, account_id, holding_id)
     _require_active_account(account)
 
+    next_notes = payload.notes if "notes" in payload.model_fields_set else holding.notes
+    if next_notes == holding.notes:
+        return _to_holding_out(holding)
+
     with ledger_commit(
         session,
         actor=actor,
         reason=payload.reason,
         metadata={"entity": "holding", "account_id": account_id, "holding_id": holding_id},
     ):
-        if "notes" in payload.model_fields_set and payload.notes != holding.notes:
-            holding.notes = payload.notes
-            holding.updated_at = utc_now_iso()
+        holding.notes = next_notes
+        holding.updated_at = utc_now_iso()
 
     return _to_holding_out(holding)
 
@@ -541,6 +611,8 @@ def delete_holding_snapshot(
         raise DomainValidationError(str(exc)) from exc
 
     account, holding = _load_holding(session, account_id, holding_id)
+    if not _in_int64_range(snapshot_id):
+        raise NotFoundError(f"Snapshot {snapshot_id} not found for holding {holding_id}")
     snapshot = session.scalars(
         select(HoldingSnapshot).where(
             HoldingSnapshot.id == snapshot_id,

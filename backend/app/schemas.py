@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -200,31 +200,15 @@ class InitialHoldingIn(BaseModel):
     note: OptionalSnapshotNoteStr = None
 
     @model_validator(mode="after")
-    def _validate_valuation(self) -> InitialHoldingIn:
+    def _validate_valuation(self) -> Self:
         self.market_value_cents, self.valuation_currency = validate_valuation_pair(
             self.market_value_cents, self.valuation_currency
         )
         return self
 
 
-class HoldingCreateIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    asset_id: StrictInt
-    quantity: QuantityStr
-    market_value_cents: StrictInt | None = None
-    valuation_currency: OptionalCurrencyStr = None
-    as_of: OptionalUtcTimestampStr = None
-    notes: OptionalNotesStr = None
-    note: OptionalSnapshotNoteStr = None
+class HoldingCreateIn(InitialHoldingIn):
     reason: ReasonStr = "Add account holding"
-
-    @model_validator(mode="after")
-    def _validate_valuation(self) -> HoldingCreateIn:
-        self.market_value_cents, self.valuation_currency = validate_valuation_pair(
-            self.market_value_cents, self.valuation_currency
-        )
-        return self
 
 
 class HoldingUpdateIn(BaseModel):

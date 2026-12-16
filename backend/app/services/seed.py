@@ -47,7 +47,7 @@ class _AccountSeed:
     holdings: tuple[_HoldingSeed, ...]
 
 
-_SEED_CREATED_AT = "2026-11-01T12:00:00Z"
+_SEED_CREATED_AT = "2026-01-01T12:00:00Z"
 
 _REALISTIC_ASSETS: tuple[tuple[str, str | None, str | None], ...] = (
     ("US Dollar", "USD", "United States Dollar"),

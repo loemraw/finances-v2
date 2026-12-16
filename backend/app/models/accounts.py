@@ -123,7 +123,6 @@ class HoldingSnapshot(Base):
         Integer,
         ForeignKey("holding.id", name="fk_holding_snapshot_holding_id"),
         nullable=False,
-        index=True,
     )
     quantity: Mapped[str] = mapped_column(Text, nullable=False)
     market_value_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
