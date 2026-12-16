@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Verify frontend/src/lib/api/schema.ts matches the current backend OpenAPI contract."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_PATH = ROOT / "frontend" / "src" / "lib" / "api" / "schema.ts"
+
+
+def _load_gen_module():
+    gen_path = ROOT / "scripts" / "gen-api-client"
+    loader = importlib.machinery.SourceFileLoader("gen_api_client", str(gen_path))
+    spec = importlib.util.spec_from_loader("gen_api_client", loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def main() -> None:
+    if not SCHEMA_PATH.is_file():
+        print(
+            "OpenAPI contract file is missing: frontend/src/lib/api/schema.ts\n"
+            "Fix: run ./scripts/gen-api-client",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    gen = _load_gen_module()
+    with tempfile.TemporaryDirectory() as tmp:
+        candidate = Path(tmp) / "schema.ts"
+        gen.generate_schema(candidate)
+        expected = candidate.read_text(encoding="utf-8")
+        actual = SCHEMA_PATH.read_text(encoding="utf-8")
+        if expected != actual:
+            print(
+                "OpenAPI client drift detected: frontend/src/lib/api/schema.ts is out of date.\n"
+                "Fix: run ./scripts/gen-api-client and commit the updated schema.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+    print("OpenAPI client contract is up to date.")
+
+
+if __name__ == "__main__":
+    main()

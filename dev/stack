@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""One-command isolated local stack manager for finances-v2.
+
+Usage:
+    ./dev/stack up [--profile dev|explore] [--mode dev|spa] [--seed-profile realistic|empty]
+    ./dev/stack down [--profile dev|explore]
+    ./dev/stack reset [--profile dev|explore] [--seed-profile realistic|empty]
+    ./dev/stack seed [--profile dev|explore] [--seed-profile realistic|empty]
+    ./dev/stack status [--profile dev|explore]
+    ./dev/stack logs [--profile dev|explore]
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BACKEND_DIR = ROOT / "backend"
+FRONTEND_DIR = ROOT / "frontend"
+
+PROFILES = {
+    "dev": {
+        "frontend_port": 5180,
+        "backend_port": 8180,
+        "simplefin_port": 9181,
+        "plaid_port": 9182,
+        "bind_host": "127.0.0.1",
+    },
+    "explore": {
+        "frontend_port": 8190,
+        "backend_port": 8190,
+        "simplefin_port": 9191,
+        "plaid_port": 9192,
+        "bind_host": "0.0.0.0",
+    },
+}
+
+
+def profile_dir(profile: str) -> Path:
+    return ROOT / ".local" / profile
+
+
+def pid_file(profile: str, name: str) -> Path:
+    return profile_dir(profile) / "pids" / f"{name}.pid"
+
+
+def log_file(profile: str, name: str) -> Path:
+    return profile_dir(profile) / "logs" / f"{name}.log"
+
+
+def is_pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def read_pid(path: Path) -> int | None:
+    if not path.is_file():
+        return None
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip())
+    except ValueError:
+        return None
+    return pid if is_pid_alive(pid) else None
+
+
+def stop_proc(profile: str, name: str) -> None:
+    pfile = pid_file(profile, name)
+    pid = read_pid(pfile)
+    if pid is not None:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and is_pid_alive(pid):
+            time.sleep(0.1)
+        if is_pid_alive(pid):
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except OSError:
+                pass
+    if pfile.exists():
+        pfile.unlink()
+
+
+def wait_http(url: str, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    last_err: str = "no response"
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if resp.status < 500:
+                    return
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            last_err = str(exc)
+        time.sleep(0.2)
+    raise RuntimeError(f"Timed out waiting for {url}: {last_err}")
+
+
+def stack_env(profile: str, *, mode: str) -> dict[str, str]:
+    cfg = PROFILES[profile]
+    pdir = profile_dir(profile)
+    db_path = (pdir / "app.db").resolve()
+    key_path = (pdir / "fernet.key").resolve()
+    env = os.environ.copy()
+    env.update(
+        {
+            "PYTHONPATH": str(ROOT),
+            "DATABASE_URL": f"sqlite:///{db_path}",
+            "FERNET_KEY_FILE": str(key_path),
+            "SIMPLEFIN_BASE_URL": f"http://127.0.0.1:{cfg['simplefin_port']}",
+            "PLAID_BASE_URL": f"http://127.0.0.1:{cfg['plaid_port']}",
+            "CORS_ORIGINS": (
+                f"http://127.0.0.1:{cfg['frontend_port']},"
+                f"http://localhost:{cfg['frontend_port']},"
+                f"http://host.docker.internal:{cfg['frontend_port']}"
+            ),
+        }
+    )
+    if mode == "spa":
+        env["WEB_DIR"] = str((FRONTEND_DIR / "build").resolve())
+    else:
+        env.pop("WEB_DIR", None)
+    return env
+
+
+def ensure_key(profile: str) -> Path:
+    pdir = profile_dir(profile)
+    pdir.mkdir(parents=True, exist_ok=True)
+    key_path = pdir / "fernet.key"
+    if not key_path.is_file() or not key_path.read_text(encoding="utf-8").strip():
+        out = subprocess.check_output(
+            [
+                "uv",
+                "run",
+                "--project",
+                str(BACKEND_DIR),
+                "python",
+                "-c",
+                "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())",
+            ],
+            text=True,
+        ).strip()
+        key_path.write_text(out + "\n", encoding="utf-8")
+        os.chmod(key_path, 0o600)
+    return key_path
+
+
+def run_migrations(profile: str, env: dict[str, str]) -> None:
+    subprocess.run(
+        ["uv", "run", "--project", str(BACKEND_DIR), "alembic", "upgrade", "head"],
+        cwd=str(BACKEND_DIR),
+        env=env,
+        check=True,
+    )
+
+
+def run_seed(profile: str, seed_profile: str, env: dict[str, str]) -> None:
+    ensure_key(profile)
+    run_migrations(profile, env)
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "--project",
+            str(BACKEND_DIR),
+            "python",
+            "-m",
+            "app.services.seed",
+            "--profile",
+            seed_profile,
+        ],
+        cwd=str(BACKEND_DIR),
+        env=env,
+        check=True,
+    )
+
+
+def spawn_bg(profile: str, name: str, cmd: list[str], *, cwd: Path, env: dict[str, str]) -> int:
+    pfile = pid_file(profile, name)
+    lfile = log_file(profile, name)
+    pfile.parent.mkdir(parents=True, exist_ok=True)
+    lfile.parent.mkdir(parents=True, exist_ok=True)
+
+    existing = read_pid(pfile)
+    if existing is not None:
+        return existing
+
+    fh = lfile.open("ab")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=fh,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    fh.close()
+    pfile.write_text(f"{proc.pid}\n", encoding="utf-8")
+    return proc.pid
+
+
+def cmd_down(profile: str) -> None:
+    for svc in ("frontend", "backend", "fakes"):
+        stop_proc(profile, svc)
+    print(f"[{profile}] stack stopped.")
+
+
+def cmd_reset(profile: str, seed_profile: str, mode: str) -> None:
+    cmd_down(profile)
+    pdir = profile_dir(profile)
+    if pdir.exists():
+        shutil.rmtree(pdir)
+    pdir.mkdir(parents=True, exist_ok=True)
+    env = stack_env(profile, mode=mode)
+    run_seed(profile, seed_profile, env)
+    print(f"[{profile}] isolated database & fake state reset and seeded ({seed_profile}).")
+
+
+def cmd_seed(profile: str, seed_profile: str, mode: str) -> None:
+    env = stack_env(profile, mode=mode)
+    run_seed(profile, seed_profile, env)
+
+
+def cmd_up(profile: str, seed_profile: str, mode: str) -> None:
+    cfg = PROFILES[profile]
+    pdir = profile_dir(profile)
+    pdir.mkdir(parents=True, exist_ok=True)
+    env = stack_env(profile, mode=mode)
+    ensure_key(profile)
+
+    if mode == "spa" and not (FRONTEND_DIR / "build" / "index.html").is_file():
+        print(f"[{profile}] building frontend SPA bundle...")
+        subprocess.run(["npm", "run", "build"], cwd=str(FRONTEND_DIR), check=True)
+
+    run_seed(profile, seed_profile, env)
+
+    # 1. Local boundary fakes (SimpleFIN + Plaid)
+    spawn_bg(
+        profile,
+        "fakes",
+        [
+            "uv",
+            "run",
+            "--project",
+            str(BACKEND_DIR),
+            "python",
+            str(ROOT / "dev" / "fakes" / "server.py"),
+            "--host",
+            str(cfg["bind_host"]),
+            "--simplefin-port",
+            str(cfg["simplefin_port"]),
+            "--plaid-port",
+            str(cfg["plaid_port"]),
+            "--state-dir",
+            str(pdir / "fakes"),
+        ],
+        cwd=ROOT,
+        env=env,
+    )
+    wait_http(f"http://127.0.0.1:{cfg['simplefin_port']}/_health")
+    wait_http(f"http://127.0.0.1:{cfg['plaid_port']}/_health")
+
+    # 2. Real FastAPI backend
+    spawn_bg(
+        profile,
+        "backend",
+        [
+            "uv",
+            "run",
+            "--project",
+            str(BACKEND_DIR),
+            "uvicorn",
+            "app.main:app",
+            "--host",
+            str(cfg["bind_host"]),
+            "--port",
+            str(cfg["backend_port"]),
+        ],
+        cwd=BACKEND_DIR,
+        env=env,
+    )
+    wait_http(f"http://127.0.0.1:{cfg['backend_port']}/api/health")
+
+    # 3. Unified local origin (Vite proxy in dev mode; FastAPI serves SPA directly in spa mode)
+    if mode == "dev":
+        fe_env = env.copy()
+        fe_env["VITE_API_PROXY"] = f"http://127.0.0.1:{cfg['backend_port']}"
+        spawn_bg(
+            profile,
+            "frontend",
+            [
+                "npm",
+                "run",
+                "dev",
+                "--",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(cfg["frontend_port"]),
+                "--strictPort",
+            ],
+            cwd=FRONTEND_DIR,
+            env=fe_env,
+        )
+        wait_http(f"http://127.0.0.1:{cfg['frontend_port']}/")
+        origin = f"http://127.0.0.1:{cfg['frontend_port']}"
+    else:
+        origin = f"http://127.0.0.1:{cfg['backend_port']}"
+
+    print(f"[{profile}] stack is UP")
+    print(f"  App origin:     {origin}")
+    print(f"  API health:     http://127.0.0.1:{cfg['backend_port']}/api/health")
+    print(f"  SimpleFIN fake: http://127.0.0.1:{cfg['simplefin_port']}")
+    print(f"  Plaid fake:     http://127.0.0.1:{cfg['plaid_port']}")
+    print(f"  State dir:      {pdir}")
+
+
+def cmd_status(profile: str) -> None:
+    cfg = PROFILES[profile]
+    print(f"[{profile}] status (origin http://127.0.0.1:{cfg['frontend_port']}):")
+    for svc in ("fakes", "backend", "frontend"):
+        pid = read_pid(pid_file(profile, svc))
+        state = f"running (pid {pid})" if pid else "stopped"
+        print(f"  {svc:<10} {state}")
+
+
+def cmd_logs(profile: str) -> None:
+    for svc in ("fakes", "backend", "frontend"):
+        lf = log_file(profile, svc)
+        if lf.is_file():
+            print(f"=== {svc} ({lf}) ===")
+            lines = lf.read_text(encoding="utf-8", errors="replace").splitlines()
+            print("\n".join(lines[-40:]))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Manage finances-v2 isolated local stack.")
+    parser.add_argument("action", choices=["up", "down", "reset", "seed", "status", "logs"])
+    parser.add_argument("--profile", choices=list(PROFILES), default="dev")
+    parser.add_argument("--mode", choices=["dev", "spa"], default=None)
+    parser.add_argument("--seed-profile", choices=["realistic", "empty"], default="realistic")
+    args = parser.parse_args()
+
+    mode = args.mode or ("spa" if args.profile == "explore" else "dev")
+    if args.action == "up":
+        cmd_up(args.profile, args.seed_profile, mode)
+    elif args.action == "down":
+        cmd_down(args.profile)
+    elif args.action == "reset":
+        cmd_reset(args.profile, args.seed_profile, mode)
+    elif args.action == "seed":
+        cmd_seed(args.profile, args.seed_profile, mode)
+    elif args.action == "status":
+        cmd_status(args.profile)
+    elif args.action == "logs":
+        cmd_logs(args.profile)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

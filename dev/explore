@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Deterministic Docker Playwright explorer wrapper wired to the isolated explore stack.
+
+Usage:
+    ./dev/explore start [--device desktop|phone] [--seed-profile realistic|empty] [--output DIR]
+    ./dev/explore do STEP...
+    ./dev/explore coverage
+    ./dev/explore stop
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTAINER_NAME = "finances-v2-explorer"
+EXPLORER_IMAGE = os.environ.get("EXPLORE_DOCKER_IMAGE", "finances-v2-explorer-browser:v1.62.0")
+STATE_DIR = "/tmp/finances-v2-explore-state"
+APP_URL_IN_DOCKER = "http://host.docker.internal:8190"
+SIMPLEFIN_URL_IN_DOCKER = "http://host.docker.internal:9191"
+PLAID_URL_IN_DOCKER = "http://host.docker.internal:9192"
+
+
+def _docker_rm_force() -> None:
+    subprocess.run(
+        ["docker", "rm", "-f", CONTAINER_NAME],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def _exec_explore(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "docker",
+            "exec",
+            CONTAINER_NAME,
+            "python3",
+            "/work/tests/explore/explore.py",
+            *args,
+        ],
+        text=True,
+        check=check,
+    )
+
+
+def _ensure_explorer_image() -> None:
+    check = subprocess.run(
+        ["docker", "image", "inspect", EXPLORER_IMAGE],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if check.returncode == 0:
+        return
+    print(f"Building deterministic Playwright explorer image ({EXPLORER_IMAGE})...")
+    subprocess.run(
+        [
+            "docker",
+            "build",
+            "-t",
+            EXPLORER_IMAGE,
+            "-f",
+            str(ROOT / "tests" / "explore" / "Dockerfile"),
+            str(ROOT / "tests" / "explore"),
+        ],
+        check=True,
+    )
+
+
+def cmd_start(device: str, seed_profile: str, output_dir: Path) -> int:
+    _ensure_explorer_image()
+    _docker_rm_force()
+
+    # Reset and start the dedicated isolated explore stack (ports 8190 / 9191 / 9192).
+    subprocess.run(
+        [
+            str(ROOT / "dev" / "stack"),
+            "reset",
+            "--profile",
+            "explore",
+            "--mode",
+            "spa",
+            "--seed-profile",
+            seed_profile,
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            str(ROOT / "dev" / "stack"),
+            "up",
+            "--profile",
+            "explore",
+            "--mode",
+            "spa",
+            "--seed-profile",
+            seed_profile,
+        ],
+        check=True,
+    )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    rel_out = output_dir.resolve().relative_to(ROOT.resolve())
+    container_out = f"/work/{rel_out.as_posix()}"
+
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            CONTAINER_NAME,
+            "--add-host=host.docker.internal:host-gateway",
+            "-v",
+            f"{ROOT.resolve()}:/work",
+            "-w",
+            "/work",
+            "-e",
+            f"SIMPLEFIN_FAKE_URL={SIMPLEFIN_URL_IN_DOCKER}",
+            "-e",
+            f"PLAID_FAKE_URL={PLAID_URL_IN_DOCKER}",
+            EXPLORER_IMAGE,
+            "python3",
+            "/work/tests/explore/explore.py",
+            "_serve",
+            "--url",
+            APP_URL_IN_DOCKER,
+            "--device",
+            device,
+            "--output",
+            container_out,
+            "--state-dir",
+            STATE_DIR,
+            "--source-root",
+            "/work",
+        ],
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        res = subprocess.run(
+            [
+                "docker",
+                "exec",
+                CONTAINER_NAME,
+                "python3",
+                "/work/tests/explore/explore.py",
+                "opening",
+                "--state-dir",
+                STATE_DIR,
+            ],
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode == 0:
+            print(res.stdout, end="")
+            return 0
+        if res.returncode != 3:
+            if res.stdout:
+                print(res.stdout, end="")
+            if res.stderr:
+                print(res.stderr, end="", file=sys.stderr)
+            return res.returncode
+        time.sleep(0.25)
+
+    logs = subprocess.run(["docker", "logs", CONTAINER_NAME], text=True, capture_output=True)
+    print(f"Explorer container did not become ready in time.\n{logs.stdout}{logs.stderr}", file=sys.stderr)
+    return 1
+
+
+def cmd_do(step_args: list[str]) -> int:
+    res = _exec_explore("do", "--state-dir", STATE_DIR, *step_args)
+    return res.returncode
+
+
+def cmd_coverage() -> int:
+    res = _exec_explore("coverage", "--state-dir", STATE_DIR)
+    return res.returncode
+
+
+def cmd_stop() -> int:
+    subprocess.run(
+        [
+            "docker",
+            "exec",
+            CONTAINER_NAME,
+            "python3",
+            "/work/tests/explore/explore.py",
+            "finish",
+            "--state-dir",
+            STATE_DIR,
+        ],
+        check=False,
+    )
+    _docker_rm_force()
+    subprocess.run([str(ROOT / "dev" / "stack"), "down", "--profile", "explore"], check=False)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Drive finances-v2 in a deterministic Playwright container.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_start = sub.add_parser("start", help="reset/start explore stack and launch Playwright browser")
+    p_start.add_argument("--device", choices=["desktop", "phone"], default="desktop")
+    p_start.add_argument("--seed-profile", choices=["realistic", "empty"], default="realistic")
+    p_start.add_argument("--output", type=Path, default=ROOT / "tests" / "explore" / "output")
+
+    p_do = sub.add_parser("do", help="run one exploration step (e.g. click, goto, audit, simplefin)")
+    p_do.add_argument("step", nargs=argparse.REMAINDER)
+
+    sub.add_parser("coverage", help="print JS coverage collected so far")
+    sub.add_parser("stop", help="stop browser container and tear down isolated explore stack")
+
+    args = parser.parse_args()
+    if args.command == "start":
+        return cmd_start(args.device, args.seed_profile, args.output)
+    if args.command == "do":
+        return cmd_do(args.step)
+    if args.command == "coverage":
+        return cmd_coverage()
+    if args.command == "stop":
+        return cmd_stop()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,30 @@
+# Local runtime & isolated stack state
+.local/
+*.db
+*.db-wal
+*.db-shm
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Node / SvelteKit
+node_modules/
+frontend/.svelte-kit/
+frontend/build/
+frontend/dist/
+frontend/coverage/
+
+# Explorer output
+tests/explore/output/
+tests/explore/.state/
+
+# OS / editors
+.DS_Store
+*.swp

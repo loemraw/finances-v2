@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+step() {
+  printf "\n==> %s\n" "$1"
+}
+
+step "Backend lint & formatting (ruff)"
+uv run --project backend ruff check backend/app backend/migrations dev tests/unit tests/acceptance
+uv run --project backend ruff format --check backend/app backend/migrations dev tests/unit tests/acceptance
+
+step "Backend strict typecheck (mypy)"
+uv run --project backend mypy --config-file backend/pyproject.toml backend/app
+
+step "OpenAPI shared contract freshness"
+./scripts/check-api-client
+
+step "Frontend formatting, lint & typecheck"
+npm --prefix frontend run format:check
+npm --prefix frontend run lint
+npm --prefix frontend run check
+
+step "Frontend unit tests (design primitives & invariants)"
+npm --prefix frontend run test:unit
+
+step "Frontend production SPA build"
+npm --prefix frontend run build
+
+step "Backend & architecture unit tests"
+PYTHONPATH="$ROOT:$ROOT/backend" uv run --project backend pytest -q tests/unit
+
+step "Black-box acceptance tests (real isolated stack)"
+PYTHONPATH="$ROOT:$ROOT/backend" uv run --project backend pytest -q tests/acceptance
+
+printf "\nAll checks passed!\n"

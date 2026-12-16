@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Generate frontend/src/lib/api/schema.ts from the backend FastAPI OpenAPI spec."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BACKEND_DIR = ROOT / "backend"
+FRONTEND_DIR = ROOT / "frontend"
+SCHEMA_OUT = FRONTEND_DIR / "src" / "lib" / "api" / "schema.ts"
+
+
+def generate_schema(output_path: Path) -> None:
+    openapi_json = subprocess.check_output(
+        [
+            "uv",
+            "run",
+            "--project",
+            str(BACKEND_DIR),
+            "python",
+            "-c",
+            (
+                "import json; "
+                "from app.config import Settings; "
+                "from app.main import create_app; "
+                "app = create_app(Settings(database_url='sqlite:///:memory:')); "
+                "print(json.dumps(app.openapi(), sort_keys=True))"
+            ),
+        ],
+        cwd=str(BACKEND_DIR),
+        text=True,
+    )
+    # Validate JSON before invoking openapi-typescript.
+    json.loads(openapi_json)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tmp:
+        tmp.write(openapi_json)
+        tmp_path = Path(tmp.name)
+
+    try:
+        subprocess.run(
+            [
+                "npx",
+                "--prefix",
+                str(FRONTEND_DIR),
+                "openapi-typescript",
+                str(tmp_path),
+                "-o",
+                str(output_path),
+            ],
+            cwd=str(FRONTEND_DIR),
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def main() -> None:
+    generate_schema(SCHEMA_OUT)
+    print(f"Generated {SCHEMA_OUT.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERROR generating OpenAPI client: {exc}", file=sys.stderr)
+        sys.exit(1)
