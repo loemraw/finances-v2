@@ -1,0 +1,54 @@
+/*
+ * Custom Theme & Component Overrides (unlayered)
+ *
+ * This stylesheet is intentionally unlayered and imported last in
+ * `src/routes/+layout.svelte`, so unlayered rules cleanly override layered
+ * defaults in `tokens.css` and `patterns.css` without `!important`.
+ *
+ * IMPORTANT CASCADE NOTE FOR COLOR TOKENS:
+ * Because unlayered CSS always wins over `@layer tokens`, overriding a color
+ * token on an unlayered `:root` alone would also override the layered dark-mode
+ * palette in `tokens.css` (leaving dark-mode ink on a light background).
+ * Use one of the two safe patterns below:
+ *
+ * 1a. Override light AND dark palettes together (unlayered):
+ *     :root {
+ *       --color-bg: #faf8f2;
+ *       --color-accent: #0f4c5c;
+ *       --color-accent-hover: #09303b;
+ *     }
+ *     @media (prefers-color-scheme: dark) {
+ *       :root:not([data-theme='light']) {
+ *         --color-bg: #121413;
+ *         --color-accent: #7fd4e6;
+ *         --color-accent-hover: #a8e4f0;
+ *       }
+ *     }
+ *     :root[data-theme='dark'] {
+ *       --color-bg: #121413;
+ *       --color-accent: #7fd4e6;
+ *       --color-accent-hover: #a8e4f0;
+ *     }
+ *
+ * 1b. Override light-mode colors only while keeping built-in dark mode intact
+ *     by placing the override inside `@layer tokens`:
+ *     @layer tokens {
+ *       :root {
+ *         --color-bg: #faf8f2;
+ *         --topbar-bg: #e8e5d8;
+ *       }
+ *     }
+ *
+ * 2. Override non-color component tokens (applies cleanly to both themes):
+ *    :root {
+ *      --button-radius: 0px;
+ *      --layout-max-width: 1120px;
+ *    }
+ *
+ * 3. Target stable `.ui-*` classes or `[data-ui="..."]` attributes directly:
+ *    .ui-notice[data-tone='error'] {
+ *      font-weight: var(--font-weight-semibold);
+ *    }
+ *
+ * See DESIGN.md for the full token reference and component selector catalog.
+ */

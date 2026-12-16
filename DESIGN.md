@@ -1,8 +1,36 @@
 # Design Direction
 
-Status: **TBD** — the frontend currently renders plain, unstyled semantic HTML.
+Visual principles, layout intent, and theming conventions for `finances-v2`. Exact palette values, CSS custom properties, and component selectors live in code as the single source of truth (`frontend/src/lib/design/` and `frontend/src/lib/ui/`).
 
-Define typography, palette, spacing tokens, responsive layout rules, and shared primitive conventions here before building product UI.
+## Visual Philosophy
 
-- **Tokens:** to live under `frontend/src/lib/design/`
-- **Shared primitives:** to live canonically under `frontend/src/lib/ui/` (enforced by ESLint import boundaries in `frontend/eslint.config.js`)
+A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannable chrome, high information density, low visual noise) and **GOV.UK** (flat structural clarity, accessibility-first typography, unmistakable focus states).
+
+- **Zero animations or transitions:** Instant, deterministic state changes (`transition: none`, no `@keyframes`).
+- **Zero drop shadows:** Flat surfaces separated by `1px` hairlines and `2px`–`3px` structural/active rules.
+- **Sharp utilitarian corners:** Square panels/notices (`0px`) and barely softened controls (`2px`).
+- **GOV.UK-style focus indicator:** High-contrast black-on-yellow fill with a solid `2px` outline on keyboard `:focus-visible`, clearly visible in both light and dark modes.
+- **System typography only:** Native sans-serif for UI/prose and native monospace with `tabular-nums` for figures, dates, and ledger commit IDs. Zero external webfonts or icon packs.
+- **WCAG AA contrast everywhere:** Every text/surface pair meets `>= 4.5:1` (`>= 3:1` large text) in both light ("Warm Paper") and dark ("Warm Charcoal") palettes.
+
+## Layout & Navigation
+
+- **Desktop (`>= 768px`):** Compact single-row monochrome top bar (brand + primary nav left, quiet theme toggle + utility links right) over a centered max-width content container with flush outer gridlines. Active routes use bold ink and a solid bottom bar anchored to the topbar hairline.
+- **Mobile (`< 768px`):** Top bar collapses to brand + bordered `Menu` button opening a flat stacked drawer. All interactive touch targets stay `>= 44×44px` with zero horizontal overflow.
+- **Skip link:** First focusable control jumps to `<main id="main-content">`, rendering as a full-width top focus bar above the header when focused. Programmatic `tabindex="-1"` landmark targets suppress click outlines.
+
+## Theming & Customization Conventions
+
+Code is the source of truth:
+
+- **Tokens & themes:** `frontend/src/lib/design/tokens.css` (declares `@layer tokens, reset, base, components, patterns;`, two-tier semantic + component custom properties, and light/dark palettes via `prefers-color-scheme` and `[data-theme]`).
+- **Base & component styles:** `frontend/src/lib/design/patterns.css` (all rules layered, consuming custom properties only).
+- **Theme state & no-flash boot:** `frontend/src/lib/design/theme.svelte.ts` (`System → Light → Dark` cycle persisted in `localStorage`) and the pre-paint `<head>` script in `frontend/src/app.html`.
+- **Custom overrides:** `frontend/src/lib/design/custom.css` (unlayered, imported last in `frontend/src/routes/+layout.svelte` so overrides win without `!important`; see its header comment for safe light/dark override patterns).
+- **Shared primitives:** `frontend/src/lib/ui/` (exported via `index.ts`).
+
+Rules for adding or changing UI primitives:
+
+1. Keep base component styling in `patterns.css` inside `@layer components`—do not use Svelte scoped `<style>` blocks, so custom CSS never fights hashed selectors.
+2. Label every component and sub-part with stable semantic `.ui-*` classes and `data-ui` / `data-*` state attributes, and accept an optional `class` prop.
+3. Reference CSS custom properties only; never hardcode hex colors outside `src/lib/design/` or use inline `style=` attributes (enforced by `frontend/eslint.config.js` and `tests/unit/test_layering.py`).
