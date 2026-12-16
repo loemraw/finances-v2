@@ -41,6 +41,7 @@
 		--leading-base: 1.5;
 		--leading-relaxed: 1.6;
 		--font-weight-regular: 400;
+		--font-weight-medium: 500;
 		--font-weight-semibold: 600;
 		--font-weight-bold: 700;
 
@@ -61,6 +62,7 @@
 		/* Borders */
 		--border-thin: 1px;
 		--border-strong: 2px;
+		--border-active: 3px;
 		--border-accent-bar: 4px;
 
 		/* Layout */
@@ -76,8 +78,9 @@
 		/* Topbar */
 		--topbar-bg: var(--color-surface-subtle);
 		--topbar-ink: var(--color-ink);
-		--topbar-border-color: var(--color-border-strong);
-		--topbar-border-width: var(--border-strong);
+		--topbar-border-color: var(--color-border);
+		--topbar-border-width: var(--border-thin);
+		--topbar-mobile-border-strong: var(--color-border-strong);
 		--topbar-link-ink: var(--color-ink);
 		--topbar-link-hover-bg: var(--color-surface);
 		--topbar-link-active-border: var(--color-border-strong);

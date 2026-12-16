@@ -78,7 +78,9 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class={classes} data-ui="app-shell">
-	<a href="#main-content" class="ui-skip-link" data-ui="skip-link">Skip to main content</a>
+	<a href="#main-content" class="ui-skip-link" data-ui="skip-link">
+		<span class="ui-skip-link__inner">Skip to main content</span>
+	</a>
 
 	<header class="ui-topbar" data-ui="topbar">
 		<div class="ui-topbar__inner" data-ui="topbar-inner">

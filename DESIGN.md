@@ -101,17 +101,17 @@ Shared UI primitives in `frontend/src/lib/ui/` do **not** use Svelte scoped `<st
 #### Tier 1 — Semantic Theme Tokens
 
 - **Colors:** `--color-bg`, `--color-surface`, `--color-surface-subtle`, `--color-ink`, `--color-ink-muted`, `--color-border`, `--color-border-strong`, `--color-accent`, `--color-accent-hover`, `--color-accent-ink`, `--color-focus-bg`, `--color-focus-ink`, `--color-positive`, `--color-danger`, `--color-warning`
-- **Typography:** `--font-sans`, `--font-mono`, `--text-xs` (`0.8125rem`), `--text-sm` (`0.875rem`), `--text-base` (`0.9375rem` / `15px`), `--text-lg` (`1.125rem`), `--text-xl` (`1.5rem`), `--text-2xl` (`1.75rem`), `--leading-tight` (`1.25`), `--leading-base` (`1.5`), `--leading-relaxed` (`1.6`), `--font-weight-regular` (`400`), `--font-weight-semibold` (`600`), `--font-weight-bold` (`700`)
+- **Typography:** `--font-sans`, `--font-mono`, `--text-xs` (`0.8125rem`), `--text-sm` (`0.875rem`), `--text-base` (`0.9375rem` / `15px`), `--text-lg` (`1.125rem`), `--text-xl` (`1.5rem`), `--text-2xl` (`1.75rem`), `--leading-tight` (`1.25`), `--leading-base` (`1.5`), `--leading-relaxed` (`1.6`), `--font-weight-regular` (`400`), `--font-weight-medium` (`500`), `--font-weight-semibold` (`600`), `--font-weight-bold` (`700`)
 - **Spacing:** `--space-1` (`0.25rem`), `--space-2` (`0.5rem`), `--space-3` (`0.75rem`), `--space-4` (`1rem`), `--space-5` (`1.25rem`), `--space-6` (`1.5rem`), `--space-8` (`2rem`), `--space-10` (`2.5rem`)
 - **Radii:** `--radius-none` (`0px`), `--radius-sm` (`2px`)
-- **Borders:** `--border-thin` (`1px`), `--border-strong` (`2px`), `--border-accent-bar` (`4px`)
+- **Borders:** `--border-thin` (`1px`), `--border-strong` (`2px`), `--border-active` (`3px`), `--border-accent-bar` (`4px`)
 - **Layout:** `--layout-max-width` (`1200px`), `--layout-gutter` (`var(--space-4)`), `--layout-gutter-desktop` (`var(--space-6)`), `--layout-touch-min` (`44px`)
 
 #### Tier 2 — Component Tokens
 
 Every component token defaults to a semantic token so overriding a semantic token re-themes the entire app while overriding a component token tunes a single primitive:
 
-- **Topbar:** `--topbar-bg`, `--topbar-ink`, `--topbar-border-color`, `--topbar-border-width`, `--topbar-link-ink`, `--topbar-link-hover-bg`, `--topbar-link-active-border`, `--topbar-mobile-bg`, `--topbar-mobile-border`
+- **Topbar:** `--topbar-bg`, `--topbar-ink`, `--topbar-border-color`, `--topbar-border-width`, `--topbar-mobile-border-strong`, `--topbar-link-ink`, `--topbar-link-hover-bg`, `--topbar-link-active-border`, `--topbar-mobile-bg`, `--topbar-mobile-border`
 - **Button:** `--button-bg`, `--button-bg-hover`, `--button-ink`, `--button-border-color`, `--button-primary-bg`, `--button-primary-bg-hover`, `--button-primary-ink`, `--button-primary-border-color`, `--button-disabled-bg`, `--button-disabled-ink`, `--button-disabled-border-color`, `--button-radius`, `--button-padding-y`, `--button-padding-x`
 - **Notice:** `--notice-bg`, `--notice-ink`, `--notice-border-color`, `--notice-accent-color`, `--notice-status-accent`, `--notice-error-accent`, `--notice-bar-width`, `--notice-padding-y`, `--notice-padding-x`, `--notice-radius`
 - **Page Header:** `--page-header-title-size`, `--page-header-title-ink`, `--page-header-lead-ink`, `--page-header-border-color`, `--page-header-gap`
@@ -123,10 +123,10 @@ Every component token defaults to a semantic token so overriding a semantic toke
 ## 5. Responsive Layout & Navigation Shell
 
 - **Centered content container:** `max-width: var(--layout-max-width)` (`1200px`) with `1rem` horizontal gutters on mobile and `1.5rem` on desktop (`>= 768px`).
-- **Desktop (`>= 768px`):** Compact single-row `<header class="ui-topbar">` with brand link (`finances-v2`) + primary navigation (`Transactions`, `Budgets`) on the left, and utility group (`ThemeToggle`, `Settings`) on the right. The mobile `Menu` toggle is hidden.
-- **Mobile (`< 768px`, verified at `390×844`):** Inline desktop navigation and desktop utility group are hidden (`display: none`). The topbar renders `finances-v2` on the left and a bordered `Menu` button (`>= 44×44px`) on the right. Opening `Menu` mounts `#mobile-nav-panel` with full-width `>= 44px` stacked links (`Transactions`, `Budgets`, `Settings`) and `ThemeToggle`. Clicking a link, navigating to another route, or pressing `Escape` closes the panel (`Escape` restores focus to `Menu`).
-- **Active routes:** Active links carry `aria-current="page"`, `data-active="true"`, bold ink, and a crisp `2px` bottom rule.
-- **Skip link:** First focusable control is `<a href="#main-content" class="ui-skip-link">Skip to main content</a>`, hidden until focused.
+- **Desktop (`>= 768px`):** Compact single-row `<header class="ui-topbar">` with a `1px` bottom hairline, monochrome topbar chrome, brand link (`finances-v2`) flush with the left content gridline + primary navigation (`Transactions`, `Budgets`), and utility group (quiet `ThemeToggle`, `Settings` flush with the right content gridline). The mobile `Menu` toggle is hidden.
+- **Mobile (`< 768px`, verified at `390×844`):** Inline desktop navigation and desktop utility group are hidden (`display: none`). The topbar renders `finances-v2` flush on the left and a bordered `Menu` button (`>= 44×44px`, inverted ink/surface when `aria-expanded="true"`) on the right. Opening `Menu` mounts `#mobile-nav-panel` with full-width `>= 44px` stacked links (`Transactions`, `Budgets`, `Settings`), a centered full-width `ThemeToggle`, and a `2px` strong bottom border at the foot of the header. Clicking a link, navigating to another route, or pressing `Escape` closes the panel (`Escape` restores focus to `Menu`).
+- **Active routes:** Active links carry `aria-current="page"`, `data-active="true"`, bold ink, and a solid bottom rule anchored flush across the desktop topbar hairline (`3px`) or mobile item bottom (`2px`).
+- **Skip link:** First focusable control is `<a href="#main-content" class="ui-skip-link"><span class="ui-skip-link__inner">Skip to main content</span></a>`, visually hidden with `opacity: 0; pointer-events: none` until focused, then rendered as a full-width GOV.UK-style top bar above `<header class="ui-topbar">` aligned with the page container.
 
 ---
 
@@ -136,7 +136,7 @@ Every canonical primitive in `frontend/src/lib/ui/` accepts an optional `class` 
 
 | Primitive | Root Class | `data-ui` | Data Attributes | Key Sub-Parts |
 | --- | --- | --- | --- | --- |
-| `AppShell` | `.ui-app-shell` | `app-shell` | — | `.ui-skip-link` (`skip-link`), `.ui-topbar` (`topbar`), `.ui-topbar__inner` (`topbar-inner`), `.ui-topbar__brand` (`brand-link`), `.ui-topbar__nav` (`primary-nav`), `.ui-topbar__link` (`nav-link`, `data-active`), `.ui-topbar__utils` (`utility-nav`), `.ui-topbar__menu-button` (`menu-toggle`, `data-state`), `.ui-topbar__mobile-panel` (`mobile-menu`, `data-state="open"`), `.ui-topbar__mobile-nav` (`mobile-nav`), `.ui-topbar__mobile-link` (`mobile-nav-link`, `data-active`), `.ui-topbar__mobile-utils` (`mobile-utility-nav`), `.ui-main` (`main`), `.ui-container` (`container`) |
+| `AppShell` | `.ui-app-shell` | `app-shell` | — | `.ui-skip-link` (`skip-link`), `.ui-skip-link__inner`, `.ui-topbar` (`topbar`), `.ui-topbar__inner` (`topbar-inner`), `.ui-topbar__brand` (`brand-link`), `.ui-topbar__nav` (`primary-nav`), `.ui-topbar__link` (`nav-link`, `data-active`), `.ui-topbar__utils` (`utility-nav`), `.ui-topbar__menu-button` (`menu-toggle`, `data-state`), `.ui-topbar__mobile-panel` (`mobile-menu`, `data-state="open"`), `.ui-topbar__mobile-nav` (`mobile-nav`), `.ui-topbar__mobile-link` (`mobile-nav-link`, `data-active`), `.ui-topbar__mobile-utils` (`mobile-utility-nav`), `.ui-main` (`main`), `.ui-container` (`container`) |
 | `ThemeToggle` | `.ui-theme-toggle` | `theme-toggle` | `data-theme-mode="system\|light\|dark"` | — |
 | `Button` | `.ui-button` | `button` | `data-variant="secondary\|primary"` | `.ui-button--secondary`, `.ui-button--primary` |
 | `PageHeader` | `.ui-page-header` | `page-header` | — | `.ui-page-header__body` (`page-header-body`), `.ui-page-header__title` (`page-header-title`), `.ui-page-header__lead` (`page-header-lead`), `.ui-page-header__actions` (`page-header-actions`) |

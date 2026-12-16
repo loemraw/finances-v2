@@ -120,36 +120,52 @@
 		padding: 0;
 		margin: -1px;
 		overflow: hidden;
+		opacity: 0;
+		pointer-events: none;
 		clip-path: inset(50%);
 		white-space: nowrap;
 		border: 0;
 	}
 
+	.ui-skip-link__inner {
+		display: block;
+		max-width: var(--layout-max-width);
+		margin-inline: auto;
+		padding: var(--space-3) var(--layout-gutter);
+	}
+
 	.ui-skip-link:focus,
 	.ui-skip-link:focus-visible {
-		position: fixed;
-		top: var(--space-2);
-		left: var(--space-2);
-		z-index: 100;
-		width: auto;
+		position: relative;
+		display: block;
+		width: 100%;
 		height: auto;
 		margin: 0;
-		padding: var(--space-2) var(--space-4);
+		padding: 0;
 		overflow: visible;
+		opacity: 1;
+		pointer-events: auto;
 		clip-path: none;
 		white-space: normal;
 		background-color: var(--color-focus-bg);
 		color: var(--color-focus-ink);
-		border: var(--border-strong) solid var(--color-focus-ink);
+		border: 0;
+		border-bottom: var(--border-strong) solid var(--color-focus-ink);
 		font-weight: var(--font-weight-bold);
-		text-decoration: none;
+		text-decoration: underline;
+		text-underline-offset: 0.15em;
 		outline: none;
+	}
+
+	.ui-skip-link:focus:hover,
+	.ui-skip-link:focus-visible:hover {
+		color: var(--color-focus-ink);
 	}
 
 	.ui-topbar {
 		background-color: var(--topbar-bg);
 		color: var(--topbar-ink);
-		border-bottom: var(--topbar-border-width) solid var(--topbar-border-color);
+		border-bottom: var(--border-strong) solid var(--topbar-mobile-border-strong);
 	}
 
 	.ui-topbar__inner {
@@ -174,7 +190,7 @@
 		display: inline-flex;
 		align-items: center;
 		min-height: var(--layout-touch-min);
-		padding-inline: var(--space-1);
+		padding-inline: 0;
 		font-size: var(--text-base);
 		font-weight: var(--font-weight-bold);
 		letter-spacing: -0.01em;
@@ -184,8 +200,9 @@
 	}
 
 	.ui-topbar__brand:hover {
-		color: var(--color-accent);
+		color: var(--topbar-ink);
 		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
 	.ui-topbar__nav {
@@ -197,21 +214,23 @@
 	}
 
 	.ui-topbar__link {
+		align-self: stretch;
 		display: inline-flex;
 		align-items: center;
-		min-height: 2.25rem;
-		padding: var(--space-1) var(--space-1);
+		padding: 0;
 		color: var(--topbar-link-ink);
 		font-size: var(--text-sm);
 		font-weight: var(--font-weight-regular);
 		text-decoration: none;
-		border-bottom: var(--border-strong) solid transparent;
+		border-top: var(--border-active) solid transparent;
+		border-bottom: var(--border-active) solid transparent;
+		margin-bottom: calc(var(--border-thin) * -1);
 		white-space: nowrap;
 	}
 
 	.ui-topbar__link:hover {
-		color: var(--color-accent);
-		border-bottom-color: var(--color-border);
+		color: var(--topbar-link-ink);
+		border-bottom-color: var(--color-ink-muted);
 		text-decoration: none;
 	}
 
@@ -241,6 +260,15 @@
 
 	.ui-topbar__menu-button:hover {
 		background-color: var(--button-bg-hover);
+	}
+
+	.ui-topbar__menu-button[aria-expanded='true'],
+	.ui-topbar__menu-button[data-state='open'],
+	.ui-topbar__menu-button[aria-expanded='true']:hover,
+	.ui-topbar__menu-button[data-state='open']:hover {
+		background-color: var(--color-ink);
+		color: var(--color-surface);
+		border-color: var(--color-ink);
 	}
 
 	.ui-topbar__mobile-panel {
@@ -323,7 +351,7 @@
 	.ui-topbar__mobile-theme-toggle {
 		width: 100%;
 		min-height: var(--layout-touch-min);
-		justify-content: flex-start;
+		justify-content: center;
 	}
 
 	/* =========================================================================
@@ -421,22 +449,32 @@
 	 * ========================================================================= */
 
 	.ui-notice {
+		position: relative;
 		background-color: var(--notice-bg);
 		color: var(--notice-ink);
 		border: var(--border-thin) solid var(--notice-border-color);
-		border-left: var(--notice-bar-width) solid var(--notice-accent-color);
 		border-radius: var(--notice-radius);
-		padding: var(--notice-padding-y) var(--notice-padding-x);
+		padding: var(--notice-padding-y) var(--notice-padding-x) var(--notice-padding-y)
+			calc(var(--notice-padding-x) + var(--notice-bar-width));
 	}
 
-	.ui-notice--status,
-	.ui-notice[data-tone='status'] {
-		border-left-color: var(--notice-status-accent);
+	.ui-notice::before {
+		content: '';
+		position: absolute;
+		inset: calc(var(--border-thin) * -1) auto calc(var(--border-thin) * -1)
+			calc(var(--border-thin) * -1);
+		width: var(--notice-bar-width);
+		background-color: var(--notice-accent-color);
 	}
 
-	.ui-notice--error,
-	.ui-notice[data-tone='error'] {
-		border-left-color: var(--notice-error-accent);
+	.ui-notice--status::before,
+	.ui-notice[data-tone='status']::before {
+		background-color: var(--notice-status-accent);
+	}
+
+	.ui-notice--error::before,
+	.ui-notice[data-tone='error']::before {
+		background-color: var(--notice-error-accent);
 	}
 
 	/* =========================================================================
@@ -482,50 +520,45 @@
 	}
 
 	/* =========================================================================
-	 * GOV.UK-style High-Contrast Focus Indicator on UI Controls
-	 * (Defined at end of components layer so component fills never override it)
-	 * ========================================================================= */
-
-	.ui-topbar__brand:focus-visible,
-	.ui-topbar__link:focus-visible,
-	.ui-topbar__menu-button:focus-visible,
-	.ui-topbar__mobile-link:focus-visible,
-	.ui-theme-toggle:focus-visible,
-	.ui-button:focus-visible,
-	.ui-button--primary:focus-visible,
-	.ui-button--primary:hover:not(:disabled):focus-visible {
-		background-color: var(--color-focus-bg);
-		color: var(--color-focus-ink);
-		outline: var(--border-strong) solid var(--color-focus-ink);
-		outline-offset: 0;
-		border-color: var(--color-focus-ink);
-		text-decoration: none;
-	}
-
-	/* =========================================================================
 	 * Desktop Breakpoint (>= 768px)
 	 * ========================================================================= */
 
 	@media (min-width: 768px) {
+		.ui-skip-link__inner {
+			padding-inline: var(--layout-gutter-desktop);
+		}
+
+		.ui-topbar {
+			border-bottom: var(--topbar-border-width) solid var(--topbar-border-color);
+		}
+
 		.ui-topbar__inner {
 			padding-inline: var(--layout-gutter-desktop);
 			min-height: 3rem;
+			align-items: stretch;
+		}
+
+		.ui-topbar__left {
+			align-items: stretch;
+			gap: var(--space-6);
 		}
 
 		.ui-topbar__brand {
-			min-height: 2.25rem;
+			min-height: auto;
+			align-self: center;
+			padding-block: var(--space-1);
 		}
 
 		.ui-topbar__nav {
 			display: flex;
-			align-items: center;
-			gap: var(--space-4);
+			align-items: stretch;
+			gap: var(--space-5);
 		}
 
 		.ui-topbar__utils {
 			display: flex;
-			align-items: center;
-			gap: var(--space-3);
+			align-items: stretch;
+			gap: var(--space-4);
 		}
 
 		.ui-topbar__menu-button {
@@ -544,6 +577,21 @@
 			min-height: 2.125rem;
 		}
 
+		.ui-topbar__utils .ui-theme-toggle {
+			align-self: center;
+			min-height: 2rem;
+			padding-block: var(--space-1);
+			padding-inline: var(--space-3);
+			background-color: transparent;
+			border-color: var(--color-border);
+			font-weight: var(--font-weight-medium);
+		}
+
+		.ui-topbar__utils .ui-theme-toggle:hover {
+			background-color: var(--color-surface);
+			border-color: var(--color-border-strong);
+		}
+
 		.ui-button {
 			min-height: 2.25rem;
 		}
@@ -553,6 +601,46 @@
 			gap: var(--space-4);
 			align-items: baseline;
 		}
+	}
+
+	/* =========================================================================
+	 * GOV.UK-style High-Contrast Focus Indicator on UI Controls
+	 * (Defined last in components layer so desktop/hover/active fills never win)
+	 * ========================================================================= */
+
+	.ui-topbar__brand:focus-visible,
+	.ui-topbar__menu-button:focus-visible,
+	.ui-topbar__menu-button[aria-expanded='true']:focus-visible,
+	.ui-topbar__menu-button[data-state='open']:focus-visible,
+	.ui-topbar__menu-button[aria-expanded='true']:hover:focus-visible,
+	.ui-topbar__menu-button[data-state='open']:hover:focus-visible,
+	.ui-topbar__mobile-link:focus-visible,
+	.ui-theme-toggle:focus-visible,
+	.ui-topbar__utils .ui-theme-toggle:focus-visible,
+	.ui-topbar__utils .ui-theme-toggle:hover:focus-visible,
+	.ui-button:focus-visible,
+	.ui-button--primary:focus-visible,
+	.ui-button--primary:hover:not(:disabled):focus-visible {
+		background-color: var(--color-focus-bg);
+		color: var(--color-focus-ink);
+		outline: var(--border-strong) solid var(--color-focus-ink);
+		outline-offset: 0;
+		border-color: var(--color-focus-ink);
+		text-decoration: none;
+	}
+
+	.ui-topbar__link:focus-visible,
+	.ui-topbar__link[data-active='true']:focus-visible,
+	.ui-topbar__link[aria-current='page']:focus-visible {
+		position: relative;
+		z-index: 1;
+		background-color: var(--color-focus-bg);
+		color: var(--color-focus-ink);
+		border-top-color: transparent;
+		border-bottom-color: var(--color-focus-ink);
+		outline: var(--border-strong) solid var(--color-focus-ink);
+		outline-offset: -2px;
+		text-decoration: none;
 	}
 }
 
