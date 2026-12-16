@@ -1,10 +1,27 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, unwrap, type Health } from '$lib/api/client';
+	import { Button, KeyValueList, Notice, PageHeader, type KeyValueItem } from '$lib/ui';
 
-	let health: Health | null = $state(null);
+	let health = $state<Health | null>(null);
 	let loading = $state(true);
-	let error: string | null = $state(null);
+	let error = $state<string | null>(null);
+
+	const healthItems = $derived.by<KeyValueItem[]>(() => {
+		if (!health) {
+			return [];
+		}
+		return [
+			{ term: 'API status', value: health.status },
+			{ term: 'Version', value: health.version, mono: true },
+			{
+				term: 'Ledger HEAD commit',
+				value: health.head_commit_id !== null ? `#${health.head_commit_id}` : 'empty',
+				mono: true
+			},
+			{ term: 'Total commits', value: String(health.commit_count), mono: true }
+		];
+	});
 
 	async function loadHealth() {
 		loading = true;
@@ -23,26 +40,18 @@
 	});
 </script>
 
-<h1>finances-v2</h1>
-<p>Infrastructure and verification scaffold (plain HTML).</p>
+<PageHeader title="finances-v2" lead="Local stack health and ledger status.">
+	{#snippet actions()}
+		<Button onclick={loadHealth}>Refresh status</Button>
+	{/snippet}
+</PageHeader>
 
-<p>
-	<button type="button" onclick={loadHealth}>Refresh status</button>
-</p>
-
-{#if error}
-	<p role="alert">{error}</p>
-{:else if loading && !health}
-	<p role="status">Checking local stack health…</p>
-{:else if health}
-	<dl>
-		<dt>API status</dt>
-		<dd>{health.status}</dd>
-		<dt>Version</dt>
-		<dd>{health.version}</dd>
-		<dt>Ledger HEAD commit</dt>
-		<dd>{health.head_commit_id !== null ? `#${health.head_commit_id}` : 'empty'}</dd>
-		<dt>Total commits</dt>
-		<dd>{health.commit_count}</dd>
-	</dl>
-{/if}
+<section class="ui-surface" data-ui="surface" aria-label="System health">
+	{#if error}
+		<Notice tone="error">{error}</Notice>
+	{:else if loading && !health}
+		<Notice tone="status">Checking local stack health…</Notice>
+	{:else if health}
+		<KeyValueList items={healthItems} />
+	{/if}
+</section>

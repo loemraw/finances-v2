@@ -1,0 +1,27 @@
+/*
+ * Custom Theme & Component Overrides (unlayered)
+ *
+ * This stylesheet is intentionally unlayered and imported last in
+ * `src/routes/+layout.svelte`, so any rule placed here cleanly overrides
+ * the layered defaults in `tokens.css` and `patterns.css` without `!important`.
+ *
+ * 1. Override semantic tokens to re-theme the entire app:
+ *    :root {
+ *      --color-bg: #faf8f2;
+ *      --color-accent: #0f4c5c;
+ *      --color-accent-hover: #09303b;
+ *    }
+ *
+ * 2. Override component tokens to tune a single primitive:
+ *    :root {
+ *      --topbar-bg: #e8e5d8;
+ *      --button-radius: 0px;
+ *    }
+ *
+ * 3. Target stable `.ui-*` classes or `[data-ui="..."]` attributes directly:
+ *    .ui-notice[data-tone='error'] {
+ *      font-weight: var(--font-weight-semibold);
+ *    }
+ *
+ * See DESIGN.md for the full token reference and component selector catalog.
+ */
