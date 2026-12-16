@@ -3,11 +3,39 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MIN_INT64 = -(2**63)
 MAX_INT64 = 2**63 - 1
+
+
+def in_int64_range(value: int) -> bool:
+    """Return True if value fits within signed 64-bit integer bounds."""
+    return MIN_INT64 <= value <= MAX_INT64
+
+
+def validate_int64(raw: object, *, field: str = "value") -> int:
+    """Verify raw is an integer (not bool) within signed 64-bit bounds."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"{field} must be an integer")
+    if not in_int64_range(raw):
+        raise ValueError(f"{field} is out of 64-bit signed integer range")
+    return raw
+
+
+def normalize_iso_date(raw: object, *, field: str = "date") -> str:
+    """Validate a strict 10-char ISO calendar date YYYY-MM-DD."""
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be a YYYY-MM-DD calendar date string")
+    if not ISO_DATE_RE.fullmatch(raw):
+        raise ValueError(f"{field} must be in YYYY-MM-DD format")
+    try:
+        date.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"{field} must be a valid calendar date") from exc
+    return raw
 
 
 def utc_now_iso() -> str:
@@ -77,16 +105,21 @@ def normalize_optional_symbol(raw: object) -> str | None:
     return cleaned
 
 
-def normalize_optional_currency(raw: object) -> str | None:
+def normalize_required_currency(raw: object, *, field: str = "currency") -> str:
+    """Normalize a required 3-letter uppercase ASCII ISO-4217 code."""
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be a string")
+    cleaned = raw.strip().upper()
+    if not ISO_CURRENCY_RE.fullmatch(cleaned):
+        raise ValueError(f"{field} must be a 3-letter uppercase ISO-4217 code")
+    return cleaned
+
+
+def normalize_optional_currency(raw: object, *, field: str = "valuation_currency") -> str | None:
     """Normalize an optional 3-letter uppercase ASCII ISO-4217 code; rejects blank strings."""
     if raw is None:
         return None
-    if not isinstance(raw, str):
-        raise ValueError("valuation_currency must be a string")
-    cleaned = raw.strip().upper()
-    if not ISO_CURRENCY_RE.fullmatch(cleaned):
-        raise ValueError("valuation_currency must be a 3-letter uppercase ISO-4217 code")
-    return cleaned
+    return normalize_required_currency(raw, field=field)
 
 
 def normalize_reason(raw: object) -> str:
@@ -100,12 +133,9 @@ def validate_valuation_pair(
 ) -> tuple[int | None, str | None]:
     """Enforce valuation coupling and 64-bit integer bounds."""
     if market_value_cents is not None:
-        if isinstance(market_value_cents, bool) or not isinstance(market_value_cents, int):
-            raise ValueError("market_value_cents must be an integer")
-        if market_value_cents < MIN_INT64 or market_value_cents > MAX_INT64:
-            raise ValueError("market_value_cents is out of 64-bit signed integer range")
+        validated = validate_int64(market_value_cents, field="market_value_cents")
         resolved_currency = valuation_currency if valuation_currency is not None else "USD"
-        return market_value_cents, resolved_currency
+        return validated, resolved_currency
 
     if valuation_currency is not None:
         raise ValueError("valuation_currency cannot be provided when market_value_cents is null")

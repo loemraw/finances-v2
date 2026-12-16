@@ -145,6 +145,78 @@ export interface paths {
         patch: operations["update_asset_api_assets__asset_id__patch"];
         trace?: never;
     };
+    "/api/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Categories */
+        get: operations["list_categories_api_categories_get"];
+        put?: never;
+        /** Create Category */
+        post: operations["create_category_api_categories_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/categories/{category_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Category */
+        get: operations["get_category_api_categories__category_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Category */
+        patch: operations["update_category_api_categories__category_id__patch"];
+        trace?: never;
+    };
+    "/api/category-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Category Groups */
+        get: operations["list_category_groups_api_category_groups_get"];
+        put?: never;
+        /** Create Category Group */
+        post: operations["create_category_group_api_category_groups_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/category-groups/{group_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Category Group */
+        get: operations["get_category_group_api_category_groups__group_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Category Group */
+        patch: operations["update_category_group_api_category_groups__group_id__patch"];
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -207,6 +279,216 @@ export interface paths {
         /** Put Setting */
         put: operations["put_setting_api_settings__key__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tags */
+        get: operations["list_tags_api_tags_get"];
+        put?: never;
+        /** Create Tag */
+        post: operations["create_tag_api_tags_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tags/{tag_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Tag */
+        get: operations["get_tag_api_tags__tag_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Tag */
+        patch: operations["update_tag_api_tags__tag_id__patch"];
+        trace?: never;
+    };
+    "/api/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Transactions */
+        get: operations["list_transactions_api_transactions_get"];
+        put?: never;
+        /** Create Transaction */
+        post: operations["create_transaction_api_transactions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bulk Mutate Transactions */
+        post: operations["bulk_mutate_transactions_api_transactions_bulk_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Transaction */
+        get: operations["get_transaction_api_transactions__transaction_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Transaction */
+        delete: operations["delete_transaction_api_transactions__transaction_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Transaction */
+        patch: operations["update_transaction_api_transactions__transaction_id__patch"];
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Transaction History */
+        get: operations["get_transaction_history_api_transactions__transaction_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore Transaction */
+        post: operations["restore_transaction_api_transactions__transaction_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}/splits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace Transaction Splits */
+        put: operations["replace_transaction_splits_api_transactions__transaction_id__splits_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Transaction Tags */
+        post: operations["add_transaction_tags_api_transactions__transaction_id__tags_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}/tags/{tag_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Transaction Tag */
+        delete: operations["remove_transaction_tag_api_transactions__transaction_id__tags__tag_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}/transfer-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Link Transfer */
+        post: operations["link_transfer_api_transactions__transaction_id__transfer_link_post"];
+        /** Unlink Transfer */
+        delete: operations["unlink_transfer_api_transactions__transaction_id__transfer_link_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{transaction_id}/unsplit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unsplit Transaction */
+        post: operations["unsplit_transaction_api_transactions__transaction_id__unsplit_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -333,6 +615,183 @@ export interface components {
             /** Symbol */
             symbol?: string | null;
         };
+        /** BulkTransactionIn */
+        BulkTransactionIn: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "set_category" | "add_tags" | "remove_tags" | "set_reviewed" | "set_status" | "soft_delete";
+            /** Category Id */
+            category_id?: number | null;
+            /**
+             * Reason
+             * @default Bulk update transactions
+             */
+            reason: string;
+            /** Reviewed */
+            reviewed?: boolean | null;
+            /** Status */
+            status?: ("pending" | "cleared" | "reconciled") | null;
+            /** Tag Ids */
+            tag_ids?: number[] | null;
+            /** Transaction Ids */
+            transaction_ids: number[];
+        };
+        /** BulkTransactionResultOut */
+        BulkTransactionResultOut: {
+            /** Affected Count */
+            affected_count: number;
+            /** Commit Id */
+            commit_id: number | null;
+            /** Transaction Ids */
+            transaction_ids: number[];
+        };
+        /** CategoryCreateIn */
+        CategoryCreateIn: {
+            /**
+             * Exclude From Totals
+             * @default false
+             */
+            exclude_from_totals: boolean;
+            /** Group Id */
+            group_id: number;
+            /** Name */
+            name: string;
+            /**
+             * Reason
+             * @default Create category
+             */
+            reason: string;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** CategoryGroupCreateIn */
+        CategoryGroupCreateIn: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "expense" | "income";
+            /** Name */
+            name: string;
+            /**
+             * Reason
+             * @default Create category group
+             */
+            reason: string;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** CategoryGroupOut */
+        CategoryGroupOut: {
+            /** Archived At */
+            archived_at: string | null;
+            /** Categories */
+            categories: components["schemas"]["CategoryOut"][];
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "expense" | "income";
+            /** Name */
+            name: string;
+            /** Sort Order */
+            sort_order: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived";
+            /** Updated At */
+            updated_at: string;
+        };
+        /** CategoryGroupUpdateIn */
+        CategoryGroupUpdateIn: {
+            /** Kind */
+            kind?: ("expense" | "income") | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * Reason
+             * @default Update category group
+             */
+            reason: string;
+            /** Sort Order */
+            sort_order?: number | null;
+            /** Status */
+            status?: ("active" | "archived") | null;
+        };
+        /** CategoryOut */
+        CategoryOut: {
+            /** Archived At */
+            archived_at: string | null;
+            /** Created At */
+            created_at: string;
+            /** Exclude From Totals */
+            exclude_from_totals: boolean;
+            /** Group Id */
+            group_id: number;
+            /**
+             * Group Kind
+             * @enum {string}
+             */
+            group_kind: "expense" | "income";
+            /** Group Name */
+            group_name: string;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Sort Order */
+            sort_order: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived";
+            /** Updated At */
+            updated_at: string;
+        };
+        /** CategoryUpdateIn */
+        CategoryUpdateIn: {
+            /** Exclude From Totals */
+            exclude_from_totals?: boolean | null;
+            /** Group Id */
+            group_id?: number | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * Reason
+             * @default Update category
+             */
+            reason: string;
+            /** Sort Order */
+            sort_order?: number | null;
+            /** Status */
+            status?: ("active" | "archived") | null;
+        };
+        /** CurrencyTotalsOut */
+        CurrencyTotalsOut: {
+            /** Excluded Net Cents */
+            excluded_net_cents: number;
+            /** Inflow Cents */
+            inflow_cents: number;
+            /** Net Cents */
+            net_cents: number;
+            /** Outflow Cents */
+            outflow_cents: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -351,6 +810,17 @@ export interface components {
             status: "ok";
             /** Version */
             version: string;
+        };
+        /** HistoryFieldChangeOut */
+        HistoryFieldChangeOut: {
+            /** New */
+            new: unknown;
+            /** New Label */
+            new_label: string | null;
+            /** Old */
+            old: unknown;
+            /** Old Label */
+            old_label: string | null;
         };
         /** HoldingCreateIn */
         HoldingCreateIn: {
@@ -522,6 +992,384 @@ export interface components {
             reason: string;
             /** Value */
             value: string;
+        };
+        /** SplitLineIn */
+        SplitLineIn: {
+            /** Amount Cents */
+            amount_cents: number;
+            /** Category Id */
+            category_id?: number | null;
+            /** Id */
+            id?: number | null;
+            /**
+             * Is Transfer
+             * @default false
+             */
+            is_transfer: boolean;
+            /** Note */
+            note?: string | null;
+            /** Payee */
+            payee?: string | null;
+            /** Reviewed */
+            reviewed?: boolean | null;
+            /** Tag Ids */
+            tag_ids?: number[];
+        };
+        /** TagCreateIn */
+        TagCreateIn: {
+            /** Name */
+            name: string;
+            /**
+             * Reason
+             * @default Create tag
+             */
+            reason: string;
+        };
+        /** TagOut */
+        TagOut: {
+            /** Archived At */
+            archived_at: string | null;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived";
+            /** Updated At */
+            updated_at: string;
+        };
+        /** TagUpdateIn */
+        TagUpdateIn: {
+            /** Name */
+            name?: string | null;
+            /**
+             * Reason
+             * @default Update tag
+             */
+            reason: string;
+            /** Status */
+            status?: ("active" | "archived") | null;
+        };
+        /** TransactionCreateIn */
+        TransactionCreateIn: {
+            /** Account Id */
+            account_id: number;
+            /** Amount Cents */
+            amount_cents: number;
+            /** Category Id */
+            category_id?: number | null;
+            /** Counterpart Amount Cents */
+            counterpart_amount_cents?: number | null;
+            /** Counterpart Currency */
+            counterpart_currency?: string | null;
+            /**
+             * Currency
+             * @default USD
+             */
+            currency: string;
+            /** Date */
+            date: string;
+            /**
+             * Is Transfer
+             * @default false
+             */
+            is_transfer: boolean;
+            /** Note */
+            note?: string | null;
+            /** Payee */
+            payee?: string | null;
+            /**
+             * Reason
+             * @default Create transaction
+             */
+            reason: string;
+            /**
+             * Reviewed
+             * @default false
+             */
+            reviewed: boolean;
+            /**
+             * Status
+             * @default cleared
+             * @enum {string}
+             */
+            status: "pending" | "cleared" | "reconciled";
+            /** Tag Ids */
+            tag_ids?: number[];
+            /** Transfer Account Id */
+            transfer_account_id?: number | null;
+        };
+        /** TransactionFieldHistoryChangeOut */
+        TransactionFieldHistoryChangeOut: {
+            /** Fields */
+            fields: {
+                [key: string]: components["schemas"]["HistoryFieldChangeOut"];
+            };
+            /** Is Split Child */
+            is_split_child: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "transaction";
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "insert" | "update" | "delete";
+            /** Target Transaction Id */
+            target_transaction_id: number;
+        };
+        /** TransactionHistoryEntryOut */
+        TransactionHistoryEntryOut: {
+            /** Actor */
+            actor: string;
+            /** Changes */
+            changes: (components["schemas"]["TransactionFieldHistoryChangeOut"] | components["schemas"]["TransactionTagHistoryChangeOut"])[];
+            /** Commit Id */
+            commit_id: number;
+            /** Created At */
+            created_at: string;
+            /** Parent Commit Id */
+            parent_commit_id: number | null;
+            /** Reason */
+            reason: string;
+        };
+        /** TransactionListOut */
+        TransactionListOut: {
+            /** Items */
+            items: components["schemas"]["TransactionOut"][];
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Total Count */
+            total_count: number;
+            /** Totals By Currency */
+            totals_by_currency: {
+                [key: string]: components["schemas"]["CurrencyTotalsOut"];
+            };
+        };
+        /** TransactionOut */
+        TransactionOut: {
+            /** Account Id */
+            account_id: number;
+            /** Account Name */
+            account_name: string;
+            /** Amount Cents */
+            amount_cents: number;
+            category: components["schemas"]["CategoryOut"] | null;
+            /** Category Id */
+            category_id: number | null;
+            /** Created At */
+            created_at: string;
+            /** Currency */
+            currency: string;
+            /** Date */
+            date: string;
+            /** Deleted At */
+            deleted_at: string | null;
+            /** Id */
+            id: number;
+            /** Is Split Parent */
+            is_split_parent: boolean;
+            /** Is Transfer */
+            is_transfer: boolean;
+            /** Note */
+            note: string | null;
+            /** Parent Transaction Id */
+            parent_transaction_id: number | null;
+            /** Payee */
+            payee: string | null;
+            /** Reviewed */
+            reviewed: boolean;
+            /** Source */
+            source: string;
+            /** Splits */
+            splits: components["schemas"]["TransactionSplitOut"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "cleared" | "reconciled";
+            /** Tags */
+            tags: components["schemas"]["TagOut"][];
+            transfer_counterpart: components["schemas"]["TransferCounterpartOut"] | null;
+            /** Transfer Transaction Id */
+            transfer_transaction_id: number | null;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** TransactionRestoreIn */
+        TransactionRestoreIn: {
+            /**
+             * Reason
+             * @default Restore transaction
+             */
+            reason: string;
+        };
+        /** TransactionSplitOut */
+        TransactionSplitOut: {
+            /** Account Id */
+            account_id: number;
+            /** Account Name */
+            account_name: string;
+            /** Amount Cents */
+            amount_cents: number;
+            category: components["schemas"]["CategoryOut"] | null;
+            /** Category Id */
+            category_id: number | null;
+            /** Created At */
+            created_at: string;
+            /** Currency */
+            currency: string;
+            /** Date */
+            date: string;
+            /** Deleted At */
+            deleted_at: string | null;
+            /** Id */
+            id: number;
+            /** Is Split Parent */
+            is_split_parent: boolean;
+            /** Is Transfer */
+            is_transfer: boolean;
+            /** Note */
+            note: string | null;
+            /** Parent Transaction Id */
+            parent_transaction_id: number | null;
+            /** Payee */
+            payee: string | null;
+            /** Reviewed */
+            reviewed: boolean;
+            /** Source */
+            source: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "cleared" | "reconciled";
+            /** Tags */
+            tags: components["schemas"]["TagOut"][];
+            transfer_counterpart: components["schemas"]["TransferCounterpartOut"] | null;
+            /** Transfer Transaction Id */
+            transfer_transaction_id: number | null;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** TransactionSplitsReplaceIn */
+        TransactionSplitsReplaceIn: {
+            /**
+             * Reason
+             * @default Split transaction
+             */
+            reason: string;
+            /** Splits */
+            splits: components["schemas"]["SplitLineIn"][];
+        };
+        /** TransactionTagHistoryChangeOut */
+        TransactionTagHistoryChangeOut: {
+            /** Is Split Child */
+            is_split_child: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "tag";
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "added" | "removed";
+            /** Tag Id */
+            tag_id: number;
+            /** Tag Name */
+            tag_name: string;
+            /** Target Transaction Id */
+            target_transaction_id: number;
+        };
+        /** TransactionTagsAddIn */
+        TransactionTagsAddIn: {
+            /**
+             * Reason
+             * @default Add transaction tags
+             */
+            reason: string;
+            /** Tag Ids */
+            tag_ids: number[];
+        };
+        /** TransactionUnsplitIn */
+        TransactionUnsplitIn: {
+            /** Category Id */
+            category_id?: number | null;
+            /** Note */
+            note?: string | null;
+            /**
+             * Reason
+             * @default Unsplit transaction
+             */
+            reason: string;
+            /** Tag Ids */
+            tag_ids?: number[] | null;
+        };
+        /** TransactionUpdateIn */
+        TransactionUpdateIn: {
+            /** Account Id */
+            account_id?: number | null;
+            /** Amount Cents */
+            amount_cents?: number | null;
+            /** Category Id */
+            category_id?: number | null;
+            /** Currency */
+            currency?: string | null;
+            /** Date */
+            date?: string | null;
+            /** Is Transfer */
+            is_transfer?: boolean | null;
+            /** Note */
+            note?: string | null;
+            /** Payee */
+            payee?: string | null;
+            /**
+             * Reason
+             * @default Update transaction
+             */
+            reason: string;
+            /** Reviewed */
+            reviewed?: boolean | null;
+            /** Status */
+            status?: ("pending" | "cleared" | "reconciled") | null;
+            /** Tag Ids */
+            tag_ids?: number[] | null;
+        };
+        /** TransferCounterpartOut */
+        TransferCounterpartOut: {
+            /** Account Id */
+            account_id: number;
+            /** Account Name */
+            account_name: string;
+            /** Amount Cents */
+            amount_cents: number;
+            /** Currency */
+            currency: string;
+            /** Date */
+            date: string;
+            /** Transaction Id */
+            transaction_id: number;
+        };
+        /** TransferLinkIn */
+        TransferLinkIn: {
+            /** Counterpart Transaction Id */
+            counterpart_transaction_id: number;
+            /**
+             * Reason
+             * @default Link transfer
+             */
+            reason: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -970,6 +1818,267 @@ export interface operations {
             };
         };
     };
+    list_categories_api_categories_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+                group_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_category_api_categories_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CategoryCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_category_api_categories__category_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                category_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_category_api_categories__category_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                category_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CategoryUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_category_groups_api_category_groups_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryGroupOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_category_group_api_category_groups_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CategoryGroupCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryGroupOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_category_group_api_category_groups__group_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryGroupOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_category_group_api_category_groups__group_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CategoryGroupUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryGroupOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_api_health_get: {
         parameters: {
             query?: never;
@@ -1064,6 +2173,626 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tags_api_tags_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_tag_api_tags_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TagCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_tag_api_tags__tag_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tag_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_tag_api_tags__tag_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tag_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TagUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_transactions_api_transactions_get: {
+        parameters: {
+            query?: {
+                view?: "leaf" | "top_level";
+                account_id?: number | null;
+                category_id?: number | null;
+                category_group_id?: number | null;
+                uncategorized?: boolean | null;
+                tag_id?: number[] | null;
+                tag_match?: "all" | "any";
+                start_date?: string | null;
+                end_date?: string | null;
+                min_amount_cents?: number | null;
+                max_amount_cents?: number | null;
+                currency?: string | null;
+                status?: ("pending" | "cleared" | "reconciled") | null;
+                reviewed?: boolean | null;
+                is_split?: boolean | null;
+                transfer_status?: ("none" | "unlinked" | "paired" | "any_transfer") | null;
+                include_excluded?: boolean;
+                include_deleted?: boolean;
+                q?: string | null;
+                sort?: "date_desc" | "date_asc" | "amount_desc" | "amount_asc";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_transaction_api_transactions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransactionCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bulk_mutate_transactions_api_transactions_bulk_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkTransactionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkTransactionResultOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_transaction_api_transactions__transaction_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_transaction_api_transactions__transaction_id__delete: {
+        parameters: {
+            query?: {
+                reason?: string;
+            };
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_transaction_api_transactions__transaction_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransactionUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_transaction_history_api_transactions__transaction_id__history_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionHistoryEntryOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_transaction_api_transactions__transaction_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TransactionRestoreIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_transaction_splits_api_transactions__transaction_id__splits_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransactionSplitsReplaceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_transaction_tags_api_transactions__transaction_id__tags_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransactionTagsAddIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_transaction_tag_api_transactions__transaction_id__tags__tag_id__delete: {
+        parameters: {
+            query?: {
+                reason?: string;
+            };
+            header?: never;
+            path: {
+                transaction_id: number;
+                tag_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    link_transfer_api_transactions__transaction_id__transfer_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferLinkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unlink_transfer_api_transactions__transaction_id__transfer_link_delete: {
+        parameters: {
+            query?: {
+                reason?: string;
+            };
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unsplit_transaction_api_transactions__transaction_id__unsplit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TransactionUnsplitIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
                 };
             };
             /** @description Validation Error */
