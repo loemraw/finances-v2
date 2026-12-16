@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, NoReturn
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Query, Response, status
 
 from ..schemas import (
     AccountCreateIn,
@@ -20,22 +20,11 @@ from ..schemas import (
     HoldingUpdateIn,
 )
 from ..services import accounts as accounts_service
-from ..services.errors import ConflictError, DomainError, DomainValidationError, NotFoundError
-from .deps import DbSession
+from ..services.errors import DomainError
+from .deps import DbSession, raise_http_for_domain_error
 
 router = APIRouter()
-
-
-def _raise_http(exc: DomainError) -> NoReturn:
-    if isinstance(exc, NotFoundError):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    if isinstance(exc, ConflictError):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    if isinstance(exc, DomainValidationError):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
-        ) from exc
-    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+_raise_http = raise_http_for_domain_error
 
 
 @router.get("/assets", response_model=list[AssetOut], tags=["assets"])

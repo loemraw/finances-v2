@@ -1426,6 +1426,11 @@ def test_seed_empty_creates_zero_rows_and_zero_commits(tmp_path: Path) -> None:
                 "accounts": 0,
                 "holdings": 0,
                 "snapshots": 0,
+                "category_groups": 0,
+                "categories": 0,
+                "tags": 0,
+                "transactions": 0,
+                "transaction_tags": 0,
             }
             assert session.scalars(select(LedgerCommit)).all() == []
             assert session.scalars(select(Asset)).all() == []

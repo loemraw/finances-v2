@@ -10,6 +10,7 @@ from ..schemas import HealthOut, LedgerCommitOut, SettingOut, SettingUpdateIn
 from ..services import system
 from .accounts import router as accounts_router
 from .deps import AppSettings, DbSession, get_app_settings, get_db
+from .transactions import router as transactions_router
 
 __all__ = ["AppSettings", "DbSession", "get_app_settings", "get_db", "router"]
 
@@ -44,3 +45,4 @@ def history_commits(
 
 
 router.include_router(accounts_router)
+router.include_router(transactions_router)
