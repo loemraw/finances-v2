@@ -79,7 +79,7 @@ class SyncPage:
     added: list[TransactionData]
     modified: list[TransactionData]
     removed: list[str]
-    next_cursor: str
+    next_cursor: str  # "" only on a final page, while Plaid's transactions are not ready
     has_more: bool
 
 
@@ -292,6 +292,13 @@ def parse_sync_page(path: str, response: dict[str, Any]) -> SyncPage:
     has_more = reader.raw("has_more")
     if not isinstance(has_more, bool):
         raise malformed_response(path, "response.has_more must be a boolean")
+    # Plaid answers "" while the item's transactions are not ready yet; only a final page may.
+    next_cursor = reader.raw("next_cursor")
+    if not isinstance(next_cursor, str):
+        raise malformed_response(path, "response.next_cursor must be a string")
+    next_cursor = next_cursor.strip()
+    if not next_cursor and has_more:
+        raise malformed_response(path, "response.next_cursor must be non-empty when has_more")
     return SyncPage(
         added=[
             _parse_transaction(path, raw, f"added[{i}]")
@@ -302,6 +309,6 @@ def parse_sync_page(path: str, response: dict[str, Any]) -> SyncPage:
             for i, raw in enumerate(reader.objects("modified"))
         ],
         removed=removed,
-        next_cursor=reader.req_str("next_cursor"),
+        next_cursor=next_cursor,
         has_more=has_more,
     )
