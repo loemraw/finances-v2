@@ -1384,3 +1384,11 @@ def test_archived_accounts_are_left_alone(harness: PlaidHarness) -> None:
     account = harness.account(account_id)
     assert (account["name"], account["status"]) == ("Renamed by me", "archived")
     assert account["holdings"][0]["quantity"] == "5420.5"
+
+
+def test_out_of_range_item_ids_are_not_found(harness: PlaidHarness) -> None:
+    huge = 2**63
+    assert harness.api.get(f"/api/plaid/items/{huge}").status_code == 404
+    for suffix in ("sync", "complete-update", "disconnect"):
+        response = harness.api.post(f"/api/plaid/items/{huge}/{suffix}", json={})
+        assert response.status_code == 404, suffix
