@@ -8,7 +8,7 @@ Operational guide for working in `finances-v2`.
 
 - **Add a recipe** for any repo task someone is expected to run more than once. One-off commands (such as running a single test file) and scripts only called by other scripts don't need one.
 - **Keep recipes thin:** flags, branching, and state belong in `dev/` or `scripts/`; the recipe calls them.
-- **Tools with subcommands get one recipe** that forwards its arguments with `[positional-arguments]` and `"$@"`, which preserves quoting (`{{args}}` does not). The everyday stack commands (`up`, `down`, `reset`, `seed`, `status`, `logs`) keep their own recipes.
+- **Recipes never define their own arguments.** A recipe can give a command a short name (`just reset` runs `./dev/stack reset`). If the script takes arguments, forward them with `[positional-arguments]` and `"$@"`, which preserves quoting (`{{args}}` does not).
 - **CI and scripts call the underlying scripts directly**, so they don't depend on `just`.
 
 ## Local isolated stack
@@ -16,13 +16,13 @@ Operational guide for working in `finances-v2`.
 Run the real FastAPI backend, real SQLite database (WAL mode + strict ledger triggers), Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
 
 ```sh
-just up            # Start dev stack (app http://127.0.0.1:5180, API :8180, fakes :9181/:9182)
-just down          # Stop dev stack
-just reset         # Wipe isolated .local/dev state, re-migrate, and re-seed
-just reset empty   # Reset to empty-state seed
-just seed          # Seed database idempotently if empty
-just status        # Check running services
-just logs          # Tail recent service logs
+just up                          # Start dev stack (app http://127.0.0.1:5180, API :8180, fakes :9181/:9182)
+just down                        # Stop dev stack
+just reset                       # Wipe isolated .local/dev state, re-migrate, and re-seed
+just reset --seed-profile empty  # Reset to empty-state seed
+just seed                        # Seed database idempotently if empty
+just status                      # Check running services
+just logs                        # Tail recent service logs
 ```
 
 Dev (`5180/8180/9181/9182`), explore (`8190/9191/9192`), and acceptance tests (ephemeral ports + `tmp_path`) use separate ports and isolated state directories under `.local/`.

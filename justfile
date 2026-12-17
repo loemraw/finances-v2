@@ -10,28 +10,34 @@ install:
     npm --prefix frontend ci
 
 # Start the isolated local dev stack (Vite proxy + FastAPI + fake SimpleFIN & Plaid)
-up:
-    ./dev/stack up
+[positional-arguments]
+up *args:
+    ./dev/stack up "$@"
 
 # Stop the local dev stack
-down:
-    ./dev/stack down
+[positional-arguments]
+down *args:
+    ./dev/stack down "$@"
 
-# Reset the isolated dev DB & boundary fakes and re-seed realistic data
-reset profile="realistic":
-    ./dev/stack reset --seed-profile {{profile}}
+# Reset the isolated dev DB & boundary fakes and re-seed (--seed-profile realistic|empty)
+[positional-arguments]
+reset *args:
+    ./dev/stack reset "$@"
 
-# Seed the isolated dev DB if empty
-seed profile="realistic":
-    ./dev/stack seed --seed-profile {{profile}}
+# Seed the isolated dev DB if empty (--seed-profile realistic|empty)
+[positional-arguments]
+seed *args:
+    ./dev/stack seed "$@"
 
 # Show stack status
-status:
-    ./dev/stack status
+[positional-arguments]
+status *args:
+    ./dev/stack status "$@"
 
 # Show recent stack logs
-logs:
-    ./dev/stack logs
+[positional-arguments]
+logs *args:
+    ./dev/stack logs "$@"
 
 # Drive the app in the Playwright explorer (start, do STEP..., coverage, stop)
 [positional-arguments]
