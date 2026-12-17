@@ -960,6 +960,10 @@ def test_investment_fallback_then_holdings_then_sold_position(
     item_id = connected["item"]["id"]
     account_id = connected["item"]["accounts"][0]["account_id"]
     assert any("PRODUCT_NOT_READY" in w for w in connected["sync"]["warnings"])
+    assert (
+        "Plaid account 'Brokerage' recorded its reported balance instead of positions"
+        in (connected["sync"]["warnings"])
+    )
     assert "/transactions/sync" not in [r["path"] for r in harness.requests()]
     holdings = _holdings_by_symbol(harness, account_id)
     assert holdings["USD"]["quantity"] == "12000"
@@ -985,6 +989,21 @@ def test_investment_fallback_then_holdings_then_sold_position(
     )
     assert snapshots.json()[0]["note"] == "Position closed in Plaid sync"
     assert harness.sync(item_id).json()["snapshots_created"] == 0
+
+    # Falling back once positions exist must not add the balance on top of them.
+    before = harness.account(account_id)["holdings"]
+    harness.set_item({**sold, "endpoint_errors": not_ready})
+    fallback = harness.sync(item_id)
+    assert fallback.status_code == 200, fallback.text
+    result = fallback.json()
+    assert result["status"] == "ok"
+    assert (
+        "Plaid account 'Brokerage' kept its previously synced positions"
+        in result["warnings"]
+    )
+    assert not any("reported balance" in w for w in result["warnings"])
+    assert (result["holdings_updated"], result["snapshots_created"]) == (0, 0)
+    assert harness.account(account_id)["holdings"] == before
 
 
 def test_holdings_aggregate_and_rates_dedupe(harness: PlaidHarness) -> None:
@@ -1392,3 +1411,47 @@ def test_out_of_range_item_ids_are_not_found(harness: PlaidHarness) -> None:
     for suffix in ("sync", "complete-update", "disconnect"):
         response = harness.api.post(f"/api/plaid/items/{huge}/{suffix}", json={})
         assert response.status_code == 404, suffix
+
+
+def test_null_quantity_entries_are_ignored(harness: PlaidHarness) -> None:
+    state = _investment_state()
+    state["accounts"] = [state["accounts"][2]]
+    state.pop("sync_pages")
+    vti_entry = state["holdings"][0]
+    state["holdings"] = [
+        {**vti_entry, "quantity": 10},
+        {
+            "account_id": "acc-brk",
+            "security_id": "sec-vti",
+            "quantity": None,
+            "institution_price": 251.25,
+            "iso_currency_code": "USD",
+        },
+    ]
+    harness.set_item(json.loads(json.dumps(state)))
+    connected = harness.connect()
+    item_id = connected["item"]["id"]
+    account_id = connected["item"]["accounts"][0]["account_id"]
+    vti = _holdings_by_symbol(harness, account_id)["VTI"]
+    assert vti["quantity"] == "10"
+    rates = harness.api.get(f"/api/assets/{vti['asset']['id']}/rates").json()
+    assert [(r["rate"], r["as_of"]) for r in rates] == [
+        ("251.25", "2026-12-15T23:59:59Z")
+    ]
+
+    state["holdings"] = [state["holdings"][1]]
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(item_id).json()
+    assert result["status"] == "ok"
+    assert (result["holdings_updated"], result["snapshots_created"]) == (0, 0)
+    assert result["rates_created"] == 0
+    after = _holdings_by_symbol(harness, account_id)["VTI"]
+    assert (after["id"], after["quantity"], after["as_of"]) == (
+        vti["id"],
+        "10",
+        vti["as_of"],
+    )
+    snapshots = harness.api.get(
+        f"/api/accounts/{account_id}/holdings/{vti['id']}/snapshots"
+    )
+    assert len(snapshots.json()) == 1
