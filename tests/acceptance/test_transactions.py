@@ -5265,6 +5265,202 @@ def test_transfer_net_counts_only_transfers_across_views_and_mixed_splits(
         assert other_totals == _totals("0", "0", "0", "50")
 
 
+def test_top_level_transfer_filters_total_all_children_of_matched_split_parents(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("TransferFilterAsset"))
+    acct = _create_account(client, name=_next_name("TransferFilterAcct"))
+    acct_other = _create_account(client, name=_next_name("TransferFilterOther"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    def _tx(
+        amount: str, account: dict[str, Any] = acct, **extra: Any
+    ) -> dict[str, Any]:
+        return _create_tx(
+            client, account["id"], amount=amount, asset_id=asset["id"], **extra
+        )
+
+    def _split(amount: str, splits: list[dict[str, Any]]) -> dict[str, Any]:
+        resp = client.put(
+            f"/api/transactions/{_tx(amount)['id']}/splits", json={"splits": splits}
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    # Neither of these has a transfer, so no transfer filter below may match them.
+    _tx("-100", category_id=cat_expense["id"])
+    _split(
+        "-12", [{"amount": "-9", "category_id": cat_expense["id"]}, {"amount": "-3"}]
+    )
+
+    unlinked = _tx("15", is_transfer=True)
+    paired_out = _tx("-50", transfer_account_id=acct_other["id"])
+    mixed_unlinked = _split(
+        "-90",
+        [
+            {"amount": "-60", "category_id": cat_expense["id"]},
+            {"amount": "-45"},
+            {"amount": "20", "category_id": cat_income["id"]},
+            {"amount": "-5", "is_transfer": True},
+        ],
+    )
+    mixed_paired = _split(
+        "200",
+        [
+            {"amount": "500", "category_id": cat_income["id"]},
+            {"amount": "-230", "category_id": cat_expense["id"]},
+            {"amount": "-70", "is_transfer": True},
+        ],
+    )
+    deposit = _tx("70", acct_other, is_transfer=True)
+    link_resp = client.post(
+        f"/api/transactions/{mixed_paired['splits'][2]['id']}/transfer-link",
+        json={"counterpart_transaction_id": deposit["id"]},
+    )
+    assert link_resp.status_code == 200, link_resp.text
+    assert link_resp.json()["transfer_transaction_id"] == deposit["id"]
+
+    unlinked_ids = {unlinked["id"], mixed_unlinked["id"]}
+    paired_acct_ids = {paired_out["id"], mixed_paired["id"]}
+    paired_other_ids = {paired_out["transfer_transaction_id"], deposit["id"]}
+
+    # Every child of a matched parent counts, not only the transfer child that matched:
+    #   mixed_unlinked: inflow 20, outflow -60 - 45, transfer -5
+    #   mixed_paired:   inflow 500, outflow -230, transfer -70
+    # Both sides of a pair cancel out, so the account_id cases show one side on its own.
+    one_account = {"account_id": acct["id"]}
+    cases: list[tuple[dict[str, Any], set[int], tuple[str, str, str, str]]] = [
+        # transfer_net: 15 - 5
+        (
+            {"transfer_status": "unlinked"},
+            unlinked_ids,
+            ("-85", "20", "-105", "10"),
+        ),
+        # transfer_net: (-50 + 50) + (-70 + 70)
+        (
+            {"transfer_status": "paired"},
+            paired_acct_ids | paired_other_ids,
+            ("270", "500", "-230", "0"),
+        ),
+        # transfer_net: -50 - 70
+        (
+            {"transfer_status": "paired", **one_account},
+            paired_acct_ids,
+            ("270", "500", "-230", "-120"),
+        ),
+        # transfer_net: 10 + 0
+        (
+            {"transfer_status": "any_transfer"},
+            unlinked_ids | paired_acct_ids | paired_other_ids,
+            ("185", "520", "-335", "10"),
+        ),
+        # transfer_net: 10 - 120
+        (
+            {"transfer_status": "any_transfer", **one_account},
+            unlinked_ids | paired_acct_ids,
+            ("185", "520", "-335", "-110"),
+        ),
+    ]
+    for params, expected_ids, (net, inflow, outflow, transfer_net) in cases:
+        resp = client.get(
+            "/api/transactions",
+            params={"view": "top_level", "asset_id": asset["id"], **params},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert {item["id"] for item in data["items"]} == expected_ids, params
+        assert data["total_count"] == len(expected_ids), params
+        assert data["totals_by_asset"] == [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ], params
+
+
+def test_top_level_totals_include_soft_deleted_mixed_split_parent_only_on_request(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("DeletedSplitAsset"))
+    acct = _create_account(client, name=_next_name("DeletedSplitAcct"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    kept_expense = _create_tx(
+        client,
+        acct["id"],
+        amount="-100",
+        asset_id=asset["id"],
+        category_id=cat_expense["id"],
+    )
+    kept_transfer = _create_tx(
+        client, acct["id"], amount="8", asset_id=asset["id"], is_transfer=True
+    )
+    deleted = _create_tx(client, acct["id"], amount="-90", asset_id=asset["id"])
+    split_resp = client.put(
+        f"/api/transactions/{deleted['id']}/splits",
+        json={
+            "splits": [
+                {"amount": "-60", "category_id": cat_expense["id"]},
+                {"amount": "-45"},
+                {"amount": "20", "category_id": cat_income["id"]},
+                {"amount": "-5", "is_transfer": True},
+            ]
+        },
+    )
+    assert split_resp.status_code == 200, split_resp.text
+    assert client.delete(f"/api/transactions/{deleted['id']}").status_code == 204
+
+    kept_ids = {kept_expense["id"], kept_transfer["id"]}
+    cases: list[tuple[dict[str, Any], set[int], tuple[str, str, str, str]]] = [
+        # Without include_deleted the deleted parent and its children contribute nothing.
+        ({}, kept_ids, ("-100", "0", "-100", "8")),
+        (
+            {"transfer_status": "none"},
+            {kept_expense["id"]},
+            ("-100", "0", "-100", "0"),
+        ),
+        # outflow: -100 - 60 - 45; transfer_net: 8 - 5
+        (
+            {"include_deleted": "true"},
+            kept_ids | {deleted["id"]},
+            ("-185", "20", "-205", "3"),
+        ),
+        # transfer_status=none drops only the transfers from the totals.
+        (
+            {"include_deleted": "true", "transfer_status": "none"},
+            {kept_expense["id"], deleted["id"]},
+            ("-185", "20", "-205", "0"),
+        ),
+    ]
+    for params, expected_ids, (net, inflow, outflow, transfer_net) in cases:
+        resp = client.get(
+            "/api/transactions",
+            params={"view": "top_level", "asset_id": asset["id"], **params},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert {item["id"] for item in data["items"]} == expected_ids, params
+        assert data["total_count"] == len(expected_ids), params
+        assert data["totals_by_asset"] == [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ], params
+
+
 def test_openapi_document_drops_removed_fields_and_query_parameter(
     live_stack: LiveStack,
 ) -> None:
