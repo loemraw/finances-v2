@@ -33,6 +33,11 @@ status:
 logs:
     ./dev/stack logs
 
+# Drive the app in the Playwright explorer (start, do STEP..., coverage, stop)
+[positional-arguments]
+explore *args:
+    @./dev/explore "$@"
+
 # Regenerate the TypeScript OpenAPI schema from FastAPI
 gen-client:
     ./scripts/gen-api-client

@@ -2,21 +2,30 @@
 
 Operational guide for working in `finances-v2`.
 
+## Commands
+
+`just` is the entry point for people and agents. Run `just --list` to see every recipe, and write the `just` form in docs whenever a recipe exists.
+
+- **Add a recipe** for any repo task someone is expected to run more than once. One-off commands (such as running a single test file) and scripts only called by other scripts don't need one.
+- **Keep recipes thin:** flags, branching, and state belong in `dev/` or `scripts/`; the recipe calls them.
+- **Tools with subcommands get one recipe** that forwards its arguments with `[positional-arguments]` and `"$@"`, which preserves quoting (`{{args}}` does not). The everyday stack commands (`up`, `down`, `reset`, `seed`, `status`, `logs`) keep their own recipes.
+- **CI and scripts call the underlying scripts directly**, so they don't depend on `just`.
+
 ## Local isolated stack
 
 Run the real FastAPI backend, real SQLite database (WAL mode + strict ledger triggers), Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
 
 ```sh
-./dev/stack up                          # Start dev stack (app http://127.0.0.1:5180, API :8180, fakes :9181/:9182)
-./dev/stack down                        # Stop dev stack
-./dev/stack reset                       # Wipe isolated .local/dev state, re-migrate, and re-seed
-./dev/stack reset --seed-profile empty  # Reset to empty-state seed
-./dev/stack seed                        # Seed database idempotently if empty
-./dev/stack status                      # Check running services
-./dev/stack logs                        # Tail recent service logs
+just up            # Start dev stack (app http://127.0.0.1:5180, API :8180, fakes :9181/:9182)
+just down          # Stop dev stack
+just reset         # Wipe isolated .local/dev state, re-migrate, and re-seed
+just reset empty   # Reset to empty-state seed
+just seed          # Seed database idempotently if empty
+just status        # Check running services
+just logs          # Tail recent service logs
 ```
 
-`just up`, `just down`, `just reset`, and `just check` wrap these commands. Dev (`5180/8180/9181/9182`), explore (`8190/9191/9192`), and acceptance tests (ephemeral ports + `tmp_path`) use separate ports and isolated state directories under `.local/`.
+Dev (`5180/8180/9181/9182`), explore (`8190/9191/9192`), and acceptance tests (ephemeral ports + `tmp_path`) use separate ports and isolated state directories under `.local/`.
 
 ## Tests and verification
 
@@ -27,25 +36,25 @@ Test ownership is split by directory:
 Run the single verification command (exact CI gate):
 
 ```sh
-./scripts/check    # or: just check
+just check
 ```
 
 Targeted runs:
 - `just test-unit` — frontend Vitest + backend `pytest tests/unit`
 - `just test-acceptance` — builds SPA and runs `pytest tests/acceptance`
-- `./scripts/gen-api-client` — regenerate `frontend/src/lib/api/schema.ts` whenever backend routes/schemas change (`./scripts/check` fails on contract drift)
+- `just gen-client` — regenerate `frontend/src/lib/api/schema.ts` whenever backend routes/schemas change (`just check` fails on contract drift)
 
 ## Frontend explorer and visual audit
 
 Drive the live built app in a deterministic Playwright Chromium container against the isolated `explore` stack:
 
 ```sh
-./dev/explore start --device desktop         # or --device phone, --seed-profile empty
-./dev/explore do click button "Refresh status"
-./dev/explore do simplefin fail 401          # or plaid fail 401 / reset
-./dev/explore do audit                       # layout, overflow, touch-target, naming, and contrast audit
-./dev/explore coverage                       # V8 JavaScript coverage report
-./dev/explore stop                           # stop container and tear down explore stack
+just explore start --device desktop         # or --device phone, --seed-profile empty
+just explore do click button "Refresh status"
+just explore do simplefin fail 401          # or plaid fail 401 / reset
+just explore do audit                       # layout, overflow, touch-target, naming, and contrast audit
+just explore coverage                       # V8 JavaScript coverage report
+just explore stop                           # stop container and tear down explore stack
 ```
 
 Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual review compares desktop + phone screenshots against `DESIGN.md` with zero console errors, network failures, or layout warnings.
@@ -61,4 +70,4 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 ## PR policy
 
 - Default merge strategy: **squash-merge** with a concise commit title.
-- All PRs must pass `.github/workflows/ci.yml` (`./scripts/check`). Autonomous merges are not enabled unless explicitly approved by the owner.
+- All PRs must pass `.github/workflows/ci.yml` (`just check` locally). Autonomous merges are not enabled unless explicitly approved by the owner.
