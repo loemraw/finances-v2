@@ -17,7 +17,15 @@ from .conftest import LiveStack, run_live_stack
 
 ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
-ASSET_KEYS = {"id", "name", "symbol", "notes", "created_at", "updated_at"}
+ASSET_KEYS = {
+    "id",
+    "name",
+    "symbol",
+    "is_unknown",
+    "notes",
+    "created_at",
+    "updated_at",
+}
 ACCOUNT_KEYS = {
     "id",
     "name",
@@ -26,7 +34,6 @@ ACCOUNT_KEYS = {
     "mask",
     "status",
     "archived_at",
-    "include_in_net_worth",
     "notes",
     "created_at",
     "updated_at",
@@ -38,8 +45,6 @@ HOLDING_KEYS = {
     "asset",
     "source",
     "quantity",
-    "market_value_cents",
-    "valuation_currency",
     "as_of",
     "notes",
     "created_at",
@@ -49,8 +54,6 @@ SNAPSHOT_KEYS = {
     "id",
     "holding_id",
     "quantity",
-    "market_value_cents",
-    "valuation_currency",
     "as_of",
     "source",
     "note",
@@ -100,6 +103,7 @@ def _assert_asset_shape(data: dict[str, Any]) -> None:
     assert isinstance(data["id"], int)
     assert isinstance(data["name"], str) and data["name"] != ""
     assert data["symbol"] is None or isinstance(data["symbol"], str)
+    assert isinstance(data["is_unknown"], bool)
     assert data["notes"] is None or isinstance(data["notes"], str)
     _assert_utc_timestamp(data["created_at"])
     _assert_utc_timestamp(data["updated_at"])
@@ -113,18 +117,6 @@ def _assert_holding_shape(data: dict[str, Any]) -> None:
     _assert_asset_shape(data["asset"])
     assert data["source"] == "manual"
     _assert_canonical_quantity(data["quantity"])
-    assert data["market_value_cents"] is None or (
-        isinstance(data["market_value_cents"], int)
-        and not isinstance(data["market_value_cents"], bool)
-    )
-    assert data["valuation_currency"] is None or isinstance(
-        data["valuation_currency"], str
-    )
-    if data["market_value_cents"] is None:
-        assert data["valuation_currency"] is None
-    else:
-        assert isinstance(data["valuation_currency"], str)
-        assert re.match(r"^[A-Z]{3}$", data["valuation_currency"])
     if data["as_of"] is not None:
         _assert_utc_timestamp(data["as_of"])
     assert data["notes"] is None or isinstance(data["notes"], str)
@@ -144,7 +136,6 @@ def _assert_account_shape(data: dict[str, Any]) -> None:
         assert data["archived_at"] is None
     else:
         _assert_utc_timestamp(data["archived_at"])
-    assert isinstance(data["include_in_net_worth"], bool)
     assert data["notes"] is None or isinstance(data["notes"], str)
     _assert_utc_timestamp(data["created_at"])
     _assert_utc_timestamp(data["updated_at"])
@@ -159,18 +150,6 @@ def _assert_snapshot_shape(data: dict[str, Any]) -> None:
     assert isinstance(data["id"], int)
     assert isinstance(data["holding_id"], int)
     _assert_canonical_quantity(data["quantity"])
-    assert data["market_value_cents"] is None or (
-        isinstance(data["market_value_cents"], int)
-        and not isinstance(data["market_value_cents"], bool)
-    )
-    assert data["valuation_currency"] is None or isinstance(
-        data["valuation_currency"], str
-    )
-    if data["market_value_cents"] is None:
-        assert data["valuation_currency"] is None
-    else:
-        assert isinstance(data["valuation_currency"], str)
-        assert re.match(r"^[A-Z]{3}$", data["valuation_currency"])
     _assert_utc_timestamp(data["as_of"])
     assert data["source"] == "manual"
     assert data["note"] is None or isinstance(data["note"], str)
@@ -342,13 +321,16 @@ def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_
         assets_resp = seed_client.get("/api/assets")
         assert assets_resp.status_code == 200
         assets = assets_resp.json()
-        assert len(assets) >= 3
+        assert len(assets) >= 4
         for asset in assets:
             _assert_asset_shape(asset)
         symbols = {asset["symbol"] for asset in assets}
         assert "USD" in symbols
+        assert "EUR" in symbols
         assert "VTI" in symbols
         assert None in symbols
+        eur = next(asset for asset in assets if asset["symbol"] == "EUR")
+        assert eur["name"] == "Euro"
 
         active_resp = seed_client.get("/api/accounts")
         assert active_resp.status_code == 200
@@ -367,7 +349,7 @@ def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_
 
             holdings = account["holdings"]
             symbols_in_acct = {h["asset"]["symbol"] for h in holdings}
-            has_valued_vti = False
+            has_positive_vti = False
 
             for holding in holdings:
                 snaps_resp = seed_client.get(
@@ -385,14 +367,6 @@ def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_
                 if snaps:
                     latest_snap = snaps[0]
                     assert holding["quantity"] == latest_snap["quantity"]
-                    assert (
-                        holding["market_value_cents"]
-                        == latest_snap["market_value_cents"]
-                    )
-                    assert (
-                        holding["valuation_currency"]
-                        == latest_snap["valuation_currency"]
-                    )
                     assert holding["as_of"] == latest_snap["as_of"]
 
                 sym = holding["asset"]["symbol"]
@@ -401,21 +375,16 @@ def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_
                     pos_usd_ids.add(account["id"])
                 if sym == "USD" and qty < 0 and len(snaps) >= 2:
                     neg_usd_ids.add(account["id"])
-                if (
-                    sym == "VTI"
-                    and holding["market_value_cents"] is not None
-                    and holding["valuation_currency"] is not None
-                ):
-                    has_valued_vti = True
-                if (
-                    sym is None
-                    and holding["quantity"] == "1"
-                    and holding["market_value_cents"] is not None
-                    and holding["valuation_currency"] is not None
-                ):
+                if sym == "VTI" and qty > 0:
+                    has_positive_vti = True
+                if sym is None and holding["quantity"] == "1":
                     real_asset_ids.add(account["id"])
 
-            if "USD" in symbols_in_acct and "VTI" in symbols_in_acct and has_valued_vti:
+            if (
+                "USD" in symbols_in_acct
+                and "VTI" in symbols_in_acct
+                and has_positive_vti
+            ):
                 brokerage_ids.add(account["id"])
 
         assert any(
@@ -426,8 +395,8 @@ def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_
             for a_real in real_asset_ids
         ), (
             "Expected 4 distinct active seeded accounts covering positive USD (>=2 snaps), "
-            "negative USD (>=2 snaps), USD+VTI brokerage with valuation, and real asset "
-            f"(qty='1' with valuation). Found: pos={pos_usd_ids}, neg={neg_usd_ids}, "
+            "negative USD (>=2 snaps), USD+VTI brokerage, and real asset (qty='1'). "
+            f"Found: pos={pos_usd_ids}, neg={neg_usd_ids}, "
             f"brokerage={brokerage_ids}, real_asset={real_asset_ids}"
         )
 
@@ -701,7 +670,6 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
     assert minimal["mask"] is None
     assert minimal["status"] == "active"
     assert minimal["archived_at"] is None
-    assert minimal["include_in_net_worth"] is True
     assert minimal["notes"] is None
     assert minimal["holdings"] == []
     min_commit = _assert_new_commit(client, prev_head)
@@ -723,14 +691,12 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
             "name": f"  {prefix}-Brokerage  ",
             "institution_name": "  Vanguard  ",
             "mask": "  9876  ",
-            "include_in_net_worth": False,
             "notes": "  Taxable account  ",
             "reason": "  Open brokerage with 3 initial holdings  ",
             "initial_holdings": [
                 {
                     "asset_id": asset_z["id"],
                     "quantity": "10.500",
-                    "market_value_cents": 0,
                     "as_of": "2026-05-10T00:00:00.999999-08:00",
                     "notes": "  Holding note Z  ",
                     "note": "  Snapshot note Z  ",
@@ -738,8 +704,6 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
                 {
                     "asset_id": asset_a1["id"],
                     "quantity": "1",
-                    "market_value_cents": 250000,
-                    "valuation_currency": " eur ",
                     "as_of": "2026-05-10T08:00:00Z",
                     "notes": "   ",
                     "note": "  Snapshot note A1  ",
@@ -758,7 +722,6 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
     assert full["name"] == f"{prefix}-Brokerage"
     assert full["institution_name"] == "Vanguard"
     assert full["mask"] == "9876"
-    assert full["include_in_net_worth"] is False
     assert full["notes"] == "Taxable account"
     assert len(full["holdings"]) == 3
 
@@ -779,21 +742,15 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
     by_asset = {h["asset"]["id"]: h for h in holdings}
     h_z = by_asset[asset_z["id"]]
     assert h_z["quantity"] == "10.5"
-    assert h_z["market_value_cents"] == 0
-    assert h_z["valuation_currency"] == "USD"
     assert h_z["as_of"] == "2026-05-10T08:00:00Z"
     assert h_z["notes"] == "Holding note Z"
 
     h_a1 = by_asset[asset_a1["id"]]
     assert h_a1["quantity"] == "1"
-    assert h_a1["market_value_cents"] == 250000
-    assert h_a1["valuation_currency"] == "EUR"
     assert h_a1["notes"] is None
 
     h_a2 = by_asset[asset_a2["id"]]
     assert h_a2["quantity"] == "-42"
-    assert h_a2["market_value_cents"] is None
-    assert h_a2["valuation_currency"] is None
 
     # Every initial holding created an initial snapshot with matching fields and note.
     snap_ids: list[int] = []
@@ -811,8 +768,6 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
         snap = snaps[0]
         _assert_snapshot_shape(snap)
         assert snap["quantity"] == holding["quantity"]
-        assert snap["market_value_cents"] == holding["market_value_cents"]
-        assert snap["valuation_currency"] == holding["valuation_currency"]
         assert snap["as_of"] == holding["as_of"]
         assert snap["note"] == expected_note
         snap_ids.append(snap["id"])
@@ -896,7 +851,6 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
         name=_next_tag("LifecycleAcct"),
         institution_name="First Bank",
         mask="4321",
-        include_in_net_worth=True,
         notes="Initial notes",
     )
     acct_id = account["id"]
@@ -905,19 +859,18 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
     prev_head = _head_commit_id(client)
     patch_resp = client.patch(
         f"/api/accounts/{acct_id}",
-        json={"include_in_net_worth": False, "reason": "Exclude from net worth"},
+        json={"mask": "8765", "reason": "Card number changed"},
     )
     assert patch_resp.status_code == 200
     updated = patch_resp.json()
     _assert_account_shape(updated)
     assert updated["name"] == account["name"]
     assert updated["institution_name"] == "First Bank"
-    assert updated["mask"] == "4321"
+    assert updated["mask"] == "8765"
     assert updated["notes"] == "Initial notes"
-    assert updated["include_in_net_worth"] is False
     assert updated["created_at"] == account["created_at"]
     commit = _assert_new_commit(
-        client, prev_head, expected_reason="Exclude from net worth"
+        client, prev_head, expected_reason="Card number changed"
     )
     assert _has_patch(commit, tables=ACCOUNT_TABLES, op="update", row_pk=acct_id)
 
@@ -949,7 +902,7 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
 
     # Explicit null on non-nullable fields -> 422.
     prev_head = _head_commit_id(client)
-    for field in ("name", "include_in_net_worth", "status"):
+    for field in ("name", "status"):
         bad_null = client.patch(f"/api/accounts/{acct_id}", json={field: None})
         assert bad_null.status_code == 422, f"Expected 422 for {field}=None"
     assert _head_commit_id(client) == prev_head
@@ -1183,6 +1136,99 @@ def test_accounts_validation_errors(client: httpx.Client) -> None:
     assert boundary_resp.status_code == 201
 
 
+def test_accounts_reject_removed_include_in_net_worth_and_change_nothing(
+    client: httpx.Client,
+) -> None:
+    account = _create_account(
+        client,
+        name=_next_tag("RemovedFieldAcct"),
+        institution_name="First Bank",
+        mask="1234",
+        notes="Untouched",
+    )
+    acct_url = f"/api/accounts/{account['id']}"
+    all_accounts_before = client.get(
+        "/api/accounts", params={"include_archived": "true"}
+    ).json()
+    prev_head = _head_commit_id(client)
+
+    create_body = {"name": _next_tag("RemovedFieldCreate"), "notes": "Otherwise valid"}
+    patch_body = {"name": _next_tag("RemovedFieldRename"), "notes": "Otherwise valid"}
+    for value in (True, False, None):
+        removed = {"include_in_net_worth": value}
+
+        create_resp = client.post("/api/accounts", json={**create_body, **removed})
+        assert create_resp.status_code == 422, (
+            f"Expected 422 for POST /api/accounts with {removed!r}, "
+            f"got {create_resp.status_code}"
+        )
+        for payload in (removed, {**patch_body, **removed}):
+            patch_resp = client.patch(acct_url, json=payload)
+            assert patch_resp.status_code == 422, (
+                f"Expected 422 for PATCH {acct_url} with {payload!r}, "
+                f"got {patch_resp.status_code}"
+            )
+
+        # Rejected requests create no account, change no field, and append no commit.
+        assert _head_commit_id(client) == prev_head
+        assert (
+            client.get("/api/accounts", params={"include_archived": "true"}).json()
+            == all_accounts_before
+        )
+        assert client.get(acct_url).json() == account
+
+    # The same bodies without the removed field are valid.
+    assert client.post("/api/accounts", json=create_body).status_code == 201
+    assert client.patch(acct_url, json=patch_body).status_code == 200
+
+
+def test_account_payloads_and_ledger_patches_omit_include_in_net_worth(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_tag("NoFlagAsset"))
+    prev_head = _head_commit_id(client)
+    create_resp = client.post(
+        "/api/accounts",
+        json={
+            "name": _next_tag("NoFlagAcct"),
+            "initial_holdings": [{"asset_id": asset["id"], "quantity": "1"}],
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    create_commit = _assert_new_commit(client, prev_head)
+
+    acct_url = f"/api/accounts/{created['id']}"
+    prev_head = _head_commit_id(client)
+    update_resp = client.patch(acct_url, json={"status": "archived"})
+    assert update_resp.status_code == 200
+    updated = update_resp.json()
+    update_commit = _assert_new_commit(client, prev_head)
+
+    get_resp = client.get(acct_url)
+    assert get_resp.status_code == 200
+    list_resp = client.get("/api/accounts", params={"include_archived": "true"})
+    assert list_resp.status_code == 200
+    listed = list_resp.json()
+    assert created["id"] in {a["id"] for a in listed}
+
+    for account in (created, updated, get_resp.json(), *listed):
+        assert "include_in_net_worth" not in account
+        _assert_account_shape(account)
+
+    # The column is gone from the recorded row history, not only from the API payloads.
+    for commit, op in ((create_commit, "insert"), (update_commit, "update")):
+        patch = next(
+            p
+            for p in commit["patches"]
+            if p["table_name"] in ACCOUNT_TABLES
+            and p["op"] == op
+            and str(p["row_pk"]) == str(created["id"])
+        )
+        assert "status" in patch["diff"]
+        assert "include_in_net_worth" not in patch["diff"]
+
+
 # ---------------------------------------------------------------------------
 # Holdings CRUD, error handling, and archived account guards
 # ---------------------------------------------------------------------------
@@ -1202,8 +1248,6 @@ def test_holdings_create_patch_and_error_handling(client: httpx.Client) -> None:
         json={
             "asset_id": asset["id"],
             "quantity": "15.2500",
-            "market_value_cents": 305000,
-            "valuation_currency": "usd",
             "as_of": "2026-06-01T12:00:00Z",
             "notes": "  Long-term position  ",
             "note": "  Opening lot  ",
@@ -1216,8 +1260,6 @@ def test_holdings_create_patch_and_error_handling(client: httpx.Client) -> None:
     assert holding["account_id"] == acct_one["id"]
     assert holding["asset"]["id"] == asset["id"]
     assert holding["quantity"] == "15.25"
-    assert holding["market_value_cents"] == 305000
-    assert holding["valuation_currency"] == "USD"
     assert holding["as_of"] == "2026-06-01T12:00:00Z"
     assert holding["notes"] == "Long-term position"
 
@@ -1287,7 +1329,7 @@ def test_holdings_create_patch_and_error_handling(client: httpx.Client) -> None:
         == 422
     )
 
-    # PATCH holding notes updates notes cleanly and preserves cached quantity/valuation/as_of.
+    # PATCH holding notes updates notes cleanly and preserves cached quantity/as_of.
     prev_head = _head_commit_id(client)
     patch_resp = client.patch(
         f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}",
@@ -1298,8 +1340,6 @@ def test_holdings_create_patch_and_error_handling(client: httpx.Client) -> None:
     _assert_holding_shape(patched)
     assert patched["notes"] == "Revised thesis"
     assert patched["quantity"] == "15.25"
-    assert patched["market_value_cents"] == 305000
-    assert patched["valuation_currency"] == "USD"
     assert patched["as_of"] == "2026-06-01T12:00:00Z"
     assert patched["created_at"] == holding["created_at"]
     patch_commit = _assert_new_commit(
@@ -1474,8 +1514,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
             {
                 "asset_id": asset["id"],
                 "quantity": "10.50",
-                "market_value_cents": 105000,
-                "valuation_currency": "USD",
                 "as_of": "2026-06-02T12:00:00Z",
                 "note": "Initial S1",
             }
@@ -1497,7 +1535,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
         f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
         json={
             "quantity": "5.00",
-            "market_value_cents": 50000,
             "as_of": "2026-06-01T12:00:00Z",
             "note": "  Backdated S0  ",
             "reason": "Record historical S0",
@@ -1507,8 +1544,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
     snap_s0 = s0_resp.json()
     _assert_snapshot_shape(snap_s0)
     assert snap_s0["quantity"] == "5"
-    assert snap_s0["market_value_cents"] == 50000
-    assert snap_s0["valuation_currency"] == "USD"
     assert snap_s0["note"] == "Backdated S0"
 
     s0_commit = _assert_new_commit(
@@ -1523,25 +1558,21 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
 
     h = _current_holding()
     assert h["quantity"] == "10.5"
-    assert h["market_value_cents"] == 105000
-    assert h["valuation_currency"] == "USD"
     assert h["as_of"] == "2026-06-02T12:00:00Z"
 
-    # 2. Newer snapshot S2 without valuation clears parent holding's cached valuation.
+    # 2. Newer snapshot S2 advances parent holding's cached quantity and as_of.
     prev_head = _head_commit_id(client)
     s2_resp = client.post(
         f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
         json={
             "quantity": "20",
             "as_of": "2026-06-03T12:00:00Z",
-            "reason": "Record unvalued S2",
+            "reason": "Record newer S2",
         },
     )
     assert s2_resp.status_code == 201
     snap_s2 = s2_resp.json()
-    s2_commit = _assert_new_commit(
-        client, prev_head, expected_reason="Record unvalued S2"
-    )
+    s2_commit = _assert_new_commit(client, prev_head, expected_reason="Record newer S2")
     assert _has_patch(
         s2_commit, tables=SNAPSHOT_TABLES, op="insert", row_pk=snap_s2["id"]
     )
@@ -1549,8 +1580,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
 
     h = _current_holding()
     assert h["quantity"] == "20"
-    assert h["market_value_cents"] is None
-    assert h["valuation_currency"] is None
     assert h["as_of"] == "2026-06-03T12:00:00Z"
 
     # 3. Same-timestamp snapshot S3 wins tie-break by id DESC and updates parent holding.
@@ -1558,8 +1587,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
         f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
         json={
             "quantity": "25.250",
-            "market_value_cents": 252500,
-            "valuation_currency": "EUR",
             "as_of": "2026-06-03T12:00:00Z",
         },
     )
@@ -1569,8 +1596,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
 
     h = _current_holding()
     assert h["quantity"] == "25.25"
-    assert h["market_value_cents"] == 252500
-    assert h["valuation_currency"] == "EUR"
     assert h["as_of"] == "2026-06-03T12:00:00Z"
 
     snaps = client.get(
@@ -1602,8 +1627,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
 
     h = _current_holding()
     assert h["quantity"] == "25.25"
-    assert h["market_value_cents"] == 252500
-    assert h["valuation_currency"] == "EUR"
     assert h["as_of"] == "2026-06-03T12:00:00Z"
 
     # 5. Deleting latest tie-breaker S3 (omitted reason) rolls back holding to S2.
@@ -1623,8 +1646,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
 
     h = _current_holding()
     assert h["quantity"] == "20"
-    assert h["market_value_cents"] is None
-    assert h["valuation_currency"] is None
     assert h["as_of"] == "2026-06-03T12:00:00Z"
 
     # 6. Deleting S2 rolls back holding to S0.
@@ -1636,11 +1657,9 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
     )
     h = _current_holding()
     assert h["quantity"] == "5"
-    assert h["market_value_cents"] == 50000
-    assert h["valuation_currency"] == "USD"
     assert h["as_of"] == "2026-06-01T12:00:00Z"
 
-    # 7. Deleting the LAST remaining snapshot S0 resets holding to quantity="0" & nulls.
+    # 7. Deleting the LAST remaining snapshot S0 resets holding to quantity="0" & as_of=None.
     prev_head = _head_commit_id(client)
     del_s0 = client.delete(
         f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots/{snap_s0['id']}",
@@ -1659,8 +1678,6 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
 
     h = _current_holding()
     assert h["quantity"] == "0"
-    assert h["market_value_cents"] is None
-    assert h["valuation_currency"] is None
     assert h["as_of"] is None
     assert (
         client.get(f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots").json()
@@ -1672,15 +1689,12 @@ def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
         f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
         json={
             "quantity": "3.5",
-            "market_value_cents": 35000,
             "as_of": "2026-06-04T12:00:00Z",
         },
     )
     assert s4_resp.status_code == 201
     h = _current_holding()
     assert h["quantity"] == "3.5"
-    assert h["market_value_cents"] == 35000
-    assert h["valuation_currency"] == "USD"
     assert h["as_of"] == "2026-06-04T12:00:00Z"
 
 
@@ -1921,7 +1935,7 @@ def test_snapshots_query_filtering_limit_and_error_cases(client: httpx.Client) -
 
 
 # ---------------------------------------------------------------------------
-# Cross-cutting value contracts: quantity, valuation coupling, and timestamps
+# Cross-cutting value contracts: quantity, removed valuation fields, timestamps
 # ---------------------------------------------------------------------------
 
 
@@ -2027,11 +2041,14 @@ def test_quantity_decimal_canonicalization_and_validation(client: httpx.Client) 
     assert _head_commit_id(client) == prev_head
 
 
-def test_valuation_coupling_and_validation(client: httpx.Client) -> None:
-    asset = _create_asset(client, name=_next_tag("ValAsset"))
+def test_legacy_valuation_fields_rejected_on_accounts_holdings_and_snapshots(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_tag("LegacyValAsset"))
+    other_asset = _create_asset(client, name=_next_tag("LegacyValAssetTwo"))
     account = _create_account(
         client,
-        name=_next_tag("ValAcct"),
+        name=_next_tag("LegacyValAcct"),
         initial_holdings=[
             {"asset_id": asset["id"], "quantity": "1", "as_of": "2026-01-01T00:00:00Z"}
         ],
@@ -2039,78 +2056,55 @@ def test_valuation_coupling_and_validation(client: httpx.Client) -> None:
     acct_id = account["id"]
     holding_id = account["holdings"][0]["id"]
 
-    valid_cases: list[tuple[dict[str, Any], int | None, str | None]] = [
-        ({}, None, None),
-        ({"market_value_cents": None, "valuation_currency": None}, None, None),
-        ({"market_value_cents": 125000}, 125000, "USD"),
-        ({"market_value_cents": 0}, 0, "USD"),
-        ({"market_value_cents": 0, "valuation_currency": None}, 0, "USD"),
-        ({"market_value_cents": -45000, "valuation_currency": None}, -45000, "USD"),
-        ({"market_value_cents": 8800, "valuation_currency": " eur "}, 8800, "EUR"),
-        ({"market_value_cents": 0, "valuation_currency": "cad"}, 0, "CAD"),
-    ]
-    for idx, (extra, expected_cents, expected_curr) in enumerate(valid_cases, start=1):
-        resp = client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": "1", "as_of": f"2026-04-{idx:02d}T00:00:00Z", **extra},
-        )
-        assert resp.status_code == 201, f"Failed for valuation {extra!r}: {resp.text}"
-        snap = resp.json()
-        assert snap["market_value_cents"] == expected_cents
-        assert snap["valuation_currency"] == expected_curr
-
-    invalid_cases: list[dict[str, Any]] = [
+    legacy_payloads: list[dict[str, Any]] = [
+        {"market_value_cents": 125000},
+        {"market_value_cents": 0},
+        {"market_value_cents": None},
         {"valuation_currency": "USD"},
-        {"market_value_cents": None, "valuation_currency": "USD"},
-        {"market_value_cents": None, "valuation_currency": "EUR"},
-        {"market_value_cents": 100.5},
-        {"market_value_cents": 100.0},
-        {"market_value_cents": True},
-        {"market_value_cents": False},
-        {"market_value_cents": 100, "valuation_currency": "US"},
-        {"market_value_cents": 100, "valuation_currency": "USDT"},
-        {"market_value_cents": 100, "valuation_currency": "123"},
-        {"market_value_cents": 100, "valuation_currency": "U$D"},
+        {"valuation_currency": None},
+        {"market_value_cents": 125000, "valuation_currency": "USD"},
+        {"market_value_cents": None, "valuation_currency": None},
     ]
-    prev_head = _head_commit_id(client)
-    for bad in invalid_cases:
-        resp = client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": "1", "as_of": "2026-05-01T00:00:00Z", **bad},
-        )
-        assert resp.status_code == 422, f"Expected 422 for snapshot valuation {bad!r}"
-    assert _head_commit_id(client) == prev_head
 
-    # Verify valuation coupling also enforced on POST /holdings and initial_holdings.
-    other_asset = _create_asset(client, name=_next_tag("ValAssetTwo"))
     prev_head = _head_commit_id(client)
-    assert (
-        client.post(
+    for legacy in legacy_payloads:
+        snap_resp = client.post(
+            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
+            json={"quantity": "1", "as_of": "2026-05-01T00:00:00Z", **legacy},
+        )
+        assert snap_resp.status_code == 422, (
+            f"Expected 422 for legacy snapshot fields {legacy!r}"
+        )
+
+        holding_resp = client.post(
             f"/api/accounts/{acct_id}/holdings",
-            json={
-                "asset_id": other_asset["id"],
-                "quantity": "1",
-                "valuation_currency": "USD",
-            },
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
+            json={"asset_id": other_asset["id"], "quantity": "1", **legacy},
+        )
+        assert holding_resp.status_code == 422, (
+            f"Expected 422 for legacy holding fields {legacy!r}"
+        )
+
+        acct_resp = client.post(
             "/api/accounts",
             json={
-                "name": _next_tag("BadInitVal"),
+                "name": _next_tag("LegacyInitValAcct"),
                 "initial_holdings": [
-                    {
-                        "asset_id": other_asset["id"],
-                        "quantity": "1",
-                        "market_value_cents": True,
-                    }
+                    {"asset_id": other_asset["id"], "quantity": "1", **legacy}
                 ],
             },
-        ).status_code
-        == 422
-    )
+        )
+        assert acct_resp.status_code == 422, (
+            f"Expected 422 for legacy initial_holdings fields {legacy!r}"
+        )
+
+        patch_resp = client.patch(
+            f"/api/accounts/{acct_id}/holdings/{holding_id}",
+            json={"notes": "still rejected", **legacy},
+        )
+        assert patch_resp.status_code == 422, (
+            f"Expected 422 for legacy holding PATCH fields {legacy!r}"
+        )
+
     assert _head_commit_id(client) == prev_head
 
 

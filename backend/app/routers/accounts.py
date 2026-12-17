@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Body, Query, Response, status
 
 from ..schemas import (
     AccountCreateIn,
@@ -18,6 +18,7 @@ from ..schemas import (
     HoldingSnapshotCreateIn,
     HoldingSnapshotOut,
     HoldingUpdateIn,
+    UnknownAssetEnsureIn,
 )
 from ..services import accounts as accounts_service
 from ..services.errors import DomainError
@@ -28,8 +29,11 @@ _raise_http = raise_http_for_domain_error
 
 
 @router.get("/assets", response_model=list[AssetOut], tags=["assets"])
-def list_assets(db: DbSession) -> list[AssetOut]:
-    return accounts_service.list_assets(db)
+def list_assets(
+    db: DbSession,
+    include_unknown: Annotated[bool, Query()] = False,
+) -> list[AssetOut]:
+    return accounts_service.list_assets(db, include_unknown=include_unknown)
 
 
 @router.post(
@@ -43,6 +47,31 @@ def create_asset(body: AssetCreateIn, db: DbSession) -> AssetOut:
         return accounts_service.create_asset(db, body)
     except DomainError as exc:
         _raise_http(exc)
+
+
+@router.post(
+    "/assets/unknown",
+    response_model=AssetOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_200_OK: {
+            "model": AssetOut,
+            "description": "Existing unknown placeholder asset",
+        }
+    },
+    tags=["assets"],
+)
+def ensure_unknown_asset(
+    response: Response,
+    db: DbSession,
+    body: Annotated[UnknownAssetEnsureIn | None, Body()] = None,
+) -> AssetOut:
+    try:
+        asset, created = accounts_service.ensure_unknown_asset(db, body)
+    except DomainError as exc:
+        _raise_http(exc)
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return asset
 
 
 @router.get("/assets/{asset_id}", response_model=AssetOut, tags=["assets"])

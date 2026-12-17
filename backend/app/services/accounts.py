@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from ..ledger import ledger_commit
-from ..models import Account, Asset, Holding, HoldingSnapshot
+from ..models import Account, AllocationEdge, Asset, Holding, HoldingSnapshot
 from ..schemas import (
     AccountCreateIn,
     AccountOut,
@@ -23,6 +23,7 @@ from ..schemas import (
     HoldingSnapshotCreateIn,
     HoldingSnapshotOut,
     HoldingUpdateIn,
+    UnknownAssetEnsureIn,
 )
 from ..validation import (
     in_int64_range,
@@ -32,8 +33,18 @@ from ..validation import (
 )
 from .errors import ConflictError, DomainValidationError, NotFoundError
 
+UNKNOWN_ASSET_NAME = "Unknown Currency"
+
 _UNIQUE_ASSET_SYMBOL_ERR = "UNIQUE constraint failed: asset.symbol"
+_UNIQUE_UNKNOWN_ASSET_ERR = "UNIQUE constraint failed: asset.is_unknown"
 _UNIQUE_HOLDING_ACCOUNT_ASSET_ERR = "UNIQUE constraint failed: holding.account_id, holding.asset_id"
+
+
+class _UnknownAssetAlreadyExistsError(Exception):
+    """Internal signal to roll back a racing commit when the unknown asset already exists."""
+
+    def __init__(self, asset_id: int) -> None:
+        self.asset_id = asset_id
 
 
 _in_int64_range = in_int64_range
@@ -43,11 +54,12 @@ def _is_unique_violation(exc: IntegrityError, constraint_fragment: str) -> bool:
     return constraint_fragment in str(exc.orig)
 
 
-def _to_asset_out(asset: Asset) -> AssetOut:
+def to_asset_out(asset: Asset) -> AssetOut:
     return AssetOut(
         id=asset.id,
         name=asset.name,
         symbol=asset.symbol,
+        is_unknown=asset.is_unknown,
         notes=asset.notes,
         created_at=asset.created_at,
         updated_at=asset.updated_at,
@@ -59,8 +71,6 @@ def _to_snapshot_out(snapshot: HoldingSnapshot) -> HoldingSnapshotOut:
         id=snapshot.id,
         holding_id=snapshot.holding_id,
         quantity=snapshot.quantity,
-        market_value_cents=snapshot.market_value_cents,
-        valuation_currency=snapshot.valuation_currency,
         as_of=snapshot.as_of,
         source=snapshot.source,
         note=snapshot.note,
@@ -72,11 +82,9 @@ def _to_holding_out(holding: Holding) -> HoldingOut:
     return HoldingOut(
         id=holding.id,
         account_id=holding.account_id,
-        asset=_to_asset_out(holding.asset),
+        asset=to_asset_out(holding.asset),
         source=holding.source,
         quantity=holding.quantity,
-        market_value_cents=holding.market_value_cents,
-        valuation_currency=holding.valuation_currency,
         as_of=holding.as_of,
         notes=holding.notes,
         created_at=holding.created_at,
@@ -94,12 +102,99 @@ def _to_account_out(account: Account) -> AccountOut:
         mask=account.mask,
         status=cast(AccountStatus, account.status),
         archived_at=account.archived_at,
-        include_in_net_worth=account.include_in_net_worth,
         notes=account.notes,
         created_at=account.created_at,
         updated_at=account.updated_at,
         holdings=[_to_holding_out(h) for h in ordered_holdings],
     )
+
+
+def load_asset(
+    session: Session,
+    asset_id: int,
+    *,
+    allow_unknown: bool = True,
+    unknown_error: str | None = None,
+) -> Asset:
+    """Return the asset or raise NotFoundError (including for IDs outside int64).
+
+    When allow_unknown is False, raises DomainValidationError if the asset is the system
+    unknown placeholder.
+    """
+    if not _in_int64_range(asset_id):
+        raise NotFoundError(f"Asset {asset_id} not found")
+    asset = session.get(Asset, asset_id)
+    if asset is None:
+        raise NotFoundError(f"Asset {asset_id} not found")
+    if not allow_unknown and asset.is_unknown:
+        raise DomainValidationError(
+            unknown_error or f"Asset {asset_id} is the system unknown placeholder"
+        )
+    return asset
+
+
+def _find_unknown_asset(session: Session) -> Asset | None:
+    return session.scalars(
+        select(Asset)
+        .where(Asset.is_unknown.is_(True))
+        .limit(1)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+
+
+def get_or_create_unknown_asset(session: Session, *, now: str | None = None) -> Asset:
+    """Return the singleton unknown placeholder asset, creating it in the active ledger_commit."""
+    existing = _find_unknown_asset(session)
+    if existing is not None:
+        return existing
+
+    timestamp = now if now is not None else utc_now_iso()
+    asset = Asset(
+        name=UNKNOWN_ASSET_NAME,
+        symbol=None,
+        is_unknown=True,
+        notes=None,
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+    session.add(asset)
+    session.flush()
+    return asset
+
+
+def ensure_unknown_asset(
+    session: Session,
+    payload: UnknownAssetEnsureIn | None = None,
+    *,
+    actor: str = "user",
+) -> tuple[AssetOut, bool]:
+    """Ensure the singleton unknown placeholder asset exists; returns (asset, created)."""
+    body = payload if payload is not None else UnknownAssetEnsureIn()
+    existing = _find_unknown_asset(session)
+    if existing is not None:
+        return to_asset_out(existing), False
+
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=body.reason,
+            metadata={"entity": "asset", "is_unknown": True},
+        ):
+            existing_in_tx = _find_unknown_asset(session)
+            if existing_in_tx is not None:
+                raise _UnknownAssetAlreadyExistsError(existing_in_tx.id)
+            asset = get_or_create_unknown_asset(session)
+    except _UnknownAssetAlreadyExistsError as exc:
+        return to_asset_out(load_asset(session, exc.asset_id)), False
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, _UNIQUE_UNKNOWN_ASSET_ERR):
+            existing = _find_unknown_asset(session)
+            if existing is not None:
+                return to_asset_out(existing), False
+        raise
+
+    return to_asset_out(asset), True
 
 
 def _load_account(session: Session, account_id: int) -> Account:
@@ -151,33 +246,25 @@ def _recompute_holding_from_snapshots(session: Session, holding: Holding, *, now
     ).first()
     if latest is not None:
         next_quantity = latest.quantity
-        next_market_value_cents = latest.market_value_cents
-        next_valuation_currency = latest.valuation_currency
         next_as_of: str | None = latest.as_of
     else:
         next_quantity = "0"
-        next_market_value_cents = None
-        next_valuation_currency = None
         next_as_of = None
 
-    if (
-        holding.quantity == next_quantity
-        and holding.market_value_cents == next_market_value_cents
-        and holding.valuation_currency == next_valuation_currency
-        and holding.as_of == next_as_of
-    ):
+    if holding.quantity == next_quantity and holding.as_of == next_as_of:
         return
 
     holding.quantity = next_quantity
-    holding.market_value_cents = next_market_value_cents
-    holding.valuation_currency = next_valuation_currency
     holding.as_of = next_as_of
     holding.updated_at = now
 
 
-def list_assets(session: Session) -> list[AssetOut]:
-    rows = session.scalars(select(Asset).order_by(Asset.name.asc(), Asset.id.asc())).all()
-    return [_to_asset_out(a) for a in rows]
+def list_assets(session: Session, *, include_unknown: bool = False) -> list[AssetOut]:
+    stmt = select(Asset).order_by(Asset.name.asc(), Asset.id.asc())
+    if not include_unknown:
+        stmt = stmt.where(Asset.is_unknown.is_(False))
+    rows = session.scalars(stmt).all()
+    return [to_asset_out(a) for a in rows]
 
 
 def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user") -> AssetOut:
@@ -197,6 +284,7 @@ def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user
             asset = Asset(
                 name=payload.name,
                 symbol=payload.symbol,
+                is_unknown=False,
                 notes=payload.notes,
                 created_at=now,
                 updated_at=now,
@@ -208,26 +296,19 @@ def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user
             raise ConflictError(f"Asset with symbol {payload.symbol!r} already exists") from exc
         raise
 
-    return _to_asset_out(asset)
+    return to_asset_out(asset)
 
 
 def get_asset(session: Session, asset_id: int) -> AssetOut:
-    if not _in_int64_range(asset_id):
-        raise NotFoundError(f"Asset {asset_id} not found")
-    asset = session.get(Asset, asset_id)
-    if asset is None:
-        raise NotFoundError(f"Asset {asset_id} not found")
-    return _to_asset_out(asset)
+    return to_asset_out(load_asset(session, asset_id))
 
 
 def update_asset(
     session: Session, asset_id: int, payload: AssetUpdateIn, *, actor: str = "user"
 ) -> AssetOut:
-    if not _in_int64_range(asset_id):
-        raise NotFoundError(f"Asset {asset_id} not found")
-    asset = session.get(Asset, asset_id)
-    if asset is None:
-        raise NotFoundError(f"Asset {asset_id} not found")
+    asset = load_asset(session, asset_id)
+    if asset.is_unknown:
+        raise ConflictError("The system unknown placeholder asset cannot be modified")
 
     next_name = (
         payload.name
@@ -245,7 +326,7 @@ def update_asset(
             raise ConflictError(f"Asset with symbol {next_symbol!r} already exists")
 
     if next_name == asset.name and next_symbol == asset.symbol and next_notes == asset.notes:
-        return _to_asset_out(asset)
+        return to_asset_out(asset)
 
     try:
         with ledger_commit(
@@ -263,7 +344,7 @@ def update_asset(
             raise ConflictError(f"Asset with symbol {next_symbol!r} already exists") from exc
         raise
 
-    return _to_asset_out(asset)
+    return to_asset_out(asset)
 
 
 def list_accounts(session: Session, *, include_archived: bool = False) -> list[AccountOut]:
@@ -310,7 +391,6 @@ def create_account(
             mask=payload.mask,
             status="active",
             archived_at=None,
-            include_in_net_worth=payload.include_in_net_worth,
             notes=payload.notes,
             created_at=now,
             updated_at=now,
@@ -325,8 +405,6 @@ def create_account(
                 asset_id=item.asset_id,
                 source="manual",
                 quantity=item.quantity,
-                market_value_cents=item.market_value_cents,
-                valuation_currency=item.valuation_currency,
                 as_of=as_of,
                 notes=item.notes,
                 created_at=now,
@@ -338,8 +416,6 @@ def create_account(
             snapshot = HoldingSnapshot(
                 holding_id=holding.id,
                 quantity=item.quantity,
-                market_value_cents=item.market_value_cents,
-                valuation_currency=item.valuation_currency,
                 as_of=as_of,
                 source="manual",
                 note=item.note,
@@ -374,14 +450,6 @@ def update_account(
         else account.institution_name
     )
     next_mask = payload.mask if "mask" in payload.model_fields_set else account.mask
-    next_include = (
-        payload.include_in_net_worth
-        if (
-            "include_in_net_worth" in payload.model_fields_set
-            and payload.include_in_net_worth is not None
-        )
-        else account.include_in_net_worth
-    )
     next_notes = payload.notes if "notes" in payload.model_fields_set else account.notes
     next_status = (
         payload.status
@@ -393,7 +461,6 @@ def update_account(
         next_name != account.name
         or next_institution != account.institution_name
         or next_mask != account.mask
-        or next_include != account.include_in_net_worth
         or next_notes != account.notes
         or next_status != account.status
     )
@@ -407,10 +474,11 @@ def update_account(
         metadata={"entity": "account", "account_id": account_id},
     ):
         now = utc_now_iso()
+        if next_status == "archived":
+            require_no_allocations(session, account_id)
         account.name = next_name
         account.institution_name = next_institution
         account.mask = next_mask
-        account.include_in_net_worth = next_include
         account.notes = next_notes
         if next_status != account.status:
             account.status = next_status
@@ -429,12 +497,7 @@ def add_holding(
     if account is None:
         raise NotFoundError(f"Account {account_id} not found")
     _require_active_account(account)
-
-    if not _in_int64_range(payload.asset_id):
-        raise NotFoundError(f"Asset {payload.asset_id} not found")
-    asset = session.get(Asset, payload.asset_id)
-    if asset is None:
-        raise NotFoundError(f"Asset {payload.asset_id} not found")
+    load_asset(session, payload.asset_id)
 
     dup = session.scalar(
         select(Holding.id)
@@ -462,8 +525,6 @@ def add_holding(
                 asset_id=payload.asset_id,
                 source="manual",
                 quantity=payload.quantity,
-                market_value_cents=payload.market_value_cents,
-                valuation_currency=payload.valuation_currency,
                 as_of=as_of,
                 notes=payload.notes,
                 created_at=now,
@@ -475,8 +536,6 @@ def add_holding(
             snapshot = HoldingSnapshot(
                 holding_id=holding.id,
                 quantity=payload.quantity,
-                market_value_cents=payload.market_value_cents,
-                valuation_currency=payload.valuation_currency,
                 as_of=as_of,
                 source="manual",
                 note=payload.note,
@@ -505,20 +564,65 @@ def update_holding(
     account, holding = _load_holding(session, account_id, holding_id)
     _require_active_account(account)
 
+    next_asset_id = (
+        payload.asset_id
+        if "asset_id" in payload.model_fields_set and payload.asset_id is not None
+        else holding.asset_id
+    )
     next_notes = payload.notes if "notes" in payload.model_fields_set else holding.notes
-    if next_notes == holding.notes:
+
+    if next_asset_id != holding.asset_id:
+        load_asset(session, next_asset_id)
+        dup = session.scalar(
+            select(Holding.id)
+            .where(
+                Holding.account_id == account_id,
+                Holding.asset_id == next_asset_id,
+                Holding.id != holding.id,
+            )
+            .limit(1)
+        )
+        if dup is not None:
+            raise ConflictError(f"Account {account_id} already holds asset {next_asset_id}")
+
+    if next_asset_id == holding.asset_id and next_notes == holding.notes:
         return _to_holding_out(holding)
 
-    with ledger_commit(
-        session,
-        actor=actor,
-        reason=payload.reason,
-        metadata={"entity": "holding", "account_id": account_id, "holding_id": holding_id},
-    ):
-        holding.notes = next_notes
-        holding.updated_at = utc_now_iso()
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=payload.reason,
+            metadata={"entity": "holding", "account_id": account_id, "holding_id": holding_id},
+        ):
+            holding.asset_id = next_asset_id
+            holding.notes = next_notes
+            holding.updated_at = utc_now_iso()
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, _UNIQUE_HOLDING_ACCOUNT_ASSET_ERR):
+            raise ConflictError(
+                f"Account {account_id} already holds asset {next_asset_id}"
+            ) from exc
+        raise
 
-    return _to_holding_out(holding)
+    _, reloaded = _load_holding(session, account_id, holding.id)
+    return _to_holding_out(reloaded)
+
+
+def normalize_history_window(
+    *, limit: int, start: str | None, end: str | None
+) -> tuple[str | None, str | None]:
+    """Validate a point-in-time history query and return its bounds as canonical UTC strings."""
+    if limit < 1 or limit > 500:
+        raise DomainValidationError("limit must be between 1 and 500")
+    try:
+        start_utc = normalize_utc_timestamp(start, field="start") if start is not None else None
+        end_utc = normalize_utc_timestamp(end, field="end") if end is not None else None
+    except ValueError as exc:
+        raise DomainValidationError(str(exc)) from exc
+    if start_utc is not None and end_utc is not None and start_utc > end_utc:
+        raise DomainValidationError("start must be less than or equal to end")
+    return start_utc, end_utc
 
 
 def list_holding_snapshots(
@@ -530,17 +634,7 @@ def list_holding_snapshots(
     start: str | None = None,
     end: str | None = None,
 ) -> list[HoldingSnapshotOut]:
-    if limit < 1 or limit > 500:
-        raise DomainValidationError("limit must be between 1 and 500")
-    try:
-        start_utc = normalize_utc_timestamp(start, field="start") if start is not None else None
-        end_utc = normalize_utc_timestamp(end, field="end") if end is not None else None
-    except ValueError as exc:
-        raise DomainValidationError(str(exc)) from exc
-
-    if start_utc is not None and end_utc is not None and start_utc > end_utc:
-        raise DomainValidationError("start must be less than or equal to end")
-
+    start_utc, end_utc = normalize_history_window(limit=limit, start=start, end=end)
     _load_holding(session, account_id, holding_id)
 
     stmt = select(HoldingSnapshot).where(HoldingSnapshot.holding_id == holding_id)
@@ -580,8 +674,6 @@ def create_holding_snapshot(
         snapshot = HoldingSnapshot(
             holding_id=holding.id,
             quantity=payload.quantity,
-            market_value_cents=payload.market_value_cents,
-            valuation_currency=payload.valuation_currency,
             as_of=as_of,
             source="manual",
             note=payload.note,
@@ -636,3 +728,13 @@ def delete_holding_snapshot(
         session.delete(snapshot)
         session.flush()
         _recompute_holding_from_snapshots(session, holding, now=now)
+
+
+def require_no_allocations(session: Session, account_id: int) -> None:
+    if (
+        session.scalar(
+            select(AllocationEdge.id).where(AllocationEdge.source_account_id == account_id).limit(1)
+        )
+        is not None
+    ):
+        raise ConflictError("Clear the account's allocation rules first")

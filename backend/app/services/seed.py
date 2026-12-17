@@ -20,6 +20,7 @@ from ..models import (
     Account,
     AppSetting,
     Asset,
+    AssetRate,
     Category,
     CategoryGroup,
     Holding,
@@ -34,8 +35,6 @@ from ..models import (
 class _SnapshotSeed:
     as_of: str
     quantity: str
-    market_value_cents: int | None
-    valuation_currency: str | None
     note: str | None = None
 
 
@@ -53,17 +52,40 @@ class _AccountSeed:
     mask: str | None
     status: Literal["active", "archived"]
     archived_at: str | None
-    include_in_net_worth: bool
     notes: str | None
     holdings: tuple[_HoldingSeed, ...]
 
 
 _SEED_CREATED_AT = "2026-01-01T12:00:00Z"
 
+_BASE_ASSET_NAME = "US Dollar"
+
 _REALISTIC_ASSETS: tuple[tuple[str, str | None, str | None], ...] = (
-    ("US Dollar", "USD", "United States Dollar"),
+    (_BASE_ASSET_NAME, "USD", "United States Dollar"),
+    ("Euro", "EUR", "Eurozone currency"),
     ("Vanguard Total Stock Market ETF", "VTI", "Total US stock market index ETF"),
     ("123 Main St", None, "Primary single-family residence"),
+)
+
+
+@dataclass(frozen=True)
+class _RateSeed:
+    asset_name: str
+    as_of: str
+    rate: str
+    note: str
+
+
+# Every seeded rate quotes into the base asset (US Dollar).
+_REALISTIC_ASSET_RATES: tuple[_RateSeed, ...] = (
+    _RateSeed(
+        "Vanguard Total Stock Market ETF", "2026-11-15T12:00:00Z", "285", "November VTI close"
+    ),
+    _RateSeed(
+        "Vanguard Total Stock Market ETF", "2026-12-15T12:00:00Z", "295", "December VTI close"
+    ),
+    _RateSeed("123 Main St", "2026-06-01T12:00:00Z", "640000", "Mid-year property valuation"),
+    _RateSeed("123 Main St", "2026-12-15T12:00:00Z", "650000", "Year-end property valuation"),
 )
 
 _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
@@ -73,7 +95,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="4821",
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Primary everyday checking account",
         holdings=(
             _HoldingSeed(
@@ -83,15 +104,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="4850.25",
-                        market_value_cents=485025,
-                        valuation_currency="USD",
                         note="November checking balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="5420.5",
-                        market_value_cents=542050,
-                        valuation_currency="USD",
                         note="December checking balance",
                     ),
                 ),
@@ -104,7 +121,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="9014",
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Primary travel credit card liability",
         holdings=(
             _HoldingSeed(
@@ -114,15 +130,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="-612.4",
-                        market_value_cents=-61240,
-                        valuation_currency="USD",
                         note="November statement balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="-450",
-                        market_value_cents=-45000,
-                        valuation_currency="USD",
                         note="December current card balance",
                     ),
                 ),
@@ -135,7 +147,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="7732",
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Individual taxable investment account",
         holdings=(
             _HoldingSeed(
@@ -145,15 +156,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="1200",
-                        market_value_cents=120000,
-                        valuation_currency="USD",
                         note="November settlement balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="1850.75",
-                        market_value_cents=185075,
-                        valuation_currency="USD",
                         note="December settlement balance",
                     ),
                 ),
@@ -165,15 +172,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="40.5",
-                        market_value_cents=1154250,
-                        valuation_currency="USD",
                         note="November ETF snapshot",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="42.125",
-                        market_value_cents=1242688,
-                        valuation_currency="USD",
                         note="December ETF snapshot",
                     ),
                 ),
@@ -186,7 +189,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask=None,
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Owner-occupied residential real estate",
         holdings=(
             _HoldingSeed(
@@ -196,16 +198,12 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-06-01T12:00:00Z",
                         quantity="1",
-                        market_value_cents=64000000,
-                        valuation_currency="USD",
-                        note="Mid-year property valuation",
+                        note="Mid-year ownership check",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="1",
-                        market_value_cents=65000000,
-                        valuation_currency="USD",
-                        note="Year-end property valuation",
+                        note="Year-end ownership check",
                     ),
                 ),
             ),
@@ -217,7 +215,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="1102",
         status="archived",
         archived_at="2026-10-01T12:00:00Z",
-        include_in_net_worth=False,
         notes="Closed after consolidating savings",
         holdings=(
             _HoldingSeed(
@@ -227,15 +224,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-09-01T12:00:00Z",
                         quantity="1500",
-                        market_value_cents=150000,
-                        valuation_currency="USD",
                         note="Pre-closure savings balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-10-01T12:00:00Z",
                         quantity="0",
-                        market_value_cents=0,
-                        valuation_currency="USD",
                         note="Transferred out before archiving",
                     ),
                 ),
@@ -248,7 +241,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
 @dataclass(frozen=True)
 class _CategorySeed:
     name: str
-    exclude_from_totals: bool = False
     sort_order: int = 0
 
 
@@ -262,7 +254,7 @@ class _CategoryGroupSeed:
 
 @dataclass(frozen=True)
 class _SplitChildSeed:
-    amount_cents: int
+    amount: str
     category_name: str | None
     payee: str | None
     note: str | None
@@ -275,8 +267,8 @@ class _SplitChildSeed:
 class _TransactionSeed:
     account_name: str
     date: str
-    amount_cents: int
-    currency: str
+    asset_name: str
+    amount: str
     payee: str | None
     note: str | None
     category_name: str | None
@@ -323,7 +315,7 @@ _REALISTIC_CATEGORY_GROUPS: tuple[_CategoryGroupSeed, ...] = (
         name="Pass-Through",
         kind="expense",
         sort_order=40,
-        categories=(_CategorySeed(name="Reimbursable", exclude_from_totals=True, sort_order=10),),
+        categories=(_CategorySeed(name="Reimbursable", sort_order=10),),
     ),
 )
 
@@ -338,8 +330,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-01",
-        amount_cents=350000,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="3500",
         payee="Acme Corp Payroll",
         note="Bi-weekly paycheck net deposit",
         category_name=None,
@@ -347,7 +339,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
         reviewed=True,
         splits=(
             _SplitChildSeed(
-                amount_cents=500000,
+                amount="5000",
                 category_name="Salary",
                 payee="Acme Corp Payroll",
                 note="Gross salary",
@@ -355,7 +347,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
                 tags=("recurring",),
             ),
             _SplitChildSeed(
-                amount_cents=-115000,
+                amount="-1150",
                 category_name="Taxes",
                 payee="Acme Corp Payroll",
                 note="Federal and state withholding",
@@ -363,7 +355,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
                 tags=("tax-deductible",),
             ),
             _SplitChildSeed(
-                amount_cents=-35000,
+                amount="-350",
                 category_name="Health & Benefits",
                 payee="Acme Corp Payroll",
                 note="Health insurance and benefits",
@@ -375,8 +367,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-03",
-        amount_cents=-185000,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-1850",
         payee="City Property Mgmt",
         note="December apartment rent",
         category_name="Housing & Utilities",
@@ -387,8 +379,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Taxable Brokerage",
         date="2026-12-04",
-        amount_cents=12550,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="125.5",
         payee="Vanguard VTI Dividend",
         note="Q4 ETF distribution",
         category_name="Interest & Dividends",
@@ -399,8 +391,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-05",
-        amount_cents=-1500,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-15",
         payee="Duplicate Coffee Charge",
         note="Removed duplicate manual entry",
         category_name="Dining",
@@ -411,8 +403,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-06",
-        amount_cents=-14250,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-142.5",
         payee="Target",
         note="Weekend household and grocery run",
         category_name=None,
@@ -420,14 +412,14 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
         reviewed=True,
         splits=(
             _SplitChildSeed(
-                amount_cents=-8750,
+                amount="-87.5",
                 category_name="Groceries",
                 payee="Target",
                 note="Weekly produce and pantry",
                 reviewed=True,
             ),
             _SplitChildSeed(
-                amount_cents=-5500,
+                amount="-55",
                 category_name="Shopping",
                 payee="Target",
                 note="Kitchen supplies",
@@ -438,8 +430,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-08",
-        amount_cents=-6420,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-64.2",
         payee="Osteria Mozza",
         note="Dinner with friends",
         category_name="Dining",
@@ -450,8 +442,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-09",
-        amount_cents=-18900,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-189",
         payee="Delta Air Lines",
         note="Client conference flight - expense report submitted",
         category_name="Reimbursable",
@@ -462,8 +454,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-11",
-        amount_cents=-25000,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-250",
         payee="External Savings Transfer",
         note="Monthly transfer to external high-yield savings",
         category_name=None,
@@ -474,8 +466,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-12",
-        amount_cents=-4850,
-        currency="EUR",
+        asset_name="Euro",
+        amount="-48.5",
         payee="Cafe de Flore",
         note="Paris trip coffee and pastries",
         category_name="Travel",
@@ -486,8 +478,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-14",
-        amount_cents=-3299,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-32.99",
         payee="Corner Market",
         note=None,
         category_name=None,
@@ -503,7 +495,7 @@ def seed_database(
     *,
     profile: Literal["realistic", "empty"] = "realistic",
 ) -> dict[str, int]:
-    """Populate baseline settings, accounts, categories, tags, and transactions idempotently."""
+    """Populate baseline settings, assets, rates, accounts, categories, tags, and transactions."""
     if profile == "empty":
         return {
             "settings": 0,
@@ -511,6 +503,7 @@ def seed_database(
             "accounts": 0,
             "holdings": 0,
             "snapshots": 0,
+            "asset_rates": 0,
             "category_groups": 0,
             "categories": 0,
             "tags": 0,
@@ -551,13 +544,6 @@ def seed_database(
         reason=f"Initialize baseline data ({profile})",
         metadata={"profile": profile},
     ):
-        session.add_all(
-            [
-                AppSetting(key="timezone", value="America/Los_Angeles"),
-                AppSetting(key="currency", value="USD"),
-            ]
-        )
-
         assets_by_name: dict[str, Asset] = {}
         for asset_name, symbol, notes in _REALISTIC_ASSETS:
             asset = Asset(
@@ -571,6 +557,26 @@ def seed_database(
             assets_by_name[asset_name] = asset
         session.flush()
 
+        base_asset = assets_by_name[_BASE_ASSET_NAME]
+        session.add_all(
+            [
+                AppSetting(key="timezone", value="America/Los_Angeles"),
+                AppSetting(key="base_asset_id", value=str(base_asset.id)),
+            ]
+        )
+        session.add_all(
+            AssetRate(
+                asset_id=assets_by_name[rate_seed.asset_name].id,
+                quote_asset_id=base_asset.id,
+                rate=rate_seed.rate,
+                as_of=rate_seed.as_of,
+                source="manual",
+                note=rate_seed.note,
+                created_at=rate_seed.as_of,
+            )
+            for rate_seed in _REALISTIC_ASSET_RATES
+        )
+
         accounts_by_name: dict[str, Account] = {}
         for acct_seed in _REALISTIC_ACCOUNTS:
             account_updated_at = acct_seed.archived_at or _SEED_CREATED_AT
@@ -581,7 +587,6 @@ def seed_database(
                 mask=acct_seed.mask,
                 status=acct_seed.status,
                 archived_at=acct_seed.archived_at,
-                include_in_net_worth=acct_seed.include_in_net_worth,
                 notes=acct_seed.notes,
                 created_at=_SEED_CREATED_AT,
                 updated_at=account_updated_at,
@@ -600,8 +605,6 @@ def seed_database(
                     asset_id=assets_by_name[h_seed.asset_name].id,
                     source="manual",
                     quantity=latest_snap.quantity,
-                    market_value_cents=latest_snap.market_value_cents,
-                    valuation_currency=latest_snap.valuation_currency,
                     as_of=latest_snap.as_of,
                     notes=h_seed.notes,
                     created_at=_SEED_CREATED_AT,
@@ -616,8 +619,6 @@ def seed_database(
                         HoldingSnapshot(
                             holding_id=holding.id,
                             quantity=snap_seed.quantity,
-                            market_value_cents=snap_seed.market_value_cents,
-                            valuation_currency=snap_seed.valuation_currency,
                             as_of=snap_seed.as_of,
                             source="manual",
                             note=snap_seed.note,
@@ -643,7 +644,6 @@ def seed_database(
                 category = Category(
                     group_id=group.id,
                     name=cat_seed.name,
-                    exclude_from_totals=cat_seed.exclude_from_totals,
                     sort_order=cat_seed.sort_order,
                     status="active",
                     archived_at=None,
@@ -677,8 +677,8 @@ def seed_database(
                 parent_transaction_id=None,
                 is_split_parent=is_parent,
                 date=tx_seed.date,
-                amount_cents=tx_seed.amount_cents,
-                currency=tx_seed.currency,
+                asset_id=assets_by_name[tx_seed.asset_name].id,
+                amount=tx_seed.amount,
                 payee=tx_seed.payee,
                 note=tx_seed.note,
                 category_id=(
@@ -710,8 +710,8 @@ def seed_database(
                     parent_transaction_id=tx.id,
                     is_split_parent=False,
                     date=tx.date,
-                    amount_cents=child_seed.amount_cents,
-                    currency=tx.currency,
+                    asset_id=tx.asset_id,
+                    amount=child_seed.amount,
                     payee=child_seed.payee,
                     note=child_seed.note,
                     category_id=(
@@ -745,8 +745,8 @@ def seed_database(
             parent_transaction_id=None,
             is_split_parent=False,
             date="2026-12-10",
-            amount_cents=-45000,
-            currency="USD",
+            asset_id=base_asset.id,
+            amount="-450",
             payee="Chase Card Autopay",
             note="Monthly credit card payment",
             category_id=None,
@@ -768,8 +768,8 @@ def seed_database(
             parent_transaction_id=None,
             is_split_parent=False,
             date="2026-12-10",
-            amount_cents=45000,
-            currency="USD",
+            asset_id=base_asset.id,
+            amount="450",
             payee="Chase Card Autopay",
             note="Monthly credit card payment",
             category_id=None,
@@ -794,6 +794,7 @@ def seed_database(
         "accounts": len(_REALISTIC_ACCOUNTS),
         "holdings": holding_count,
         "snapshots": snapshot_count,
+        "asset_rates": len(_REALISTIC_ASSET_RATES),
         "category_groups": len(_REALISTIC_CATEGORY_GROUPS),
         "categories": category_count,
         "tags": len(_REALISTIC_TAGS),

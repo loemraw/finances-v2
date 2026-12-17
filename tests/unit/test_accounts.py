@@ -22,7 +22,8 @@ from app.ledger import (
     verify_ledger_triggers,
 )
 from app.main import create_app
-from app.models import Account, Asset, Holding, HoldingSnapshot
+from app.models import Account, AppSetting, Asset, AssetRate, Holding, HoldingSnapshot
+from app.services.accounts import ensure_unknown_asset, get_or_create_unknown_asset
 from app.services.seed import seed_database
 from app.validation import (
     MAX_INT64,
@@ -31,10 +32,10 @@ from app.validation import (
     normalize_optional_symbol,
     normalize_reason,
     normalize_utc_timestamp,
-    validate_valuation_pair,
+    parse_positive_int64_str,
 )
 from fastapi import FastAPI
-from sqlalchemy import inspect, select, text
+from sqlalchemy import event, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -42,6 +43,59 @@ _ = models.__all__
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 BACKEND_DIR = ROOT / "backend"
+
+ASSET_OUT_KEYS = {
+    "id",
+    "name",
+    "symbol",
+    "is_unknown",
+    "notes",
+    "created_at",
+    "updated_at",
+}
+ACCOUNT_OUT_KEYS = {
+    "id",
+    "name",
+    "source",
+    "institution_name",
+    "mask",
+    "status",
+    "archived_at",
+    "notes",
+    "created_at",
+    "updated_at",
+    "holdings",
+}
+HOLDING_OUT_KEYS = {
+    "id",
+    "account_id",
+    "asset",
+    "source",
+    "quantity",
+    "as_of",
+    "notes",
+    "created_at",
+    "updated_at",
+}
+RATE_OUT_KEYS = {
+    "id",
+    "asset_id",
+    "quote_asset_id",
+    "rate",
+    "as_of",
+    "source",
+    "note",
+    "created_at",
+}
+SNAPSHOT_OUT_KEYS = {
+    "id",
+    "holding_id",
+    "quantity",
+    "as_of",
+    "source",
+    "note",
+    "created_at",
+}
 
 
 class SyncAsgiClient:
@@ -87,6 +141,9 @@ class SyncAsgiClient:
     def post(self, url: str, **kwargs: Any) -> httpx.Response:
         return self.request("POST", url, **kwargs)
 
+    def put(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self.request("PUT", url, **kwargs)
+
     def patch(self, url: str, **kwargs: Any) -> httpx.Response:
         return self.request("PATCH", url, **kwargs)
 
@@ -115,7 +172,7 @@ def api_client(tmp_path: Path) -> Iterator[SyncAsgiClient]:
 
 
 # ---------------------------------------------------------------------------
-# Validation helpers: timestamps, symbols, currencies, reasons, valuation
+# Validation helpers: timestamps, symbols, currencies, reasons
 # ---------------------------------------------------------------------------
 
 
@@ -158,7 +215,7 @@ def test_normalize_utc_timestamp_rejects_invalid(bad: object) -> None:
         normalize_utc_timestamp(bad)
 
 
-def test_symbol_currency_reason_and_valuation_helpers() -> None:
+def test_symbol_currency_and_reason_helpers() -> None:
     assert normalize_optional_symbol(None) is None
     assert normalize_optional_symbol("   ") is None
     assert normalize_optional_symbol("  brk.b  ") == "BRK.B"
@@ -179,25 +236,56 @@ def test_symbol_currency_reason_and_valuation_helpers() -> None:
     with pytest.raises(ValueError):
         normalize_reason("x" * 201)
 
-    assert validate_valuation_pair(None, None) == (None, None)
-    assert validate_valuation_pair(0, None) == (0, "USD")
-    assert validate_valuation_pair(-45000, None) == (-45000, "USD")
-    assert validate_valuation_pair(1250, "EUR") == (1250, "EUR")
-    assert validate_valuation_pair(MIN_INT64, "USD") == (MIN_INT64, "USD")
-    assert validate_valuation_pair(MAX_INT64, "USD") == (MAX_INT64, "USD")
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1", 1),
+        (" 001 ", 1),
+        ("42", 42),
+        (str(MAX_INT64), MAX_INT64),
+        ("000" + str(MAX_INT64), MAX_INT64),
+    ],
+)
+def test_parse_positive_int64_str_valid(raw: str, expected: int) -> None:
+    assert parse_positive_int64_str(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "   ",
+        "0",
+        "000",
+        "-1",
+        "+1",
+        "1.5",
+        "1_0",
+        "1e3",
+        "USD",
+        "1 2",
+        "\u0661",
+        1,
+        None,
+    ],
+)
+def test_parse_positive_int64_str_rejects_malformed(bad: object) -> None:
     with pytest.raises(ValueError):
-        validate_valuation_pair(None, "USD")
-    with pytest.raises(ValueError):
-        validate_valuation_pair(True, "USD")
-    with pytest.raises(ValueError):
-        validate_valuation_pair(MAX_INT64 + 1, "USD")
-    with pytest.raises(ValueError):
-        validate_valuation_pair(MIN_INT64 - 1, "USD")
+        parse_positive_int64_str(bad)
+
+
+@pytest.mark.parametrize(
+    "huge",
+    [str(MAX_INT64 + 1), "9" * 20, "0" * 10 + "9" * 30, "9" * 5000],
+)
+def test_parse_positive_int64_str_flags_out_of_range(huge: str) -> None:
+    with pytest.raises(OverflowError):
+        parse_positive_int64_str(huge)
 
 
 # ---------------------------------------------------------------------------
-# Model constraints and strict ledger triggers across all 4 new tables
+# Model constraints and strict ledger triggers across asset/account/holding tables
 # ---------------------------------------------------------------------------
 
 
@@ -227,8 +315,6 @@ def test_model_constraints_and_ledger_triggers(db_session: Session) -> None:
             account_id=acct.id,
             asset_id=a3.id,
             quantity="100",
-            market_value_cents=10000,
-            valuation_currency="USD",
             as_of=now,
             created_at=now,
             updated_at=now,
@@ -238,12 +324,19 @@ def test_model_constraints_and_ledger_triggers(db_session: Session) -> None:
         snap = HoldingSnapshot(
             holding_id=holding.id,
             quantity="100",
-            market_value_cents=10000,
-            valuation_currency="USD",
             as_of=now,
             created_at=now,
         )
         db_session.add(snap)
+        db_session.add(
+            AssetRate(
+                asset_id=a1.id,
+                quote_asset_id=a3.id,
+                rate="640000",
+                as_of=now,
+                created_at=now,
+            )
+        )
 
     # Multiple NULL symbols succeed, duplicate non-null symbol fails.
     with (
@@ -278,23 +371,22 @@ def test_model_constraints_and_ledger_triggers(db_session: Session) -> None:
             )
         )
 
-    # Valuation pair CheckConstraint on holding and holding_snapshot.
+    # Self-quoted asset rate rejected by CheckConstraint.
     with (
-        pytest.raises(IntegrityError),
-        ledger_commit(db_session, actor="test", reason="Half valuation"),
+        pytest.raises(IntegrityError, match="ck_asset_rate_distinct_assets"),
+        ledger_commit(db_session, actor="test", reason="Self rate"),
     ):
         db_session.add(
-            HoldingSnapshot(
-                holding_id=holding.id,
-                quantity="100",
-                market_value_cents=None,
-                valuation_currency="USD",
+            AssetRate(
+                asset_id=a3.id,
+                quote_asset_id=a3.id,
+                rate="1",
                 as_of=now,
                 created_at=now,
             )
         )
 
-    # Untracked UPDATE / DELETE on holding and holding_snapshot are aborted.
+    # Untracked UPDATE / DELETE on holding, holding_snapshot, asset_rate are aborted.
     with pytest.raises(IntegrityError, match="requires an active ledger_commit"):
         db_session.execute(text("UPDATE holding SET quantity = '999'"))
     db_session.rollback()
@@ -303,9 +395,19 @@ def test_model_constraints_and_ledger_triggers(db_session: Session) -> None:
         db_session.execute(text("DELETE FROM holding_snapshot"))
     db_session.rollback()
 
-    # Check ledger_patch recorded inserts for all 4 tables in the first commit.
+    with pytest.raises(IntegrityError, match="requires an active ledger_commit"):
+        db_session.execute(text("UPDATE asset_rate SET rate = '1'"))
+    db_session.rollback()
+
+    # Check ledger_patch recorded inserts for all 5 tables in the first commit.
     tables_patched = set(db_session.scalars(select(LedgerPatch.table_name)).all())
-    assert tables_patched == {"asset", "account", "holding", "holding_snapshot"}
+    assert tables_patched == {
+        "asset",
+        "account",
+        "holding",
+        "holding_snapshot",
+        "asset_rate",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +686,15 @@ def test_assets_crud_validation_and_conflicts(api_client: SyncAsgiClient) -> Non
     assert cleared.json()["symbol"] is None
 
 
+def _extra_forbidden_fields(resp: httpx.Response) -> list[str]:
+    """Body fields a 422 response rejected as unknown (Pydantic extra="forbid")."""
+    return [
+        str(err["loc"][-1])
+        for err in resp.json()["detail"]
+        if err["type"] == "extra_forbidden"
+    ]
+
+
 def test_accounts_atomic_create_archive_and_no_delete(
     api_client: SyncAsgiClient,
 ) -> None:
@@ -625,19 +736,29 @@ def test_accounts_atomic_create_archive_and_no_delete(
     assert api_client.get("/api/accounts").json() == []
     assert api_client.get("/api/health").json()["commit_count"] == commits_before
 
-    # Strict bool check for include_in_net_worth.
-    assert (
-        api_client.post(
-            "/api/accounts", json={"name": "Bad Bool", "include_in_net_worth": None}
-        ).status_code
-        == 422
-    )
-    assert (
-        api_client.post(
-            "/api/accounts", json={"name": "Bad Bool", "include_in_net_worth": 1}
-        ).status_code
-        == 422
-    )
+    # Legacy valuation fields on initial holdings are rejected (extra="forbid").
+    for legacy in ({"market_value_cents": 0}, {"valuation_currency": "USD"}):
+        legacy_resp = api_client.post(
+            "/api/accounts",
+            json={
+                "name": "Legacy Acct",
+                "initial_holdings": [
+                    {"asset_id": usd["id"], "quantity": "10", **legacy}
+                ],
+            },
+        )
+        assert legacy_resp.status_code == 422
+    assert api_client.get("/api/accounts").json() == []
+
+    # include_in_net_worth is not an account field: any value is rejected and nothing is written.
+    for flag in (True, False, None):
+        flag_resp = api_client.post(
+            "/api/accounts", json={"name": "Flagged", "include_in_net_worth": flag}
+        )
+        assert flag_resp.status_code == 422
+        assert _extra_forbidden_fields(flag_resp) == ["include_in_net_worth"]
+    assert api_client.get("/api/accounts?include_archived=true").json() == []
+    assert api_client.get("/api/health").json()["commit_count"] == commits_before
 
     # Atomic multi-holding create in ONE ledger commit.
     created = api_client.post(
@@ -652,7 +773,6 @@ def test_accounts_atomic_create_archive_and_no_delete(
                 {
                     "asset_id": vti["id"],
                     "quantity": "10.500",
-                    "market_value_cents": 300000,
                     "as_of": "2026-12-16T00:00:00.999-08:00",
                     "notes": "ETF shares",
                     "note": "Initial purchase",
@@ -660,13 +780,13 @@ def test_accounts_atomic_create_archive_and_no_delete(
                 {
                     "asset_id": usd["id"],
                     "quantity": "250.00",
-                    "market_value_cents": 0,
                 },
             ],
         },
     )
     assert created.status_code == 201
     acct = created.json()
+    assert set(acct) == ACCOUNT_OUT_KEYS
     assert acct["status"] == "active"
     assert acct["archived_at"] is None
     assert acct["source"] == "manual"
@@ -678,11 +798,9 @@ def test_accounts_atomic_create_archive_and_no_delete(
         "Vanguard Total Stock Market ETF",
     ]
     assert acct["holdings"][0]["quantity"] == "250"
-    assert acct["holdings"][0]["market_value_cents"] == 0
-    assert acct["holdings"][0]["valuation_currency"] == "USD"
     assert acct["holdings"][1]["quantity"] == "10.5"
-    assert acct["holdings"][1]["valuation_currency"] == "USD"
     assert acct["holdings"][1]["as_of"] == "2026-12-16T08:00:00Z"
+    assert set(acct["holdings"][0]) == HOLDING_OUT_KEYS
 
     # Verify ONE ledger commit captured account + 2 holdings + 2 snapshots.
     assert api_client.get("/api/health").json()["commit_count"] == commits_before + 1
@@ -737,11 +855,26 @@ def test_accounts_atomic_create_archive_and_no_delete(
     assert unarchived.json()["archived_at"] is None
 
     # Explicit nulls on non-nullable fields -> 422.
-    for bad_patch in ({"name": None}, {"include_in_net_worth": None}, {"status": None}):
+    for bad_patch in ({"name": None}, {"status": None}):
         assert (
             api_client.patch(f"/api/accounts/{acct['id']}", json=bad_patch).status_code
             == 422
         )
+
+    # PATCH with include_in_net_worth is rejected, even alongside valid fields, and changes nothing.
+    before_patch = api_client.get(f"/api/accounts/{acct['id']}").json()
+    commits_before_patch = api_client.get("/api/health").json()["commit_count"]
+    for flag_patch in (
+        {"include_in_net_worth": False},
+        {"include_in_net_worth": True},
+        {"include_in_net_worth": None},
+        {"name": "Renamed", "include_in_net_worth": False},
+    ):
+        flag_resp = api_client.patch(f"/api/accounts/{acct['id']}", json=flag_patch)
+        assert flag_resp.status_code == 422
+        assert _extra_forbidden_fields(flag_resp) == ["include_in_net_worth"]
+    assert api_client.get(f"/api/accounts/{acct['id']}").json() == before_patch
+    assert api_client.get("/api/health").json()["commit_count"] == commits_before_patch
 
 
 def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
@@ -754,7 +887,7 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     acct1 = api_client.post("/api/accounts", json={"name": "Checking"}).json()
     acct2 = api_client.post("/api/accounts", json={"name": "Other"}).json()
 
-    # Add holding with invalid valuation/quantity -> 422.
+    # Add holding with invalid quantity or legacy valuation fields -> 422.
     assert (
         api_client.post(
             f"/api/accounts/{acct1['id']}/holdings",
@@ -762,39 +895,18 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
         ).status_code
         == 422
     )
-    assert (
-        api_client.post(
-            f"/api/accounts/{acct1['id']}/holdings",
-            json={
-                "asset_id": usd["id"],
-                "quantity": "100",
-                "valuation_currency": "USD",
-            },
-        ).status_code
-        == 422
-    )
-    assert (
-        api_client.post(
-            f"/api/accounts/{acct1['id']}/holdings",
-            json={
-                "asset_id": usd["id"],
-                "quantity": "100",
-                "market_value_cents": True,
-            },
-        ).status_code
-        == 422
-    )
-    assert (
-        api_client.post(
-            f"/api/accounts/{acct1['id']}/holdings",
-            json={
-                "asset_id": usd["id"],
-                "quantity": "100",
-                "market_value_cents": 100.5,
-            },
-        ).status_code
-        == 422
-    )
+    for legacy in (
+        {"valuation_currency": "USD"},
+        {"market_value_cents": 10050},
+        {"market_value_cents": None},
+    ):
+        assert (
+            api_client.post(
+                f"/api/accounts/{acct1['id']}/holdings",
+                json={"asset_id": usd["id"], "quantity": "100", **legacy},
+            ).status_code
+            == 422
+        )
 
     # Add holding atomically (holding + initial snapshot in 1 commit).
     commits_before = api_client.get("/api/health").json()["commit_count"]
@@ -803,8 +915,6 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
         json={
             "asset_id": usd["id"],
             "quantity": "100.50",
-            "market_value_cents": 10050,
-            "valuation_currency": "usd",
             "as_of": "2026-12-10T12:00:00Z",
             "notes": "Primary cash",
             "note": "Initial snapshot",
@@ -814,7 +924,7 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     assert h_resp.status_code == 201
     holding = h_resp.json()
     assert holding["quantity"] == "100.5"
-    assert holding["valuation_currency"] == "USD"
+    assert set(holding) == HOLDING_OUT_KEYS
     assert api_client.get("/api/health").json()["commit_count"] == commits_before + 1
 
     # Duplicate holding -> 409; unknown asset -> 404; unknown account -> 404.
@@ -888,7 +998,18 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
         f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots"
     ).json()
     assert len(base_snaps) == 1
+    assert set(base_snaps[0]) == SNAPSHOT_OUT_KEYS
     s1_id = base_snaps[0]["id"]
+
+    # Legacy valuation fields on snapshots are rejected (extra="forbid").
+    for legacy in ({"market_value_cents": 5000}, {"valuation_currency": "USD"}):
+        assert (
+            api_client.post(
+                f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots",
+                json={"quantity": "50", **legacy},
+            ).status_code
+            == 422
+        )
 
     # Insert backdated snapshot -> holding cached values stay at 2026-12-10
     # and NO spurious holding update patch is emitted.
@@ -896,7 +1017,6 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
         f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots",
         json={
             "quantity": "50",
-            "market_value_cents": 5000,
             "as_of": "2026-12-01T12:00:00Z",
             "note": "Backdated",
             "reason": "Backdated snapshot",
@@ -916,7 +1036,6 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
         f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots",
         json={
             "quantity": "125.25",
-            "market_value_cents": 12525,
             "as_of": "2026-12-10T04:00:00-08:00",  # normalizes to 2026-12-10T12:00:00Z
             "note": "Same timestamp higher id",
         },
@@ -926,7 +1045,7 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     assert s_tie.json()["as_of"] == "2026-12-10T12:00:00Z"
     acct_after_tie = api_client.get(f"/api/accounts/{acct1['id']}").json()
     assert acct_after_tie["holdings"][0]["quantity"] == "125.25"
-    assert acct_after_tie["holdings"][0]["market_value_cents"] == 12525
+    assert acct_after_tie["holdings"][0]["as_of"] == "2026-12-10T12:00:00Z"
 
     # List snapshots: ordering (as_of DESC, id DESC), range filtering, limit, error cases.
     all_snaps = api_client.get(
@@ -1062,7 +1181,7 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     latest_commit = api_client.get("/api/history/commits?limit=1").json()[0]
     assert latest_commit["reason"] == "Remove erroneous snapshot"
 
-    # Delete remaining two snapshots -> holding resets to quantity="0", valuation=None, as_of=None.
+    # Delete remaining two snapshots -> holding resets to quantity="0", as_of=None.
     assert (
         api_client.delete(
             f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots/{s1_id}"
@@ -1082,8 +1201,6 @@ def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
     )
     reset_holding = api_client.get(f"/api/accounts/{acct1['id']}").json()["holdings"][0]
     assert reset_holding["quantity"] == "0"
-    assert reset_holding["market_value_cents"] is None
-    assert reset_holding["valuation_currency"] is None
     assert reset_holding["as_of"] is None
 
 
@@ -1104,7 +1221,6 @@ def test_noop_patches_emit_zero_commits_and_historical_delete_avoids_holding_pat
                 {
                     "asset_id": usd["id"],
                     "quantity": "100",
-                    "market_value_cents": 10000,
                     "as_of": "2026-12-10T12:00:00Z",
                     "notes": "Main cash",
                 }
@@ -1118,7 +1234,6 @@ def test_noop_patches_emit_zero_commits_and_historical_delete_avoids_holding_pat
         f"/api/accounts/{acct['id']}/holdings/{holding_id}/snapshots",
         json={
             "quantity": "50",
-            "market_value_cents": 5000,
             "as_of": "2026-12-01T12:00:00Z",
         },
     ).json()
@@ -1352,6 +1467,7 @@ def test_seed_realistic_is_single_commit_idempotent_and_consistent(
             assert counts["accounts"] >= 5
             assert counts["holdings"] >= 6
             assert counts["snapshots"] >= 10
+            assert counts["asset_rates"] == 4
 
             # Single initial commit: head_commit_id == 1, commit_count == 1.
             commits = session.scalars(select(LedgerCommit)).all()
@@ -1362,8 +1478,39 @@ def test_seed_realistic_is_single_commit_idempotent_and_consistent(
             # Verify required assets exist.
             assets = {a.name: a for a in session.scalars(select(Asset)).all()}
             assert assets["US Dollar"].symbol == "USD"
+            assert assets["Euro"].symbol == "EUR"
             assert assets["Vanguard Total Stock Market ETF"].symbol == "VTI"
             assert assets["123 Main St"].symbol is None
+
+            # Settings: timezone + base_asset_id pointing at US Dollar; no legacy currency.
+            settings_rows = {
+                s.key: s.value for s in session.scalars(select(AppSetting)).all()
+            }
+            assert settings_rows == {
+                "timezone": "America/Los_Angeles",
+                "base_asset_id": str(assets["US Dollar"].id),
+            }
+
+            # Asset rates: VTI and 123 Main St quoted in USD at two points in time each (no EUR rate).
+            rates = session.scalars(
+                select(AssetRate).order_by(AssetRate.asset_id, AssetRate.as_of)
+            ).all()
+            eur_id = assets["Euro"].id
+            assert all(
+                r.asset_id != eur_id and r.quote_asset_id != eur_id for r in rates
+            )
+            usd_id = assets["US Dollar"].id
+            vti_id = assets["Vanguard Total Stock Market ETF"].id
+            house_id = assets["123 Main St"].id
+            assert [(r.asset_id, r.quote_asset_id, r.as_of, r.rate) for r in rates] == [
+                (vti_id, usd_id, "2026-11-15T12:00:00Z", "285"),
+                (vti_id, usd_id, "2026-12-15T12:00:00Z", "295"),
+                (house_id, usd_id, "2026-06-01T12:00:00Z", "640000"),
+                (house_id, usd_id, "2026-12-15T12:00:00Z", "650000"),
+            ]
+            for r in rates:
+                assert r.source == "manual"
+                assert assets["US Dollar"].created_at <= r.created_at
 
             # Verify temporal consistency across all seeded entities.
             for a in assets.values():
@@ -1397,8 +1544,6 @@ def test_seed_realistic_is_single_commit_idempotent_and_consistent(
                     assert h.created_at <= s.as_of
                 latest = snaps[0]
                 assert h.quantity == latest.quantity
-                assert h.market_value_cents == latest.market_value_cents
-                assert h.valuation_currency == latest.valuation_currency
                 assert h.as_of == latest.as_of
 
             # Idempotent second run.
@@ -1426,6 +1571,7 @@ def test_seed_empty_creates_zero_rows_and_zero_commits(tmp_path: Path) -> None:
                 "accounts": 0,
                 "holdings": 0,
                 "snapshots": 0,
+                "asset_rates": 0,
                 "category_groups": 0,
                 "categories": 0,
                 "tags": 0,
@@ -1437,5 +1583,1001 @@ def test_seed_empty_creates_zero_rows_and_zero_commits(tmp_path: Path) -> None:
             assert session.scalars(select(Account)).all() == []
             assert session.scalars(select(Holding)).all() == []
             assert session.scalars(select(HoldingSnapshot)).all() == []
+            assert session.scalars(select(AssetRate)).all() == []
+            assert session.scalars(select(AppSetting)).all() == []
     finally:
         engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Base reporting asset setting (base_asset_id)
+# ---------------------------------------------------------------------------
+
+
+def _commit_count(client: SyncAsgiClient) -> int:
+    return int(client.get("/api/health").json()["commit_count"])
+
+
+def _create_asset(client: SyncAsgiClient, name: str, symbol: str | None) -> int:
+    resp = client.post("/api/assets", json={"name": name, "symbol": symbol})
+    assert resp.status_code == 201
+    return int(resp.json()["id"])
+
+
+def test_base_asset_id_setting_validation_canonicalization_and_noops(
+    api_client: SyncAsgiClient,
+) -> None:
+    assert api_client.get("/api/settings").json() == []
+    usd_id = _create_asset(api_client, "US Dollar", "USD")
+    eur_id = _create_asset(api_client, "Euro", "EUR")
+    commits = _commit_count(api_client)
+
+    for bad in (
+        "USD",
+        "0",
+        "000",
+        "-1",
+        "1.5",
+        "+1",
+        "1_0",
+        "",
+        "   ",
+        "1 2",
+        "\u0661",
+    ):
+        resp = api_client.put("/api/settings/base_asset_id", json={"value": bad})
+        assert resp.status_code == 422, bad
+    for unknown in ("99999", str(MAX_INT64), str(MAX_INT64 + 1), "9" * 200):
+        resp = api_client.put("/api/settings/base_asset_id", json={"value": unknown})
+        assert resp.status_code == 404, unknown
+    assert _commit_count(api_client) == commits
+    assert api_client.get("/api/settings").json() == []
+
+    # Leading zeros and surrounding whitespace canonicalize; the change is one commit.
+    created = api_client.put(
+        "/api/settings/base_asset_id",
+        json={"value": f" 00{usd_id} ", "reason": "Pick USD"},
+    )
+    assert created.status_code == 200
+    assert created.json() == {"key": "base_asset_id", "value": str(usd_id)}
+    assert _commit_count(api_client) == commits + 1
+    head = api_client.get("/api/history/commits?limit=1").json()[0]
+    assert head["actor"] == "user"
+    assert head["reason"] == "Pick USD"
+    assert [(p["table_name"], p["op"]) for p in head["patches"]] == [
+        ("app_setting", "insert")
+    ]
+
+    # Re-sending the same canonical value (in any spelling) writes nothing.
+    for same in (str(usd_id), f"0{usd_id}", f"  {usd_id}"):
+        resp = api_client.put("/api/settings/base_asset_id", json={"value": same})
+        assert resp.status_code == 200
+        assert resp.json() == {"key": "base_asset_id", "value": str(usd_id)}
+    assert _commit_count(api_client) == commits + 1
+
+    switched = api_client.put(
+        "/api/settings/base_asset_id", json={"value": str(eur_id)}
+    )
+    assert switched.status_code == 200
+    assert _commit_count(api_client) == commits + 2
+    patch = api_client.get("/api/history/commits?limit=1").json()[0]["patches"][0]
+    assert patch["diff"]["value"] == {"old": str(usd_id), "new": str(eur_id)}
+    assert api_client.get("/api/settings").json() == [
+        {"key": "base_asset_id", "value": str(eur_id)}
+    ]
+
+    # Other keys keep free-form values, record changes, and skip no-op commits.
+    assert (
+        api_client.put("/api/settings/timezone", json={"value": "UTC"}).status_code
+        == 200
+    )
+    assert _commit_count(api_client) == commits + 3
+    assert (
+        api_client.put("/api/settings/timezone", json={"value": "UTC"}).status_code
+        == 200
+    )
+    assert _commit_count(api_client) == commits + 3
+    assert api_client.put("/api/settings/%20", json={"value": "x"}).status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Asset rate history: POST / GET / DELETE /api/assets/{asset_id}/rates
+# ---------------------------------------------------------------------------
+
+
+def test_asset_rate_create_validation_and_quote_resolution(
+    api_client: SyncAsgiClient,
+) -> None:
+    usd_id = _create_asset(api_client, "US Dollar", "USD")
+    eur_id = _create_asset(api_client, "Euro", "EUR")
+    vti_id = _create_asset(api_client, "VTI", "VTI")
+    commits = _commit_count(api_client)
+
+    # Omitted quote with no base_asset_id configured -> 422.
+    no_base = api_client.post(f"/api/assets/{vti_id}/rates", json={"rate": "285"})
+    assert no_base.status_code == 422
+    assert _commit_count(api_client) == commits
+
+    api_client.put("/api/settings/base_asset_id", json={"value": str(usd_id)})
+    commits = _commit_count(api_client)
+
+    created = api_client.post(
+        f"/api/assets/{vti_id}/rates",
+        json={
+            "rate": " 295.50 ",
+            "as_of": "2026-12-15T04:00:00.900-08:00",
+            "note": "  December close  ",
+        },
+    )
+    assert created.status_code == 201
+    rate = created.json()
+    assert set(rate) == RATE_OUT_KEYS
+    assert rate["asset_id"] == vti_id
+    assert rate["quote_asset_id"] == usd_id
+    assert rate["rate"] == "295.5"
+    assert rate["as_of"] == "2026-12-15T12:00:00Z"
+    assert rate["source"] == "manual"
+    assert rate["note"] == "December close"
+    assert _commit_count(api_client) == commits + 1
+    head = api_client.get("/api/history/commits?limit=1").json()[0]
+    assert head["reason"] == "Record asset rate"
+    assert [(p["table_name"], p["op"]) for p in head["patches"]] == [
+        ("asset_rate", "insert")
+    ]
+
+    # Defaults: as_of = server now (whole-second UTC), blank note -> null, explicit quote.
+    defaulted = api_client.post(
+        f"/api/assets/{vti_id}/rates",
+        json={
+            "rate": "0.00",
+            "quote_asset_id": eur_id,
+            "note": "   ",
+            "reason": " Record EUR quote ",
+        },
+    ).json()
+    assert defaulted["quote_asset_id"] == eur_id
+    assert defaulted["rate"] == "0"
+    assert defaulted["note"] is None
+    assert normalize_utc_timestamp(defaulted["as_of"]) == defaulted["as_of"]
+    assert defaulted["created_at"] == defaulted["as_of"]
+    assert (
+        api_client.get("/api/history/commits?limit=1").json()[0]["reason"]
+        == "Record EUR quote"
+    )
+    commits = _commit_count(api_client)
+
+    # Explicit null quote resolves from base_asset_id as well.
+    null_quote = api_client.post(
+        f"/api/assets/{eur_id}/rates", json={"rate": "1.08", "quote_asset_id": None}
+    )
+    assert null_quote.status_code == 201
+    assert null_quote.json()["quote_asset_id"] == usd_id
+    commits += 1
+
+    # Self-rates (explicit, or resolved via base_asset_id) -> 422.
+    assert (
+        api_client.post(f"/api/assets/{usd_id}/rates", json={"rate": "1"}).status_code
+        == 422
+    )
+    assert (
+        api_client.post(
+            f"/api/assets/{vti_id}/rates", json={"rate": "1", "quote_asset_id": vti_id}
+        ).status_code
+        == 422
+    )
+
+    # Unknown or out-of-int64 asset / quote -> 404.
+    for huge in (99999, MAX_INT64 + 1, MIN_INT64 - 1, 10**30):
+        assert (
+            api_client.post(f"/api/assets/{huge}/rates", json={"rate": "1"}).status_code
+            == 404
+        )
+        assert (
+            api_client.post(
+                f"/api/assets/{vti_id}/rates",
+                json={"rate": "1", "quote_asset_id": huge},
+            ).status_code
+            == 404
+        )
+
+    # Invalid bodies -> 422.
+    bad_bodies: list[dict[str, Any]] = [
+        {"rate": bad_rate}
+        for bad_rate in (
+            "-0",
+            "-0.00",
+            "-1",
+            "",
+            "abc",
+            "NaN",
+            "Infinity",
+            "1_0",
+            "1e-19",
+            "1" + "0" * 38,
+            "0." + "0" * 80,
+            1,
+            1.5,
+            True,
+            None,
+        )
+    ]
+    bad_bodies += [
+        {},
+        {"rate": "1", "as_of": "2026-12-15T12:00:00"},
+        {"rate": "1", "as_of": "not-a-time"},
+        {"rate": "1", "as_of": "9999-12-31T23:59:59-08:00"},
+        {"rate": "1", "quote_asset_id": str(usd_id)},
+        {"rate": "1", "quote_asset_id": True},
+        {"rate": "1", "note": "x" * 501},
+        {"rate": "1", "reason": "   "},
+        {"rate": "1", "reason": "x" * 201},
+        {"rate": "1", "market_value_cents": 100},
+    ]
+    for body in bad_bodies:
+        resp = api_client.post(f"/api/assets/{vti_id}/rates", json=body)
+        assert resp.status_code == 422, body
+
+    assert _commit_count(api_client) == commits
+
+
+def test_asset_rate_listing_filters_and_deletion(api_client: SyncAsgiClient) -> None:
+    usd_id = _create_asset(api_client, "US Dollar", "USD")
+    eur_id = _create_asset(api_client, "Euro", "EUR")
+    vti_id = _create_asset(api_client, "VTI", "VTI")
+    house_id = _create_asset(api_client, "123 Main St", None)
+    api_client.put("/api/settings/base_asset_id", json={"value": str(usd_id)})
+
+    def _post(asset_id: int, rate: str, as_of: str, **extra: Any) -> int:
+        resp = api_client.post(
+            f"/api/assets/{asset_id}/rates",
+            json={"rate": rate, "as_of": as_of, **extra},
+        )
+        assert resp.status_code == 201
+        return int(resp.json()["id"])
+
+    r_nov = _post(vti_id, "285", "2026-11-15T12:00:00Z")
+    r_dec = _post(vti_id, "295", "2026-12-15T12:00:00Z")
+    r_dec_tie = _post(vti_id, "296", "2026-12-15T12:00:00Z")
+    r_eur = _post(vti_id, "270", "2026-12-01T12:00:00Z", quote_asset_id=eur_id)
+    r_old = _post(vti_id, "250", "2026-10-01T12:00:00Z")
+    r_house = _post(house_id, "650000", "2026-12-15T12:00:00Z")
+
+    def _ids(**params: Any) -> list[int]:
+        resp = api_client.get(f"/api/assets/{vti_id}/rates", params=params)
+        assert resp.status_code == 200
+        return [r["id"] for r in resp.json()]
+
+    # Newest first by (as_of DESC, id DESC), across quote assets unless filtered.
+    assert _ids() == [r_dec_tie, r_dec, r_eur, r_nov, r_old]
+    assert _ids(quote_asset_id=usd_id) == [r_dec_tie, r_dec, r_nov, r_old]
+    assert _ids(quote_asset_id=eur_id) == [r_eur]
+    assert _ids(start="2026-11-15T12:00:00Z", end="2026-12-01T12:00:00Z") == [
+        r_eur,
+        r_nov,
+    ]
+    assert _ids(start="2026-11-15T04:00:00-08:00", end="2026-11-15T12:00:00Z") == [
+        r_nov
+    ]
+    assert _ids(limit=2) == [r_dec_tie, r_dec]
+    assert api_client.get(f"/api/assets/{eur_id}/rates").json() == []
+
+    for bad_params in (
+        {"start": "2026-12-15T00:00:00Z", "end": "2026-12-01T00:00:00Z"},
+        {"start": ""},
+        {"end": "2026-12-01"},
+        {"start": "2026-12-01T00:00:00"},
+        {"limit": 0},
+        {"limit": 501},
+        {"quote_asset_id": "abc"},
+    ):
+        resp = api_client.get(f"/api/assets/{vti_id}/rates", params=bad_params)
+        assert resp.status_code == 422, bad_params
+    for huge in (99999, MAX_INT64 + 1, 10**30):
+        assert api_client.get(f"/api/assets/{huge}/rates").status_code == 404
+        assert (
+            api_client.get(
+                f"/api/assets/{vti_id}/rates", params={"quote_asset_id": huge}
+            ).status_code
+            == 404
+        )
+
+    commits = _commit_count(api_client)
+    for bad_reason in ("   ", "x" * 201):
+        resp = api_client.delete(
+            f"/api/assets/{vti_id}/rates/{r_dec}", params={"reason": bad_reason}
+        )
+        assert resp.status_code == 422
+    # A rate is only addressable under its own asset.
+    assert api_client.delete(f"/api/assets/{house_id}/rates/{r_dec}").status_code == 404
+    assert api_client.delete(f"/api/assets/{vti_id}/rates/{r_house}").status_code == 404
+    for huge in (99999, MAX_INT64 + 1, 10**30):
+        assert (
+            api_client.delete(f"/api/assets/{vti_id}/rates/{huge}").status_code == 404
+        )
+        assert api_client.delete(f"/api/assets/{huge}/rates/{r_dec}").status_code == 404
+    assert _commit_count(api_client) == commits
+
+    deleted = api_client.delete(f"/api/assets/{vti_id}/rates/{r_dec}")
+    assert deleted.status_code == 204
+    assert deleted.content == b""
+    head = api_client.get("/api/history/commits?limit=1").json()[0]
+    assert head["reason"] == "Delete asset rate"
+    assert [(p["table_name"], p["op"], p["row_pk"]) for p in head["patches"]] == [
+        ("asset_rate", "delete", str(r_dec))
+    ]
+    custom = api_client.delete(
+        f"/api/assets/{vti_id}/rates/{r_old}", params={"reason": "  Bad print  "}
+    )
+    assert custom.status_code == 204
+    assert api_client.get("/api/history/commits?limit=1").json()[0]["reason"] == (
+        "Bad print"
+    )
+    assert api_client.delete(f"/api/assets/{vti_id}/rates/{r_dec}").status_code == 404
+    assert _ids() == [r_dec_tie, r_eur, r_nov]
+    assert _commit_count(api_client) == commits + 2
+
+
+# ---------------------------------------------------------------------------
+# Effective / latest rate lookup: GET /api/asset-rates/latest
+# ---------------------------------------------------------------------------
+
+
+def test_latest_asset_rates_identity_cutoffs_and_deletion_fallback(
+    api_client: SyncAsgiClient,
+) -> None:
+    usd_id = _create_asset(api_client, "US Dollar", "USD")
+    eur_id = _create_asset(api_client, "Euro", "EUR")
+    vti_id = _create_asset(api_client, "VTI", "VTI")
+    alpha_b = _create_asset(api_client, "Alpha", None)
+    alpha_a = _create_asset(api_client, "Alpha", None)
+    catalog_order = [a["id"] for a in api_client.get("/api/assets").json()]
+    assert catalog_order == [alpha_b, alpha_a, eur_id, usd_id, vti_id]
+
+    # No base_asset_id and no explicit quote -> 422; unknown quote -> 404.
+    assert api_client.get("/api/asset-rates/latest").status_code == 422
+    for huge in (99999, MAX_INT64 + 1, 10**30):
+        assert (
+            api_client.get(
+                "/api/asset-rates/latest", params={"quote_asset_id": huge}
+            ).status_code
+            == 404
+        )
+
+    api_client.put("/api/settings/base_asset_id", json={"value": str(usd_id)})
+
+    def _latest(**params: Any) -> dict[int, dict[str, Any]]:
+        resp = api_client.get("/api/asset-rates/latest", params=params)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert [e["asset_id"] for e in body] == catalog_order
+        return {e["asset_id"]: e for e in body}
+
+    def _post(asset_id: int, rate: str, as_of: str, **extra: Any) -> int:
+        resp = api_client.post(
+            f"/api/assets/{asset_id}/rates",
+            json={"rate": rate, "as_of": as_of, **extra},
+        )
+        assert resp.status_code == 201
+        return int(resp.json()["id"])
+
+    empty = _latest()
+    assert empty[usd_id] == {
+        "asset_id": usd_id,
+        "quote_asset_id": usd_id,
+        "rate": "1",
+        "as_of": None,
+        "source": "identity",
+        "is_identity": True,
+    }
+    assert empty[vti_id] == {
+        "asset_id": vti_id,
+        "quote_asset_id": usd_id,
+        "rate": None,
+        "as_of": None,
+        "source": None,
+        "is_identity": False,
+    }
+
+    r_nov = _post(vti_id, "285", "2026-11-15T12:00:00Z")
+    r_dec = _post(vti_id, "295", "2026-12-15T12:00:00Z")
+    r_dec_tie = _post(vti_id, "296", "2026-12-15T12:00:00Z")
+    _post(vti_id, "270", "2026-12-20T12:00:00Z", quote_asset_id=eur_id)
+    _post(eur_id, "1.08", "2026-12-01T12:00:00Z")
+    commits = _commit_count(api_client)
+
+    latest = _latest()
+    assert latest[vti_id] == {
+        "asset_id": vti_id,
+        "quote_asset_id": usd_id,
+        "rate": "296",
+        "as_of": "2026-12-15T12:00:00Z",
+        "source": "manual",
+        "is_identity": False,
+    }
+    assert latest[eur_id]["rate"] == "1.08"
+    assert latest[alpha_a]["rate"] is None
+    assert latest[usd_id]["is_identity"] is True
+
+    # as_of cutoff is inclusive and normalized to UTC.
+    assert _latest(as_of="2026-11-15T12:00:00Z")[vti_id]["rate"] == "285"
+    assert _latest(as_of="2026-11-15T04:00:00-08:00")[vti_id]["rate"] == "285"
+    before = _latest(as_of="2026-11-15T11:59:59Z")
+    assert before[vti_id]["rate"] is None
+    assert before[vti_id]["as_of"] is None
+    assert before[usd_id]["rate"] == "1"
+    mid = _latest(as_of="2026-12-10T00:00:00Z")
+    assert (mid[vti_id]["rate"], mid[eur_id]["rate"]) == ("285", "1.08")
+    for bad in ("2026-11-15", "2026-11-15T12:00:00", "", "nope"):
+        assert (
+            api_client.get("/api/asset-rates/latest", params={"as_of": bad}).status_code
+            == 422
+        )
+
+    # Explicit quote asset overrides base_asset_id; only direct rates are used.
+    in_eur = _latest(quote_asset_id=eur_id)
+    assert in_eur[eur_id]["is_identity"] is True
+    assert in_eur[vti_id]["rate"] == "270"
+    assert in_eur[vti_id]["quote_asset_id"] == eur_id
+    assert in_eur[usd_id]["rate"] is None
+
+    # Deleting the latest rate immediately falls back to the previous one, then to null.
+    expected_after_delete = (
+        (r_dec_tie, "295"),
+        (r_dec, "285"),
+        (r_nov, None),
+    )
+    for rate_id, expected in expected_after_delete:
+        resp = api_client.delete(f"/api/assets/{vti_id}/rates/{rate_id}")
+        assert resp.status_code == 204
+        assert _latest()[vti_id]["rate"] == expected
+    assert _commit_count(api_client) == commits + 3
+
+
+# ---------------------------------------------------------------------------
+# System unknown placeholder asset & holding asset editing (PR #11)
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_asset_db_constraints_and_helper(db_session: Session) -> None:
+    now = "2026-12-17T08:00:00Z"
+
+    # Helper requires caller-owned ledger_commit (never nests or bypasses triggers).
+    with pytest.raises(IntegrityError, match="requires an active ledger_commit"):
+        get_or_create_unknown_asset(db_session, now=now)
+    db_session.rollback()
+
+    # CheckConstraint rejects is_unknown=True with non-null symbol.
+    with (
+        pytest.raises(IntegrityError, match="ck_asset_unknown_no_symbol"),
+        ledger_commit(db_session, actor="test", reason="Unknown with symbol"),
+    ):
+        db_session.add(
+            Asset(
+                name="Bad Unknown",
+                symbol="UNK",
+                is_unknown=True,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+    # Helper creates singleton inside caller-owned commit and is idempotent within & across commits.
+    with ledger_commit(db_session, actor="sync", reason="Import holding"):
+        first = get_or_create_unknown_asset(db_session, now=now)
+        second = get_or_create_unknown_asset(db_session, now="2026-12-18T00:00:00Z")
+        assert first.id == second.id
+        assert first.name == "Unknown Currency"
+        assert first.symbol is None
+        assert first.is_unknown is True
+        assert first.notes is None
+        assert first.created_at == now
+        assert first.updated_at == now
+
+    commits_after_create = db_session.scalar(
+        select(LedgerCommit.id).order_by(LedgerCommit.id.desc())
+    )
+    assert commits_after_create == 1
+
+    # Outside a commit, calling get_or_create_unknown_asset when it exists returns it with no write.
+    reused = get_or_create_unknown_asset(db_session, now="2026-12-19T00:00:00Z")
+    assert reused.id == first.id
+    assert reused.created_at == now
+
+    # Partial unique index rejects a second is_unknown=True row.
+    with (
+        pytest.raises(
+            IntegrityError, match="UNIQUE constraint failed: asset.is_unknown"
+        ),
+        ledger_commit(db_session, actor="test", reason="Duplicate unknown"),
+    ):
+        db_session.add(
+            Asset(
+                name="Another Unknown",
+                symbol=None,
+                is_unknown=True,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+    # Multiple normal NULL-symbol assets remain valid.
+    with ledger_commit(db_session, actor="test", reason="Normal null symbol assets"):
+        db_session.add_all(
+            [
+                Asset(name="Home A", symbol=None, created_at=now, updated_at=now),
+                Asset(name="Home B", symbol=None, created_at=now, updated_at=now),
+            ]
+        )
+
+
+def test_ensure_unknown_asset_handles_concurrent_creation_without_empty_commit(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "race_unknown.db"
+    engine = build_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as conn:
+            Base.metadata.create_all(conn)
+            install_ledger_triggers(conn, Base.metadata)
+        factory = build_session_factory(engine)
+        raced = False
+
+        with factory() as session:
+            conn = session.connection()
+
+            def insert_before_commit(
+                _conn: Any, _cursor: Any, stmt: str, *_args: Any
+            ) -> None:
+                nonlocal raced
+                if raced or "_ledger_active_commit" not in stmt:
+                    return
+                raced = True
+                with factory() as other:
+                    _, created_other = ensure_unknown_asset(other)
+                    assert created_other is True
+
+            event.listen(conn, "before_cursor_execute", insert_before_commit)
+            try:
+                asset, created = ensure_unknown_asset(session)
+            finally:
+                event.remove(conn, "before_cursor_execute", insert_before_commit)
+
+            assert raced is True
+            assert created is False
+            assert asset.is_unknown is True
+            assert (
+                session.scalar(select(LedgerCommit.id).order_by(LedgerCommit.id.desc()))
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+
+def test_unknown_asset_http_lifecycle_listing_and_guards(
+    api_client: SyncAsgiClient, tmp_path: Path
+) -> None:
+    alpha = api_client.post(
+        "/api/assets", json={"name": "Alpha Asset", "symbol": "ALP"}
+    ).json()
+    usd = api_client.post(
+        "/api/assets", json={"name": "US Dollar", "symbol": "USD"}
+    ).json()
+    zebra = api_client.post(
+        "/api/assets", json={"name": "Zebra Asset", "symbol": None}
+    ).json()
+    assert set(usd) == ASSET_OUT_KEYS
+    assert usd["is_unknown"] is False
+
+    # POST /api/assets and PATCH /api/assets/{id} reject is_unknown with 422.
+    bad_create = api_client.post(
+        "/api/assets", json={"name": "Sneaky", "is_unknown": True}
+    )
+    assert bad_create.status_code == 422
+    assert _extra_forbidden_fields(bad_create) == ["is_unknown"]
+
+    bad_patch = api_client.patch(f"/api/assets/{usd['id']}", json={"is_unknown": True})
+    assert bad_patch.status_code == 422
+    assert _extra_forbidden_fields(bad_patch) == ["is_unknown"]
+
+    # POST /api/assets/unknown rejects invalid payloads without committing.
+    commits_before = _commit_count(api_client)
+    for bad_body in (
+        {"extra": 1},
+        {"reason": "   "},
+        {"reason": None},
+        {"reason": 123},
+        {"reason": "x" * 201},
+    ):
+        assert api_client.post("/api/assets/unknown", json=bad_body).status_code == 422
+    assert _commit_count(api_client) == commits_before
+    assert api_client.get("/api/assets", params={"include_unknown": True}).json() == [
+        alpha,
+        usd,
+        zebra,
+    ]
+
+    # First call (omitted body) -> 201 Created, default reason, exact AssetOut shape.
+    r_create = api_client.post("/api/assets/unknown")
+    assert r_create.status_code == 201
+    unknown = r_create.json()
+    assert set(unknown) == ASSET_OUT_KEYS
+    assert unknown["name"] == "Unknown Currency"
+    assert unknown["symbol"] is None
+    assert unknown["is_unknown"] is True
+    assert unknown["notes"] is None
+    assert unknown["created_at"].endswith("Z")
+    assert _commit_count(api_client) == commits_before + 1
+    assert (
+        api_client.get("/api/history/commits?limit=1").json()[0]["reason"]
+        == "Ensure unknown currency asset"
+    )
+
+    # Subsequent calls (omitted body, {}, custom reason) -> 200 OK, zero new commits.
+    commits_after_create = _commit_count(api_client)
+    for kwargs in ({}, {"json": {}}, {"json": {"reason": "Already exists"}}):
+        r_again = api_client.post("/api/assets/unknown", **kwargs)
+        assert r_again.status_code == 200
+        assert r_again.json() == unknown
+    assert _commit_count(api_client) == commits_after_create
+
+    # Also verify custom reason and {} on first creation against fresh apps.
+    for idx, (body, expected_reason) in enumerate(
+        [
+            ({}, "Ensure unknown currency asset"),
+            ({"reason": "  CSV import  "}, "CSV import"),
+        ]
+    ):
+        fresh_app = create_app(
+            Settings(database_url=f"sqlite:///{tmp_path / f'unk_{idx}.db'}")
+        )
+        with SyncAsgiClient(fresh_app) as fresh_client:
+            resp = fresh_client.post("/api/assets/unknown", json=body)
+            assert resp.status_code == 201
+            assert resp.json()["is_unknown"] is True
+            assert (
+                fresh_client.get("/api/history/commits?limit=1").json()[0]["reason"]
+                == expected_reason
+            )
+
+    # GET /api/assets excludes unknown by default (while preserving 0-holding real assets).
+    default_assets = api_client.get("/api/assets").json()
+    assert [a["id"] for a in default_assets] == [alpha["id"], usd["id"], zebra["id"]]
+    explicit_false = api_client.get(
+        "/api/assets", params={"include_unknown": False}
+    ).json()
+    assert explicit_false == default_assets
+
+    # include_unknown=true returns all assets in (name ASC, id ASC) order (SQLite BINARY collation).
+    all_assets = api_client.get("/api/assets", params={"include_unknown": True}).json()
+    assert [a["name"] for a in all_assets] == [
+        "Alpha Asset",
+        "US Dollar",
+        "Unknown Currency",
+        "Zebra Asset",
+    ]
+    assert [a["is_unknown"] for a in all_assets] == [False, False, True, False]
+
+    # GET /api/assets/{unknown_id} returns 200; out-of-int64 returns 404.
+    r_get = api_client.get(f"/api/assets/{unknown['id']}")
+    assert r_get.status_code == 200
+    assert r_get.json() == unknown
+    assert api_client.get(f"/api/assets/{MAX_INT64 + 1}").status_code == 404
+    assert api_client.get(f"/api/assets/{MIN_INT64 - 1}").status_code == 404
+
+    # PATCH /api/assets/{unknown_id} is immutable -> 409 Conflict, 0 commits (even on no-op).
+    commits_before_patch = _commit_count(api_client)
+    for payload in (
+        {},
+        {"name": "Unknown Currency"},
+        {"name": "Renamed"},
+        {"symbol": "UNK"},
+        {"notes": "Cannot edit"},
+    ):
+        assert (
+            api_client.patch(f"/api/assets/{unknown['id']}", json=payload).status_code
+            == 409
+        )
+    assert (
+        api_client.patch(
+            f"/api/assets/{unknown['id']}", json={"name": None}
+        ).status_code
+        == 422
+    )
+    assert _commit_count(api_client) == commits_before_patch
+
+    # Set USD as base_asset_id, then verify every unknown-asset guard returns 422 with 0 commits.
+    assert (
+        api_client.put(
+            "/api/settings/base_asset_id", json={"value": str(usd["id"])}
+        ).status_code
+        == 200
+    )
+    commits_before_guards = _commit_count(api_client)
+
+    # PUT /api/settings/base_asset_id rejects unknown (including padded strings).
+    for raw_val in (str(unknown["id"]), f" 00{unknown['id']} "):
+        assert (
+            api_client.put(
+                "/api/settings/base_asset_id", json={"value": raw_val}
+            ).status_code
+            == 422
+        )
+
+    # POST /api/assets/{id}/rates rejects unknown as asset_id or quote_asset_id.
+    assert (
+        api_client.post(
+            f"/api/assets/{unknown['id']}/rates", json={"rate": "1.5"}
+        ).status_code
+        == 422
+    )
+    assert (
+        api_client.post(
+            f"/api/assets/{unknown['id']}/rates",
+            json={"rate": "1.5", "quote_asset_id": usd["id"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        api_client.post(
+            f"/api/assets/{unknown['id']}/rates",
+            json={"rate": "1.5", "quote_asset_id": unknown["id"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        api_client.post(
+            f"/api/assets/{usd['id']}/rates",
+            json={"rate": "1.5", "quote_asset_id": unknown["id"]},
+        ).status_code
+        == 422
+    )
+
+    # GET /api/asset-rates/latest excludes unknown and rejects unknown quote_asset_id.
+    latest_rates = api_client.get("/api/asset-rates/latest")
+    assert latest_rates.status_code == 200
+    assert [r["asset_id"] for r in latest_rates.json()] == [
+        alpha["id"],
+        usd["id"],
+        zebra["id"],
+    ]
+    assert (
+        api_client.get(
+            "/api/asset-rates/latest", params={"quote_asset_id": unknown["id"]}
+        ).status_code
+        == 422
+    )
+
+    # GET /api/funds/evaluation rejects unknown quote_asset_id and surfaces unknown_asset_ids.
+    assert (
+        api_client.get(
+            "/api/funds/evaluation", params={"quote_asset_id": unknown["id"]}
+        ).status_code
+        == 422
+    )
+    eval_resp = api_client.get("/api/funds/evaluation")
+    assert eval_resp.status_code == 200
+    assert eval_resp.json()["unallocated"]["unknown_asset_ids"] == []
+    assert _commit_count(api_client) == commits_before_guards
+
+    # PUT allocation-rules on accounts and pools rejects unknown asset_id in asset & fixed rules.
+    acct = api_client.post("/api/accounts", json={"name": "Checking"}).json()
+    pool = api_client.post("/api/allocation-pools", json={"name": "Hub"}).json()
+    fund = api_client.post("/api/funds", json={"name": "Reserve"}).json()
+    commits_before_rules = _commit_count(api_client)
+
+    for url in (
+        f"/api/accounts/{acct['id']}/allocation-rules",
+        f"/api/allocation-pools/{pool['id']}/allocation-rules",
+    ):
+        for bad_rule in (
+            {
+                "rule_kind": "asset",
+                "asset_id": unknown["id"],
+                "target_fund_id": fund["id"],
+            },
+            {
+                "rule_kind": "fixed",
+                "asset_id": unknown["id"],
+                "quantity": "10",
+                "target_fund_id": fund["id"],
+            },
+        ):
+            assert api_client.put(url, json={"rules": [bad_rule]}).status_code == 422
+    assert _commit_count(api_client) == commits_before_rules
+
+
+def test_holding_asset_editing_preserves_snapshots_and_enforces_guards(
+    api_client: SyncAsgiClient,
+) -> None:
+    usd = api_client.post(
+        "/api/assets", json={"name": "US Dollar", "symbol": "USD"}
+    ).json()
+    eur = api_client.post("/api/assets", json={"name": "Euro", "symbol": "EUR"}).json()
+    vti = api_client.post("/api/assets", json={"name": "VTI", "symbol": "VTI"}).json()
+    unknown = api_client.post("/api/assets/unknown").json()
+
+    # POST /api/accounts accepts unknown asset in initial_holdings.
+    acct1 = api_client.post(
+        "/api/accounts",
+        json={
+            "name": "Brokerage",
+            "initial_holdings": [
+                {
+                    "asset_id": unknown["id"],
+                    "quantity": "100",
+                    "as_of": "2026-12-01T12:00:00Z",
+                    "notes": "Imported position",
+                    "note": "Initial import",
+                }
+            ],
+        },
+    ).json()
+    assert len(acct1["holdings"]) == 1
+    holding = acct1["holdings"][0]
+    assert set(holding["asset"]) == ASSET_OUT_KEYS
+    assert holding["asset"] == unknown
+    assert holding["asset"]["is_unknown"] is True
+
+    # Add a second snapshot so we can verify full snapshot history preservation.
+    s2 = api_client.post(
+        f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots",
+        json={"quantity": "150", "as_of": "2026-12-10T12:00:00Z", "note": "Follow-up"},
+    )
+    assert s2.status_code == 201
+    snaps_before = api_client.get(
+        f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots"
+    ).json()
+    assert len(snaps_before) == 2
+
+    # POST /api/accounts/{id}/holdings also accepts unknown asset.
+    acct2 = api_client.post("/api/accounts", json={"name": "Checking"}).json()
+    h2_resp = api_client.post(
+        f"/api/accounts/{acct2['id']}/holdings",
+        json={"asset_id": unknown["id"], "quantity": "25"},
+    )
+    assert h2_resp.status_code == 201
+    h2 = h2_resp.json()
+    assert h2["asset"]["is_unknown"] is True
+
+    # Invalid asset_id payloads -> 422, 0 commits.
+    commits_before = _commit_count(api_client)
+    url = f"/api/accounts/{acct1['id']}/holdings/{holding['id']}"
+    for bad in (
+        {"asset_id": None},
+        {"asset_id": str(usd["id"])},
+        {"asset_id": True},
+        {"asset_id": 1.5},
+    ):
+        assert api_client.patch(url, json=bad).status_code == 422
+
+    # Missing or out-of-int64 account_id, holding_id, or asset_id -> 404, 0 commits.
+    for bad_url, payload in (
+        (url, {"asset_id": 99999}),
+        (url, {"asset_id": MAX_INT64 + 1}),
+        (url, {"asset_id": MIN_INT64 - 1}),
+        (
+            f"/api/accounts/{MAX_INT64 + 1}/holdings/{holding['id']}",
+            {"asset_id": eur["id"]},
+        ),
+        (
+            f"/api/accounts/{acct1['id']}/holdings/{MAX_INT64 + 1}",
+            {"asset_id": eur["id"]},
+        ),
+        (
+            f"/api/accounts/{acct2['id']}/holdings/{holding['id']}",
+            {"asset_id": eur["id"]},
+        ),
+    ):
+        assert api_client.patch(bad_url, json=payload).status_code == 404
+
+    # No-op patch with current asset_id (and unchanged notes) -> 200, 0 commits.
+    noop1 = api_client.patch(url, json={"asset_id": unknown["id"]})
+    assert noop1.status_code == 200
+    assert noop1.json()["asset"] == unknown
+    assert noop1.json()["notes"] == "Imported position"
+    noop2 = api_client.patch(
+        url, json={"asset_id": unknown["id"], "notes": "Imported position"}
+    )
+    assert noop2.status_code == 200
+    assert noop2.json()["updated_at"] == noop1.json()["updated_at"]
+    assert _commit_count(api_client) == commits_before
+
+    # Edit asset_id alone: unknown -> EUR; preserves holding.id, quantity, as_of, notes, snapshots.
+    r_eur = api_client.patch(
+        url, json={"asset_id": eur["id"], "reason": "Assign Euro asset"}
+    )
+    assert r_eur.status_code == 200
+    edited = r_eur.json()
+    assert edited["id"] == holding["id"]
+    assert edited["asset"] == eur
+    assert edited["asset"]["is_unknown"] is False
+    assert edited["quantity"] == "150"
+    assert edited["as_of"] == "2026-12-10T12:00:00Z"
+    assert edited["notes"] == "Imported position"
+    assert _commit_count(api_client) == commits_before + 1
+    latest_commit = api_client.get("/api/history/commits?limit=1").json()[0]
+    assert latest_commit["reason"] == "Assign Euro asset"
+    assert [p["table_name"] for p in latest_commit["patches"]] == ["holding"]
+    assert latest_commit["patches"][0]["diff"]["asset_id"] == {
+        "old": unknown["id"],
+        "new": eur["id"],
+    }
+    assert (
+        api_client.get(
+            f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots"
+        ).json()
+        == snaps_before
+    )
+
+    # Edit asset_id and notes together: EUR -> VTI + updated notes in 1 commit.
+    r_vti = api_client.patch(
+        url,
+        json={"asset_id": vti["id"], "notes": "Verified ETF", "reason": "Fix to VTI"},
+    )
+    assert r_vti.status_code == 200
+    assert r_vti.json()["asset"] == vti
+    assert r_vti.json()["notes"] == "Verified ETF"
+    assert _commit_count(api_client) == commits_before + 2
+    assert (
+        api_client.get(
+            f"/api/accounts/{acct1['id']}/holdings/{holding['id']}/snapshots"
+        ).json()
+        == snaps_before
+    )
+
+    # Editing holding back to unknown asset is allowed.
+    r_back = api_client.patch(url, json={"asset_id": unknown["id"]})
+    assert r_back.status_code == 200
+    assert r_back.json()["asset"]["is_unknown"] is True
+
+    # Duplicate (account_id, asset_id) on same account -> 409 Conflict, 0 commits.
+    assert (
+        api_client.post(
+            f"/api/accounts/{acct1['id']}/holdings",
+            json={"asset_id": usd["id"], "quantity": "10"},
+        ).status_code
+        == 201
+    )
+    commits_before_conflict = _commit_count(api_client)
+    assert api_client.patch(url, json={"asset_id": usd["id"]}).status_code == 409
+    assert _commit_count(api_client) == commits_before_conflict
+
+    # Another account CAN edit its holding to USD.
+    r_acct2 = api_client.patch(
+        f"/api/accounts/{acct2['id']}/holdings/{h2['id']}",
+        json={"asset_id": usd["id"]},
+    )
+    assert r_acct2.status_code == 200
+    assert r_acct2.json()["asset"] == usd
+
+    # Archived account rejects PATCH holding (both changing asset_id and same asset_id) -> 409.
+    assert (
+        api_client.patch(
+            f"/api/accounts/{acct1['id']}", json={"status": "archived"}
+        ).status_code
+        == 200
+    )
+    commits_before_arch = _commit_count(api_client)
+    assert api_client.patch(url, json={"asset_id": eur["id"]}).status_code == 409
+    assert api_client.patch(url, json={"asset_id": unknown["id"]}).status_code == 409
+    assert _commit_count(api_client) == commits_before_arch
+
+
+def test_seeds_do_not_create_unknown_asset_and_keep_zero_holding_assets(
+    tmp_path: Path,
+) -> None:
+    for profile, expected_commits in (("empty", 0), ("realistic", 1)):
+        db_path = tmp_path / f"seed_{profile}.db"
+        app = create_app(Settings(database_url=f"sqlite:///{db_path}"))
+        with SyncAsgiClient(app) as client:
+            with app.state.session_factory() as session:
+                seed_database(session, app.state.settings, profile=profile)
+            assert client.get("/api/health").json()["commit_count"] == expected_commits
+            all_assets = client.get(
+                "/api/assets", params={"include_unknown": True}
+            ).json()
+            assert all(a["is_unknown"] is False for a in all_assets)
+            default_assets = client.get("/api/assets").json()
+            assert default_assets == all_assets
+            if profile == "realistic":
+                assert any(a["symbol"] == "EUR" for a in default_assets)

@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Iterator
 from datetime import date, datetime
+from decimal import Decimal, localcontext
 from typing import Any, TypeGuard
 
 import httpx
@@ -16,10 +17,19 @@ from .conftest import LiveStack, run_live_stack
 
 ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 
 INT64_MIN = -(2**63)
 INT64_MAX = 2**63 - 1
+
+ASSET_KEYS = {
+    "id",
+    "name",
+    "symbol",
+    "is_unknown",
+    "notes",
+    "created_at",
+    "updated_at",
+}
 
 CATEGORY_KEYS = {
     "id",
@@ -27,7 +37,6 @@ CATEGORY_KEYS = {
     "group_name",
     "group_kind",
     "name",
-    "exclude_from_totals",
     "sort_order",
     "status",
     "archived_at",
@@ -57,8 +66,9 @@ TRANSFER_COUNTERPART_KEYS = {
     "transaction_id",
     "account_id",
     "account_name",
-    "amount_cents",
-    "currency",
+    "amount",
+    "asset_id",
+    "asset",
     "date",
 }
 TRANSACTION_SPLIT_KEYS = {
@@ -68,8 +78,9 @@ TRANSACTION_SPLIT_KEYS = {
     "parent_transaction_id",
     "is_split_parent",
     "date",
-    "amount_cents",
-    "currency",
+    "amount",
+    "asset_id",
+    "asset",
     "payee",
     "note",
     "category_id",
@@ -86,18 +97,20 @@ TRANSACTION_SPLIT_KEYS = {
     "tags",
 }
 TRANSACTION_KEYS = TRANSACTION_SPLIT_KEYS | {"splits"}
-CURRENCY_TOTALS_KEYS = {
-    "net_cents",
-    "inflow_cents",
-    "outflow_cents",
-    "excluded_net_cents",
+ASSET_TOTALS_KEYS = {
+    "asset_id",
+    "asset",
+    "net",
+    "inflow",
+    "outflow",
+    "transfer_net",
 }
 TRANSACTION_LIST_KEYS = {
     "items",
     "total_count",
     "limit",
     "offset",
-    "totals_by_currency",
+    "totals_by_asset",
 }
 BULK_RESULT_KEYS = {"commit_id", "affected_count", "transaction_ids"}
 HISTORY_ENTRY_KEYS = {
@@ -132,8 +145,53 @@ def _next_name(prefix: str) -> str:
     return f"{prefix}-{next(_COUNTER):04d}"
 
 
+def _next_symbol(prefix: str) -> str:
+    return f"{prefix}{next(_COUNTER):04d}"
+
+
 def _is_strict_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _decimal_to_canonical(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _assert_canonical_decimal(value: object) -> None:
+    assert isinstance(value, str), f"Expected decimal string, got {value!r}"
+    assert value == value.strip() and value != "", f"Not canonical decimal: {value!r}"
+    assert "e" not in value.lower(), f"Scientific notation not allowed: {value!r}"
+    assert not value.startswith("+"), f"Leading '+' not allowed: {value!r}"
+    dec = Decimal(value)
+    assert dec.is_finite()
+    if dec == 0:
+        assert value == "0", f"Zero must be canonical '0', got {value!r}"
+    else:
+        unsigned = value.removeprefix("-")
+        int_part = unsigned.split(".", 1)[0]
+        assert int_part != "", f"Missing integer part in decimal: {value!r}"
+        assert int_part == "0" or not int_part.startswith("0"), (
+            f"Leading zero in integer part: {value!r}"
+        )
+        if "." in value:
+            assert not value.endswith("0"), f"Trailing fractional zero: {value!r}"
+            assert not value.endswith("."), f"Trailing decimal point: {value!r}"
+
+
+def _assert_asset_shape(data: dict[str, Any]) -> None:
+    assert set(data.keys()) == ASSET_KEYS
+    assert _is_strict_int(data["id"])
+    assert isinstance(data["name"], str) and data["name"] != ""
+    assert data["symbol"] is None or isinstance(data["symbol"], str)
+    assert isinstance(data["is_unknown"], bool)
+    assert data["notes"] is None or isinstance(data["notes"], str)
+    _assert_utc_timestamp(data["created_at"])
+    _assert_utc_timestamp(data["updated_at"])
 
 
 def _merge_tx_fields(
@@ -173,7 +231,6 @@ def _assert_category_shape(data: dict[str, Any]) -> None:
     assert isinstance(data["group_name"], str) and data["group_name"] != ""
     assert data["group_kind"] in {"expense", "income"}
     assert isinstance(data["name"], str) and 1 <= len(data["name"]) <= 80
-    assert isinstance(data["exclude_from_totals"], bool)
     assert _is_strict_int(data["sort_order"])
     assert data["status"] in {"active", "archived"}
     if data["status"] == "active":
@@ -226,8 +283,11 @@ def _assert_transfer_counterpart_shape(data: dict[str, Any]) -> None:
     assert _is_strict_int(data["transaction_id"])
     assert _is_strict_int(data["account_id"])
     assert isinstance(data["account_name"], str) and data["account_name"] != ""
-    assert _is_strict_int(data["amount_cents"])
-    assert isinstance(data["currency"], str) and CURRENCY_RE.match(data["currency"])
+    _assert_canonical_decimal(data["amount"])
+    assert _is_strict_int(data["asset_id"])
+    assert isinstance(data["asset"], dict)
+    _assert_asset_shape(data["asset"])
+    assert data["asset"]["id"] == data["asset_id"]
     _assert_iso_date(data["date"])
 
 
@@ -240,8 +300,11 @@ def _assert_transaction_common_fields(data: dict[str, Any]) -> None:
     )
     assert isinstance(data["is_split_parent"], bool)
     _assert_iso_date(data["date"])
-    assert _is_strict_int(data["amount_cents"])
-    assert isinstance(data["currency"], str) and CURRENCY_RE.match(data["currency"])
+    _assert_canonical_decimal(data["amount"])
+    assert _is_strict_int(data["asset_id"])
+    assert isinstance(data["asset"], dict)
+    _assert_asset_shape(data["asset"])
+    assert data["asset"]["id"] == data["asset_id"]
     assert data["payee"] is None or (
         isinstance(data["payee"], str) and data["payee"] != ""
     )
@@ -313,19 +376,33 @@ def _assert_transaction_shape(data: dict[str, Any]) -> None:
         for child in splits:
             assert child["deleted_at"] is None
             assert child["account_id"] == data["account_id"]
-            assert child["currency"] == data["currency"]
+            assert child["asset_id"] == data["asset_id"]
+            assert child["asset"] == data["asset"]
             assert child["date"] == data["date"]
             assert child["status"] == data["status"]
-        assert sum(c["amount_cents"] for c in splits) == data["amount_cents"]
+        with localcontext() as ctx:
+            ctx.prec = 100
+            assert sum((Decimal(c["amount"]) for c in splits), Decimal(0)) == Decimal(
+                data["amount"]
+            )
 
 
-def _assert_currency_totals_shape(data: dict[str, Any]) -> None:
-    assert set(data.keys()) == CURRENCY_TOTALS_KEYS
-    for key in CURRENCY_TOTALS_KEYS:
-        assert _is_strict_int(data[key])
-    assert data["inflow_cents"] >= 0
-    assert data["outflow_cents"] <= 0
-    assert data["net_cents"] == data["inflow_cents"] + data["outflow_cents"]
+def _assert_asset_totals_shape(data: dict[str, Any]) -> None:
+    assert set(data.keys()) == ASSET_TOTALS_KEYS
+    assert _is_strict_int(data["asset_id"])
+    assert isinstance(data["asset"], dict)
+    _assert_asset_shape(data["asset"])
+    assert data["asset"]["id"] == data["asset_id"]
+    for key in ("net", "inflow", "outflow", "transfer_net"):
+        _assert_canonical_decimal(data[key])
+    with localcontext() as ctx:
+        ctx.prec = 100
+        net = Decimal(data["net"])
+        inflow = Decimal(data["inflow"])
+        outflow = Decimal(data["outflow"])
+        assert inflow >= 0
+        assert outflow <= 0
+        assert net == inflow + outflow
 
 
 def _assert_transaction_list_shape(data: dict[str, Any]) -> None:
@@ -336,12 +413,16 @@ def _assert_transaction_list_shape(data: dict[str, Any]) -> None:
     assert _is_strict_int(data["total_count"]) and data["total_count"] >= 0
     assert _is_strict_int(data["limit"]) and 1 <= data["limit"] <= 200
     assert _is_strict_int(data["offset"]) and data["offset"] >= 0
-    totals = data["totals_by_currency"]
-    assert isinstance(totals, dict)
-    for ccy, entry in totals.items():
-        assert isinstance(ccy, str) and CURRENCY_RE.match(ccy)
+    totals = data["totals_by_asset"]
+    assert isinstance(totals, list)
+    seen_ids: set[int] = set()
+    for entry in totals:
         assert isinstance(entry, dict)
-        _assert_currency_totals_shape(entry)
+        _assert_asset_totals_shape(entry)
+        assert entry["asset_id"] not in seen_ids
+        seen_ids.add(entry["asset_id"])
+    order_keys = [(e["asset"]["name"], e["asset"]["id"]) for e in totals]
+    assert order_keys == sorted(order_keys)
 
 
 def _assert_bulk_result_shape(data: dict[str, Any]) -> None:
@@ -435,6 +516,45 @@ def _assert_new_commit(
     return latest
 
 
+def _create_asset(
+    client: httpx.Client,
+    *,
+    name: str | None = None,
+    symbol: str | None = None,
+    notes: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"name": name if name is not None else _next_name("Asset")}
+    if symbol is not None:
+        body["symbol"] = symbol
+    if notes is not None:
+        body["notes"] = notes
+    if reason is not None:
+        body["reason"] = reason
+    resp = client.post("/api/assets", json=body)
+    assert resp.status_code == 201, resp.text
+    asset = resp.json()
+    assert isinstance(asset, dict)
+    _assert_asset_shape(asset)
+    return asset
+
+
+def _set_base_asset(
+    client: httpx.Client,
+    asset_id: int,
+    *,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"value": str(asset_id)}
+    if reason is not None:
+        body["reason"] = reason
+    resp = client.put("/api/settings/base_asset_id", json=body)
+    assert resp.status_code == 200, resp.text
+    setting = resp.json()
+    assert setting == {"key": "base_asset_id", "value": str(asset_id)}
+    return setting
+
+
 def _create_account(
     client: httpx.Client,
     *,
@@ -481,7 +601,6 @@ def _create_category(
     group_id: int,
     *,
     name: str | None = None,
-    exclude_from_totals: bool | None = None,
     sort_order: int | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
@@ -489,8 +608,6 @@ def _create_category(
         "group_id": group_id,
         "name": name if name is not None else _next_name("Category"),
     }
-    if exclude_from_totals is not None:
-        body["exclude_from_totals"] = exclude_from_totals
     if sort_order is not None:
         body["sort_order"] = sort_order
     if reason is not None:
@@ -525,13 +642,13 @@ def _create_tx(
     account_id: int,
     *,
     tx_date: str = "2026-03-15",
-    amount_cents: int = -1000,
+    amount: str = "-10",
     **extra: Any,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "account_id": account_id,
         "date": tx_date,
-        "amount_cents": amount_cents,
+        "amount": amount,
         **extra,
     }
     resp = client.post("/api/transactions", json=body)
@@ -544,32 +661,64 @@ def _create_tx(
 
 def _compute_expected_totals(
     leaf_items: list[dict[str, Any]],
-) -> dict[str, dict[str, int]]:
-    by_ccy: dict[str, dict[str, int]] = {}
-    for item in leaf_items:
-        ccy = item["currency"]
-        bucket = by_ccy.setdefault(
-            ccy,
+) -> list[dict[str, Any]]:
+    with localcontext() as ctx:
+        ctx.prec = 100
+        by_asset: dict[int, dict[str, Any]] = {}
+        for item in leaf_items:
+            asset_id = item["asset_id"]
+            bucket = by_asset.setdefault(
+                asset_id,
+                {
+                    "asset_id": asset_id,
+                    "asset": item["asset"],
+                    "net": Decimal(0),
+                    "inflow": Decimal(0),
+                    "outflow": Decimal(0),
+                    "transfer_net": Decimal(0),
+                },
+            )
+            amt = Decimal(item["amount"])
+            if item["is_transfer"]:
+                bucket["transfer_net"] += amt
+            else:
+                bucket["net"] += amt
+                if amt > 0:
+                    bucket["inflow"] += amt
+                elif amt < 0:
+                    bucket["outflow"] += amt
+        ordered = sorted(
+            by_asset.values(),
+            key=lambda b: (b["asset"]["name"], b["asset"]["id"]),
+        )
+        return [
             {
-                "net_cents": 0,
-                "inflow_cents": 0,
-                "outflow_cents": 0,
-                "excluded_net_cents": 0,
-            },
-        )
-        amt = item["amount_cents"]
-        is_excluded = item["is_transfer"] or (
-            item["category"] is not None and item["category"]["exclude_from_totals"]
-        )
-        if is_excluded:
-            bucket["excluded_net_cents"] += amt
-        else:
-            bucket["net_cents"] += amt
-            if amt > 0:
-                bucket["inflow_cents"] += amt
-            elif amt < 0:
-                bucket["outflow_cents"] += amt
-    return by_ccy
+                "asset_id": b["asset_id"],
+                "asset": b["asset"],
+                "net": _decimal_to_canonical(b["net"]),
+                "inflow": _decimal_to_canonical(b["inflow"]),
+                "outflow": _decimal_to_canonical(b["outflow"]),
+                "transfer_net": _decimal_to_canonical(b["transfer_net"]),
+            }
+            for b in ordered
+        ]
+
+
+@pytest.fixture(scope="module")
+def unset_base_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
+    """Isolated empty-seeded stack where base_asset_id is never configured."""
+    with run_live_stack(
+        tmp_path_factory,
+        seed_profile="empty",
+        log_filename="acceptance-backend-transactions-unset.log",
+    ) as stack:
+        yield stack
+
+
+@pytest.fixture(scope="module")
+def unset_client(unset_base_stack: LiveStack) -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=unset_base_stack.app_url, timeout=10.0) as http_client:
+        yield http_client
 
 
 @pytest.fixture(scope="module")
@@ -584,7 +733,21 @@ def mutable_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStac
 
 
 @pytest.fixture(scope="module")
-def client(mutable_stack: LiveStack) -> Iterator[httpx.Client]:
+def default_base_asset(mutable_stack: LiveStack) -> dict[str, Any]:
+    with httpx.Client(base_url=mutable_stack.app_url, timeout=10.0) as http_client:
+        usd = _create_asset(http_client, name="US Dollar", symbol="USD")
+        _set_base_asset(
+            http_client, usd["id"], reason="Configure default transaction base asset"
+        )
+        return usd
+
+
+@pytest.fixture(scope="module")
+def client(
+    mutable_stack: LiveStack,
+    default_base_asset: dict[str, Any],
+) -> Iterator[httpx.Client]:
+    _ = default_base_asset
     with httpx.Client(base_url=mutable_stack.app_url, timeout=10.0) as http_client:
         yield http_client
 
@@ -602,8 +765,13 @@ def listing_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStac
 
 @pytest.fixture(scope="module")
 def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
-    """Seed a deterministic multi-currency, split, transfer, and soft-deleted dataset."""
+    """Seed a deterministic multi-asset, split, transfer, and soft-deleted dataset."""
     with httpx.Client(base_url=listing_stack.app_url, timeout=10.0) as c:
+        asset_usd = _create_asset(c, name="US Dollar", symbol="USD")
+        asset_eur = _create_asset(c, name="Euro", symbol="EUR")
+        asset_btc = _create_asset(c, name="Bitcoin", symbol="BTC")
+        _set_base_asset(c, asset_usd["id"], reason="Set listing base asset")
+
         acct_checking = _create_account(c, name="Listing Checking")
         acct_savings = _create_account(c, name="Listing Savings")
         acct_eur = _create_account(c, name="Listing EUR Card")
@@ -616,11 +784,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
         )
         cat_dining = _create_category(c, grp_living["id"], name="Dining", sort_order=2)
         cat_reimbursable = _create_category(
-            c,
-            grp_living["id"],
-            name="Reimbursable",
-            exclude_from_totals=True,
-            sort_order=3,
+            c, grp_living["id"], name="Reimbursable", sort_order=3
         )
         cat_salary = _create_category(c, grp_income["id"], name="Salary", sort_order=1)
 
@@ -632,8 +796,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-01",
-            amount_cents=-15000,
-            currency="USD",
+            amount="-150",
+            asset_id=asset_usd["id"],
             category_id=cat_groceries["id"],
             payee="Whole Foods Market",
             note="Weekly produce",
@@ -645,8 +809,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-02",
-            amount_cents=-4500,
-            currency="USD",
+            amount="-45",
+            asset_id=asset_usd["id"],
             category_id=cat_dining["id"],
             payee="Bistro Roma",
             note="Client lunch",
@@ -658,8 +822,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-03",
-            amount_cents=500000,
-            currency="USD",
+            amount="5000",
+            asset_id=asset_usd["id"],
             category_id=cat_salary["id"],
             payee="Acme Corp",
             note="May paycheck",
@@ -671,18 +835,18 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-04",
-            amount_cents=-2500,
-            currency="USD",
+            amount="-25",
+            asset_id=asset_usd["id"],
             payee="Corner Shop",
             status="cleared",
             reviewed=False,
         )
-        tx_excluded_cat = _create_tx(
+        tx_reimbursable = _create_tx(
             c,
             acct_checking["id"],
             tx_date="2026-05-05",
-            amount_cents=-12000,
-            currency="USD",
+            amount="-120",
+            asset_id=asset_usd["id"],
             category_id=cat_reimbursable["id"],
             payee="Delta Airlines",
             note="Reimbursable flight",
@@ -694,8 +858,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-06",
-            amount_cents=-30000,
-            currency="USD",
+            amount="-300",
+            asset_id=asset_usd["id"],
             is_transfer=True,
             payee="External Brokerage",
             note="Cash move",
@@ -706,8 +870,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-07",
-            amount_cents=-100000,
-            currency="USD",
+            amount="-1000",
+            asset_id=asset_usd["id"],
             transfer_account_id=acct_savings["id"],
             payee="Vault Move",
             note="Emergency fund",
@@ -724,8 +888,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_eur["id"],
             tx_date="2026-05-08",
-            amount_cents=-8500,
-            currency="EUR",
+            amount="-85",
+            asset_id=asset_eur["id"],
             category_id=cat_dining["id"],
             payee="Paris Cafe",
             note="Espresso and croissant",
@@ -737,8 +901,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_eur["id"],
             tx_date="2026-05-08",
-            amount_cents=2000,
-            currency="EUR",
+            amount="20",
+            asset_id=asset_eur["id"],
             category_id=cat_dining["id"],
             payee="Paris Cafe",
             note="Overcharge refund",
@@ -750,8 +914,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-09",
-            amount_cents=-20000,
-            currency="USD",
+            amount="-200",
+            asset_id=asset_usd["id"],
             payee="MegaStore",
             note="Parent summary",
             status="cleared",
@@ -762,7 +926,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             json={
                 "splits": [
                     {
-                        "amount_cents": -11000,
+                        "amount": "-110",
                         "category_id": cat_groceries["id"],
                         "payee": "MegaStore Groceries",
                         "note": "Pantry staples",
@@ -770,7 +934,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
                         "tag_ids": [tag_tax["id"]],
                     },
                     {
-                        "amount_cents": -6000,
+                        "amount": "-60",
                         "category_id": cat_reimbursable["id"],
                         "payee": "MegaStore Office",
                         "note": "UniqueNeedleXYZ",
@@ -778,7 +942,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
                         "tag_ids": [tag_work["id"]],
                     },
                     {
-                        "amount_cents": -3000,
+                        "amount": "-30",
                         "is_transfer": True,
                         "payee": "MegaStore Gift Card",
                         "note": "Wallet reload",
@@ -797,8 +961,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             c,
             acct_checking["id"],
             tx_date="2026-05-10",
-            amount_cents=-9999,
-            currency="USD",
+            amount="-99.99",
+            asset_id=asset_usd["id"],
             category_id=cat_groceries["id"],
             payee="Deleted Coffee",
             note="Mistake entry",
@@ -811,6 +975,11 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
 
         yield {
             "client": c,
+            "assets": {
+                "usd": asset_usd,
+                "eur": asset_eur,
+                "btc": asset_btc,
+            },
             "accounts": {
                 "checking": acct_checking,
                 "savings": acct_savings,
@@ -829,7 +998,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
                 "dining_pending": tx_dining_pending,
                 "salary": tx_salary,
                 "uncat": tx_uncat,
-                "excluded_cat": tx_excluded_cat,
+                "reimbursable": tx_reimbursable,
                 "unlinked_xfer": tx_unlinked_xfer,
                 "paired_out": tx_paired_out,
                 "paired_in": tx_paired_in,
@@ -885,7 +1054,7 @@ def test_empty_seed_profile_starts_with_zero_categories_tags_and_transactions(
             assert payload["total_count"] == 0
             assert payload["limit"] == 50
             assert payload["offset"] == 0
-            assert payload["totals_by_currency"] == {}
+            assert payload["totals_by_asset"] == []
 
 
 def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_transactions(
@@ -903,6 +1072,20 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
         assert commits[0]["parent_id"] is None
         assert len(commits[0]["patches"]) > 0
 
+        # Seeded assets include US Dollar (base) and Euro (with no seeded rates).
+        assets_resp = seed_client.get("/api/assets")
+        assert assets_resp.status_code == 200
+        assets = assets_resp.json()
+        for asset in assets:
+            _assert_asset_shape(asset)
+        usd = next(a for a in assets if a["symbol"] == "USD")
+        assert usd["name"] == "US Dollar"
+        eur = next(a for a in assets if a["symbol"] == "EUR")
+        assert eur["name"] == "Euro"
+        eur_rates_resp = seed_client.get(f"/api/assets/{eur['id']}/rates")
+        assert eur_rates_resp.status_code == 200
+        assert eur_rates_resp.json() == []
+
         # Existing accounts are preserved.
         active_accounts = seed_client.get("/api/accounts").json()
         assert len(active_accounts) >= 4
@@ -911,7 +1094,7 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
         ).json()
         assert len(all_accounts) >= 5
 
-        # Category groups & categories: both expense and income, plus exclude_from_totals=true.
+        # Category groups & categories: both expense and income, plus "Reimbursable".
         groups_resp = seed_client.get(
             "/api/category-groups", params={"include_archived": "true"}
         )
@@ -946,8 +1129,17 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
             for c in categories
         ]
         assert cat_order_keys == sorted(cat_order_keys)
-        assert any(c["exclude_from_totals"] is True for c in categories)
-        assert any(c["exclude_from_totals"] is False for c in categories)
+        reimbursable = next(c for c in categories if c["name"] == "Reimbursable")
+        assert reimbursable["status"] == "active"
+        seeded_patches = commits[0]["patches"]
+        for table, removed_column in (
+            ("account", "include_in_net_worth"),
+            ("category", "exclude_from_totals"),
+        ):
+            table_patches = [p for p in seeded_patches if p["table_name"] == table]
+            assert len(table_patches) >= 1
+            for table_patch in table_patches:
+                assert removed_column not in table_patch["diff"]
 
         # Tags
         tags_resp = seed_client.get("/api/tags", params={"include_archived": "true"})
@@ -985,21 +1177,25 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
 
         # Totals match exact computation and match across leaf & top_level (zero double counting).
         expected_totals = _compute_expected_totals(leaf_items)
-        assert leaf_data["totals_by_currency"] == expected_totals
-        assert top_data["totals_by_currency"] == expected_totals
+        assert leaf_data["totals_by_asset"] == expected_totals
+        assert top_data["totals_by_asset"] == expected_totals
+        assert [t["asset_id"] for t in leaf_data["totals_by_asset"]] == [
+            eur["id"],
+            usd["id"],
+        ]
 
         # Representative transaction coverage:
         # Regular categorized expenses & income with notes/tags
         assert any(
             not tx["is_transfer"]
-            and tx["amount_cents"] < 0
+            and Decimal(tx["amount"]) < 0
             and tx["category"] is not None
             and tx["category"]["group_kind"] == "expense"
             for tx in leaf_items
         )
         assert any(
             not tx["is_transfer"]
-            and tx["amount_cents"] > 0
+            and Decimal(tx["amount"]) > 0
             and tx["category"] is not None
             and tx["category"]["group_kind"] == "income"
             for tx in leaf_items
@@ -1020,10 +1216,17 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
         assert "pending" in statuses
         assert "reconciled" in statuses
 
-        # Non-USD EUR transaction
-        assert any(tx["currency"] == "EUR" for tx in leaf_items)
-        assert "EUR" in leaf_data["totals_by_currency"]
-        assert "USD" in leaf_data["totals_by_currency"]
+        # Cafe de Flore uses Euro ("-48.5"); all other seeded transactions use US Dollar.
+        eur_txs = [tx for tx in leaf_items if tx["asset_id"] == eur["id"]]
+        assert len(eur_txs) == 1
+        cafe = eur_txs[0]
+        assert cafe["payee"] == "Cafe de Flore"
+        assert cafe["asset"] == eur
+        assert cafe["amount"] == "-48.5"
+        for tx in leaf_items:
+            if tx["id"] != cafe["id"]:
+                assert tx["asset_id"] == usd["id"]
+                assert tx["asset"] == usd
 
         # Regular split (all children same sign) AND mixed-sign split (both + and -)
         split_parents = [tx for tx in top_items if tx["is_split_parent"]]
@@ -1031,7 +1234,8 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
         has_regular_split = False
         has_mixed_sign_split = False
         for parent in split_parents:
-            signs = {1 if c["amount_cents"] > 0 else -1 for c in parent["splits"]}
+            assert parent["asset_id"] == usd["id"]
+            signs = {1 if Decimal(c["amount"]) > 0 else -1 for c in parent["splits"]}
             if len(signs) == 1:
                 has_regular_split = True
             elif signs == {-1, 1}:
@@ -1066,11 +1270,47 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
             "Expected paired transfer across 2 accounts in realistic seed"
         )
 
-        # Excluded-category transaction
-        assert any(
-            tx["category"] is not None and tx["category"]["exclude_from_totals"] is True
-            for tx in leaf_items
+        # "Reimbursable" is an ordinary category: its transactions count in net, not transfer_net
+        reimbursable_txs = [
+            tx for tx in leaf_items if tx["category_id"] == reimbursable["id"]
+        ]
+        assert len(reimbursable_txs) >= 1
+        assert all(not tx["is_transfer"] for tx in reimbursable_txs)
+        reimbursable_net = sum(
+            (Decimal(tx["amount"]) for tx in reimbursable_txs), Decimal(0)
         )
+        assert reimbursable_net < 0
+        for view in ("leaf", "top_level"):
+            reimbursable_data = seed_client.get(
+                "/api/transactions",
+                params={"view": view, "category_id": reimbursable["id"], "limit": 200},
+            ).json()
+            _assert_transaction_list_shape(reimbursable_data)
+            assert reimbursable_data["totals_by_asset"] == [
+                {
+                    "asset_id": usd["id"],
+                    "asset": usd,
+                    "net": _decimal_to_canonical(reimbursable_net),
+                    "inflow": "0",
+                    "outflow": _decimal_to_canonical(reimbursable_net),
+                    "transfer_net": "0",
+                }
+            ]
+
+        # transfer_status=none drops only transfers; net/inflow/outflow stay the same
+        non_transfer_ids = {tx["id"] for tx in leaf_items if not tx["is_transfer"]}
+        expected_non_transfer_totals = [
+            {**totals, "transfer_net": "0"} for totals in expected_totals
+        ]
+        for view in ("leaf", "top_level"):
+            no_xfer_data = seed_client.get(
+                "/api/transactions",
+                params={"view": view, "transfer_status": "none", "limit": 200},
+            ).json()
+            _assert_transaction_list_shape(no_xfer_data)
+            assert no_xfer_data["totals_by_asset"] == expected_non_transfer_totals
+            if view == "leaf":
+                assert {i["id"] for i in no_xfer_data["items"]} == non_transfer_ids
 
         # Soft-deleted transaction present only with include_deleted=true
         with_deleted_resp = seed_client.get(
@@ -1087,15 +1327,28 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
         active_leaf_ids = {tx["id"] for tx in leaf_items}
         for dtx in deleted_txs:
             assert dtx["id"] not in active_leaf_ids
+            assert dtx["asset_id"] == usd["id"]
 
-        # History endpoint works on a seeded transaction (commit #1)
-        sample_id = leaf_items[0]["id"]
-        hist_resp = seed_client.get(f"/api/transactions/{sample_id}/history")
+        # History endpoint works on a seeded transaction (commit #1), showing asset label & amount
+        hist_resp = seed_client.get(f"/api/transactions/{cafe['id']}/history")
         assert hist_resp.status_code == 200
         hist = hist_resp.json()
         assert isinstance(hist, list) and len(hist) == 1
         _assert_history_entry_shape(hist[0])
         assert hist[0]["commit_id"] == 1
+        cafe_fields = _merge_tx_fields(hist[0]["changes"], cafe["id"])
+        assert cafe_fields["asset_id"] == {
+            "old": None,
+            "new": eur["id"],
+            "old_label": None,
+            "new_label": "Euro",
+        }
+        assert cafe_fields["amount"] == {
+            "old": None,
+            "new": "-48.5",
+            "old_label": None,
+            "new_label": None,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -1385,9 +1638,8 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
         json={
             "group_id": g1["id"],
             "name": f"  {shared_cat_name}  ",
-            "exclude_from_totals": True,
             "sort_order": 5,
-            "reason": "Create excluded category",
+            "reason": "Create shared-name category",
         },
     )
     assert c1_resp.status_code == 201, c1_resp.text
@@ -1397,9 +1649,8 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     assert c1["group_id"] == g1["id"]
     assert c1["group_name"] == g1["name"]
     assert c1["group_kind"] == "expense"
-    assert c1["exclude_from_totals"] is True
     assert c1["sort_order"] == 5
-    _assert_new_commit(client, prev_head, expected_reason="Create excluded category")
+    _assert_new_commit(client, prev_head, expected_reason="Create shared-name category")
 
     # Exact same name in a different group is allowed!
     c2_same_name = _create_category(
@@ -1407,7 +1658,6 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     )
     assert c2_same_name["group_id"] == g2["id"]
     assert c2_same_name["group_kind"] == "income"
-    assert c2_same_name["exclude_from_totals"] is False
 
     c1_earlier = _create_category(client, g1["id"], name=f"{prefix} AAA", sort_order=5)
     c1_first = _create_category(client, g1["id"], name=f"{prefix} ZZZ", sort_order=1)
@@ -1478,7 +1728,7 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
         f"/api/categories/{c1_first['id']}",
         json={
             "group_id": g2["id"],
-            "exclude_from_totals": True,
+            "sort_order": 8,
             "reason": "Move to income",
         },
     )
@@ -1487,7 +1737,7 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     assert moved["group_id"] == g2["id"]
     assert moved["group_name"] == g2["name"]
     assert moved["group_kind"] == "income"
-    assert moved["exclude_from_totals"] is True
+    assert moved["sort_order"] == 8
     _assert_new_commit(client, prev_head, expected_reason="Move to income")
 
     # Archive g2 while c2_same_name is still active
@@ -1573,7 +1823,6 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
         json={
             "group_id": latest_c1["group_id"],
             "name": latest_c1["name"],
-            "exclude_from_totals": latest_c1["exclude_from_totals"],
             "sort_order": latest_c1["sort_order"],
             "status": latest_c1["status"],
         },
@@ -1594,16 +1843,6 @@ def test_categories_validation_errors_create_zero_commits(client: httpx.Client) 
         {"group_id": grp["id"], "name": "   "},
         {"group_id": grp["id"], "name": "x" * 81},
         {"group_id": True, "name": _next_name("BoolGroup")},
-        {
-            "group_id": grp["id"],
-            "name": _next_name("BadExcl"),
-            "exclude_from_totals": "true",
-        },
-        {
-            "group_id": grp["id"],
-            "name": _next_name("IntExcl"),
-            "exclude_from_totals": 1,
-        },
         {"group_id": grp["id"], "name": _next_name("BoolOrder"), "sort_order": True},
         {
             "group_id": grp["id"],
@@ -1622,7 +1861,6 @@ def test_categories_validation_errors_create_zero_commits(client: httpx.Client) 
     bad_patches: list[dict[str, Any]] = [
         {"group_id": None},
         {"name": None},
-        {"exclude_from_totals": None},
         {"sort_order": None},
         {"status": None},
         {"name": "   "},
@@ -1638,6 +1876,152 @@ def test_categories_validation_errors_create_zero_commits(client: httpx.Client) 
         )
 
     assert _head_commit_id(client) == prev_head
+
+
+def test_categories_reject_removed_exclude_from_totals_and_change_nothing(
+    client: httpx.Client,
+) -> None:
+    grp = _create_group(client)
+    other_grp = _create_group(client)
+    category = _create_category(client, grp["id"], sort_order=3)
+    cat_url = f"/api/categories/{category['id']}"
+    all_categories_before = client.get(
+        "/api/categories", params={"include_archived": "true"}
+    ).json()
+    prev_head = _head_commit_id(client)
+
+    create_body = {"group_id": grp["id"], "name": _next_name("RemovedFieldCreate")}
+    patch_body = {
+        "group_id": other_grp["id"],
+        "name": _next_name("RemovedFieldRename"),
+        "sort_order": 9,
+    }
+    for value in (True, False, None, "true", 1):
+        removed = {"exclude_from_totals": value}
+
+        create_resp = client.post("/api/categories", json={**create_body, **removed})
+        assert create_resp.status_code == 422, (
+            f"Expected 422 for POST /api/categories with {removed!r}, "
+            f"got {create_resp.status_code}"
+        )
+        for payload in (removed, {**patch_body, **removed}):
+            patch_resp = client.patch(cat_url, json=payload)
+            assert patch_resp.status_code == 422, (
+                f"Expected 422 for PATCH {cat_url} with {payload!r}, "
+                f"got {patch_resp.status_code}"
+            )
+
+        # Rejected requests create no category, change no field, and append no commit.
+        assert _head_commit_id(client) == prev_head
+        assert (
+            client.get("/api/categories", params={"include_archived": "true"}).json()
+            == all_categories_before
+        )
+        assert client.get(cat_url).json() == category
+
+    # The same bodies without the removed field are valid.
+    assert client.post("/api/categories", json=create_body).status_code == 201
+    assert client.patch(cat_url, json=patch_body).status_code == 200
+
+
+def test_category_payloads_and_ledger_patches_omit_exclude_from_totals(
+    client: httpx.Client,
+) -> None:
+    grp = _create_group(client)
+    prev_head = _head_commit_id(client)
+    create_resp = client.post(
+        "/api/categories",
+        json={"group_id": grp["id"], "name": _next_name("NoFlagCat")},
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    create_commit = _assert_new_commit(client, prev_head)
+
+    prev_head = _head_commit_id(client)
+    update_resp = client.patch(
+        f"/api/categories/{created['id']}", json={"sort_order": 7}
+    )
+    assert update_resp.status_code == 200
+    updated = update_resp.json()
+    update_commit = _assert_new_commit(client, prev_head)
+
+    # Every other response that embeds a category: category lists, category groups,
+    # transactions, split children, and transaction lists in both views.
+    acct = _create_account(client, name=_next_name("NoFlagAcct"))
+    cat_id = created["id"]
+    tx = _create_tx(client, acct["id"], amount="-12", category_id=cat_id)
+    split_base = _create_tx(client, acct["id"], amount="-30")
+    split_resp = client.put(
+        f"/api/transactions/{split_base['id']}/splits",
+        json={
+            "splits": [
+                {"amount": "-20", "category_id": cat_id},
+                {"amount": "-10", "category_id": cat_id},
+            ]
+        },
+    )
+    assert split_resp.status_code == 200, split_resp.text
+    split_parent = split_resp.json()
+    tx_patch_resp = client.patch(
+        f"/api/transactions/{tx['id']}", json={"payee": "Renamed payee"}
+    )
+    assert tx_patch_resp.status_code == 200
+    group_patch_resp = client.patch(
+        f"/api/category-groups/{grp['id']}", json={"sort_order": 4}
+    )
+    assert group_patch_resp.status_code == 200
+
+    def _get(path: str, **params: Any) -> Any:
+        resp = client.get(path, params=params)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    group = _get(f"/api/category-groups/{grp['id']}")
+    listed_group = next(g for g in _get("/api/category-groups") if g["id"] == grp["id"])
+    leaf_items = _get("/api/transactions", account_id=acct["id"])["items"]
+    top_items = _get("/api/transactions", account_id=acct["id"], view="top_level")[
+        "items"
+    ]
+    assert len(leaf_items) == 3
+    assert len(top_items) == 2
+
+    embedding_txs = [
+        tx,
+        tx_patch_resp.json(),
+        _get(f"/api/transactions/{tx['id']}"),
+        *split_parent["splits"],
+        *_get(f"/api/transactions/{split_parent['id']}")["splits"],
+        *leaf_items,
+        *(t for t in top_items if not t["is_split_parent"]),
+        *(child for t in top_items for child in t["splits"]),
+    ]
+    embedded = [
+        created,
+        updated,
+        _get(f"/api/categories/{cat_id}"),
+        *_get("/api/categories", group_id=grp["id"]),
+        *group["categories"],
+        *listed_group["categories"],
+        *group_patch_resp.json()["categories"],
+        *(t["category"] for t in embedding_txs),
+    ]
+    assert len(embedded) == 7 + len(embedding_txs)
+    for category in embedded:
+        assert category["id"] == cat_id
+        assert "exclude_from_totals" not in category
+        _assert_category_shape(category)
+
+    # The column is gone from the recorded row history, not only from the API payloads.
+    for commit, op in ((create_commit, "insert"), (update_commit, "update")):
+        patch = next(
+            p
+            for p in commit["patches"]
+            if p["table_name"] in {"category", "categories"}
+            and p["op"] == op
+            and str(p["row_pk"]) == str(cat_id)
+        )
+        assert "sort_order" in patch["diff"]
+        assert "exclude_from_totals" not in patch["diff"]
 
 
 # ---------------------------------------------------------------------------
@@ -1778,24 +2162,29 @@ def test_tags_crud_sorting_uniqueness_archive_validation_and_noop(
 
 def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupling(
     client: httpx.Client,
+    default_base_asset: dict[str, Any],
 ) -> None:
-    # Create an asset + account with an initial holding to prove strict decoupling.
-    asset_resp = client.post(
-        "/api/assets",
-        json={"name": _next_name("Cash"), "symbol": f"CASH{next(_COUNTER):04d}"},
+    # Create an asset + account with an initial holding to prove strict decoupling,
+    # plus extra catalog assets (symbol-bearing and symbol-less) NOT held by the account.
+    held_asset = _create_asset(
+        client, name=_next_name("Cash"), symbol=_next_symbol("CASH")
     )
-    assert asset_resp.status_code == 201
-    asset = asset_resp.json()
+    eur_asset = _create_asset(
+        client, name=_next_name("Euro"), symbol=_next_symbol("EUR")
+    )
+    gbp_asset = _create_asset(
+        client, name=_next_name("Pound"), symbol=_next_symbol("GBP")
+    )
+    custom_asset = _create_asset(client, name=_next_name("RealProperty"))
+    assert custom_asset["symbol"] is None
 
     acct = _create_account(
         client,
         name=_next_name("Checking"),
         initial_holdings=[
             {
-                "asset_id": asset["id"],
+                "asset_id": held_asset["id"],
                 "quantity": "5000",
-                "market_value_cents": 500000,
-                "valuation_currency": "USD",
                 "as_of": "2026-03-01T00:00:00Z",
             }
         ],
@@ -1810,14 +2199,14 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
     t_z = _create_tag(client, name=_next_name("z-tag"))
     t_a = _create_tag(client, name=_next_name("A-tag"))
 
-    # Minimal POST -> defaults verified
+    # Minimal POST omitting asset_id -> defaults to base_asset_id (account has no holding of it!)
     prev_head = _head_commit_id(client)
     min_resp = client.post(
         "/api/transactions",
         json={
             "account_id": acct["id"],
             "date": "2026-03-10",
-            "amount_cents": -4250,
+            "amount": "-42.50",
             "reason": "Manual coffee purchase",
         },
     )
@@ -1827,8 +2216,9 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
     assert tx["account_id"] == acct["id"]
     assert tx["account_name"] == acct["name"]
     assert tx["date"] == "2026-03-10"
-    assert tx["amount_cents"] == -4250
-    assert tx["currency"] == "USD"
+    assert tx["amount"] == "-42.5"
+    assert tx["asset_id"] == default_base_asset["id"]
+    assert tx["asset"] == default_base_asset
     assert tx["payee"] is None
     assert tx["note"] is None
     assert tx["category_id"] is None
@@ -1848,14 +2238,26 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
 
     assert client.get(f"/api/transactions/{tx['id']}").json() == tx
 
-    # Full POST with currency normalization, payee/note trimming, tags sorted
+    # Explicit asset_id=None also uses configured base_asset_id
+    null_asset_tx = _create_tx(
+        client,
+        acct["id"],
+        tx_date="2026-03-10",
+        amount="0.00012345",
+        asset_id=None,
+    )
+    assert null_asset_tx["asset_id"] == default_base_asset["id"]
+    assert null_asset_tx["asset"] == default_base_asset
+    assert null_asset_tx["amount"] == "0.00012345"
+
+    # Full POST with explicit asset_id, payee/note trimming, tags sorted
     full_resp = client.post(
         "/api/transactions",
         json={
             "account_id": acct["id"],
             "date": "2026-03-11",
-            "amount_cents": -1899,
-            "currency": "  eur  ",
+            "amount": "-18.990",
+            "asset_id": eur_asset["id"],
             "payee": "  Blue Bottle  ",
             "note": "  Oat latte  ",
             "category_id": cat["id"],
@@ -1867,7 +2269,9 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
     assert full_resp.status_code == 201
     full_tx = full_resp.json()
     _assert_transaction_shape(full_tx)
-    assert full_tx["currency"] == "EUR"
+    assert full_tx["amount"] == "-18.99"
+    assert full_tx["asset_id"] == eur_asset["id"]
+    assert full_tx["asset"] == eur_asset
     assert full_tx["payee"] == "Blue Bottle"
     assert full_tx["note"] == "Oat latte"
     assert full_tx["category_id"] == cat["id"]
@@ -1875,25 +2279,36 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
     assert full_tx["reviewed"] is True
     assert [t["id"] for t in full_tx["tags"]] == [t_a["id"], t_z["id"]]
 
-    # Blank payee & note normalize to null; int64 bounds and zero amount allowed on standalone tx
+    # Any catalog asset (even with symbol=None and no holding) is accepted
+    custom_tx = _create_tx(
+        client,
+        acct["id"],
+        tx_date="2026-03-11",
+        amount="1",
+        asset_id=custom_asset["id"],
+    )
+    assert custom_tx["asset_id"] == custom_asset["id"]
+    assert custom_tx["asset"] == custom_asset
+
+    # Blank payee & note normalize to null; zero and 38-digit decimal bounds allowed on standalone tx
     blank_tx = _create_tx(
         client,
         acct["id"],
         tx_date="2026-03-12",
-        amount_cents=0,
+        amount="-0.00",
         payee="   ",
         note="",
     )
     assert blank_tx["payee"] is None
     assert blank_tx["note"] is None
-    assert blank_tx["amount_cents"] == 0
+    assert blank_tx["amount"] == "0"
 
-    max_tx = _create_tx(client, acct["id"], amount_cents=INT64_MAX)
-    min_tx = _create_tx(client, acct["id"], amount_cents=INT64_MIN)
-    assert max_tx["amount_cents"] == INT64_MAX
-    assert min_tx["amount_cents"] == INT64_MIN
+    max_tx = _create_tx(client, acct["id"], amount="9" * 38)
+    min_tx = _create_tx(client, acct["id"], amount="-" + "9" * 38)
+    assert max_tx["amount"] == "9" * 38
+    assert min_tx["amount"] == "-" + "9" * 38
 
-    # PATCH updates fields + clears nullable fields via explicit null / blank
+    # PATCH updates fields (including asset_id & amount) + clears nullable fields via explicit null / blank
     prev_head = _head_commit_id(client)
     patch_resp = client.patch(
         f"/api/transactions/{full_tx['id']}",
@@ -1901,7 +2316,8 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
             "payee": "   ",
             "note": None,
             "category_id": None,
-            "currency": "gbp",
+            "asset_id": gbp_asset["id"],
+            "amount": "-20.50",
             "status": "reconciled",
             "reason": "Clear details and reconcile",
         },
@@ -1913,16 +2329,23 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
     assert patched["note"] is None
     assert patched["category_id"] is None
     assert patched["category"] is None
-    assert patched["currency"] == "GBP"
+    assert patched["asset_id"] == gbp_asset["id"]
+    assert patched["asset"] == gbp_asset
+    assert patched["amount"] == "-20.5"
     assert patched["status"] == "reconciled"
     _assert_new_commit(client, prev_head, expected_reason="Clear details and reconcile")
 
-    # Idempotent no-op PATCH -> 0 commits, updated_at unchanged
+    # Idempotent no-op PATCH (same asset_id and equal-value amount "-20.500") -> 0 commits, updated_at unchanged
     time.sleep(1.1)
     prev_head = _head_commit_id(client)
     noop_patch = client.patch(
         f"/api/transactions/{patched['id']}",
-        json={"currency": "GBP", "status": "reconciled", "reviewed": True},
+        json={
+            "asset_id": gbp_asset["id"],
+            "amount": "-20.500",
+            "status": "reconciled",
+            "reviewed": True,
+        },
     )
     assert noop_patch.status_code == 200
     assert noop_patch.json()["updated_at"] == patched["updated_at"]
@@ -1973,7 +2396,7 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
     assert (
         client.put(
             f"/api/transactions/{tx['id']}/splits",
-            json={"splits": [{"amount_cents": -2000}, {"amount_cents": -2250}]},
+            json={"splits": [{"amount": "-20"}, {"amount": "-22.5"}]},
         ).status_code
         == 409
     )
@@ -2006,8 +2429,9 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
     assert restore_no_body.status_code == 200
     assert restore_no_body.json()["deleted_at"] is None
 
-    # Decoupling check: account holding and snapshots are completely untouched!
+    # Decoupling check: account holdings and snapshots are completely untouched!
     acct_after = client.get(f"/api/accounts/{acct['id']}").json()
+    assert len(acct_after["holdings"]) == 1
     holding_after = acct_after["holdings"][0]
     snaps_after = client.get(
         f"/api/accounts/{acct['id']}/holdings/{holding_before['id']}/snapshots"
@@ -2020,6 +2444,7 @@ def test_manual_transactions_validation_and_not_found_zero_commits(
     client: httpx.Client,
 ) -> None:
     acct = _create_account(client)
+    acct2 = _create_account(client)
     grp = _create_group(client)
     cat = _create_category(client, grp["id"])
     tag = _create_tag(client)
@@ -2033,97 +2458,133 @@ def test_manual_transactions_validation_and_not_found_zero_commits(
     prev_head = _head_commit_id(client)
 
     bad_creates: list[dict[str, Any]] = [
-        {"account_id": acct["id"], "date": "2026-02-30", "amount_cents": -100},
-        {"account_id": acct["id"], "date": "2026-13-01", "amount_cents": -100},
+        {"account_id": acct["id"], "date": "2026-03-15"},
+        {"account_id": acct["id"], "date": "2026-02-30", "amount": "-1"},
+        {"account_id": acct["id"], "date": "2026-13-01", "amount": "-1"},
         {
             "account_id": acct["id"],
             "date": "2026-03-15T10:00:00Z",
-            "amount_cents": -100,
+            "amount": "-1",
         },
-        {"account_id": acct["id"], "date": "2026/03/15", "amount_cents": -100},
-        {"account_id": acct["id"], "date": "", "amount_cents": -100},
-        {"account_id": acct["id"], "date": "2026-03-15", "amount_cents": True},
-        {"account_id": acct["id"], "date": "2026-03-15", "amount_cents": 12.5},
-        {"account_id": acct["id"], "date": "2026-03-15", "amount_cents": "-100"},
-        {"account_id": acct["id"], "date": "2026-03-15", "amount_cents": INT64_MAX + 1},
-        {"account_id": acct["id"], "date": "2026-03-15", "amount_cents": INT64_MIN - 1},
+        {"account_id": acct["id"], "date": "2026/03/15", "amount": "-1"},
+        {"account_id": acct["id"], "date": "", "amount": "-1"},
+        {"account_id": acct["id"], "date": "2026-03-15", "amount": True},
+        {"account_id": acct["id"], "date": "2026-03-15", "amount": -100},
+        {"account_id": acct["id"], "date": "2026-03-15", "amount": 12.5},
+        {"account_id": acct["id"], "date": "2026-03-15", "amount": None},
+        {"account_id": acct["id"], "date": "2026-03-15", "amount": ""},
+        {"account_id": acct["id"], "date": "2026-03-15", "amount": "abc"},
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
-            "currency": "US",
-        },
-        {
-            "account_id": acct["id"],
-            "date": "2026-03-15",
-            "amount_cents": -100,
-            "currency": "USDD",
+            "amount": "-1",
+            "asset_id": True,
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
-            "currency": "12A",
+            "amount": "-1",
+            "asset_id": 1.5,
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
+            "amount": "-1",
+            "asset_id": "USD",
+        },
+        # Removed fields in POST body must return 422
+        {"account_id": acct["id"], "date": "2026-03-15", "amount_cents": -100},
+        {
+            "account_id": acct["id"],
+            "date": "2026-03-15",
+            "amount": "-1",
             "amount_cents": -100,
+        },
+        {
+            "account_id": acct["id"],
+            "date": "2026-03-15",
+            "amount": "-1",
+            "currency": "USD",
+        },
+        {
+            "account_id": acct["id"],
+            "date": "2026-03-15",
+            "amount": "-1",
+            "currency": None,
+        },
+        {
+            "account_id": acct["id"],
+            "transfer_account_id": acct2["id"],
+            "date": "2026-03-15",
+            "amount": "-1",
+            "counterpart_currency": "EUR",
+        },
+        {
+            "account_id": acct["id"],
+            "transfer_account_id": acct2["id"],
+            "date": "2026-03-15",
+            "amount": "-1",
+            "counterpart_amount_cents": 100,
+        },
+        {
+            "account_id": acct["id"],
+            "date": "2026-03-15",
+            "amount": "-1",
             "payee": "P" * 161,
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "note": "N" * 2001,
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "status": "posted",
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "reviewed": "true",
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "reviewed": 1,
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "is_transfer": True,
             "category_id": cat["id"],
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "tag_ids": [tag["id"], tag["id"]],
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "extra": 1,
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "reason": "   ",
         },
         {
             "account_id": acct["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "reason": "r" * 201,
         },
     ]
@@ -2133,20 +2594,26 @@ def test_manual_transactions_validation_and_not_found_zero_commits(
             f"Expected 422 for {payload!r}, got {resp.status_code}"
         )
 
-    # Explicit null rejected on non-nullable PATCH fields + extra forbid + bad reason
+    # Explicit null rejected on non-nullable PATCH fields + removed fields + extra forbid + bad reason
     bad_patches: list[dict[str, Any]] = [
         {"account_id": None},
         {"date": None},
-        {"amount_cents": None},
-        {"currency": None},
+        {"amount": None},
+        {"asset_id": None},
         {"status": None},
         {"reviewed": None},
         {"is_transfer": None},
         {"tag_ids": None},
         {"date": "2026-02-29"},
-        {"amount_cents": False},
-        {"amount_cents": 99.9},
-        {"currency": "EURO"},
+        {"amount": False},
+        {"amount": 99.9},
+        {"amount": -100},
+        {"asset_id": True},
+        {"asset_id": "USD"},
+        {"amount_cents": -100},
+        {"amount_cents": None},
+        {"currency": "USD"},
+        {"currency": None},
         {"payee": "P" * 161},
         {"note": "N" * 2001},
         {"extra_key": "nope"},
@@ -2178,21 +2645,41 @@ def test_manual_transactions_validation_and_not_found_zero_commits(
         == 422
     )
 
-    # 404 cases
+    # 404 cases (including unknown and out-of-int64 asset_id)
     assert (
         client.post(
             "/api/transactions",
-            json={"account_id": 99999999, "date": "2026-03-15", "amount_cents": -100},
+            json={"account_id": 99999999, "date": "2026-03-15", "amount": "-1"},
         ).status_code
         == 404
     )
+    for missing_asset_id in (99999999, INT64_MAX + 1, 999999999999999999999999):
+        assert (
+            client.post(
+                "/api/transactions",
+                json={
+                    "account_id": acct["id"],
+                    "date": "2026-03-15",
+                    "amount": "-1",
+                    "asset_id": missing_asset_id,
+                },
+            ).status_code
+            == 404
+        )
+        assert (
+            client.patch(
+                f"/api/transactions/{tx['id']}",
+                json={"asset_id": missing_asset_id},
+            ).status_code
+            == 404
+        )
     assert (
         client.post(
             "/api/transactions",
             json={
                 "account_id": acct["id"],
                 "date": "2026-03-15",
-                "amount_cents": -100,
+                "amount": "-1",
                 "category_id": 99999999,
             },
         ).status_code
@@ -2204,7 +2691,7 @@ def test_manual_transactions_validation_and_not_found_zero_commits(
             json={
                 "account_id": acct["id"],
                 "date": "2026-03-15",
-                "amount_cents": -100,
+                "amount": "-1",
                 "tag_ids": [99999999],
             },
         ).status_code
@@ -2298,7 +2785,7 @@ def test_transactions_archived_account_category_group_and_tag_guards(
             json={
                 "account_id": acct_will_archive["id"],
                 "date": "2026-03-15",
-                "amount_cents": -500,
+                "amount": "-5",
             },
         ).status_code
         == 409
@@ -2338,19 +2825,19 @@ def test_transactions_archived_account_category_group_and_tag_guards(
         {
             "account_id": acct_active["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "category_id": cat_will_archive["id"],
         },
         {
             "account_id": acct_active["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "category_id": cat_in_archived_grp["id"],
         },
         {
             "account_id": acct_active["id"],
             "date": "2026-03-15",
-            "amount_cents": -100,
+            "amount": "-1",
             "tag_ids": [tag_will_archive["id"]],
         },
     ):
@@ -2594,11 +3081,11 @@ def test_transaction_tag_attachments_ordering_idempotency_and_guards(
     assert _head_commit_id(client) == prev_head
 
     # Split parent rejects tag mutations -> 422, 0 commits
-    split_base = _create_tx(client, acct["id"], amount_cents=-5000)
+    split_base = _create_tx(client, acct["id"], amount="-50")
     assert (
         client.put(
             f"/api/transactions/{split_base['id']}/splits",
-            json={"splits": [{"amount_cents": -3000}, {"amount_cents": -2000}]},
+            json={"splits": [{"amount": "-30"}, {"amount": "-20"}]},
         ).status_code
         == 200
     )
@@ -2636,6 +3123,9 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
 ) -> None:
     acct_checking = _create_account(client, name=_next_name("SplitChecking"))
     acct_401k = _create_account(client, name=_next_name("Split401k"))
+    non_base_asset = _create_asset(
+        client, name=_next_name("SplitEUR"), symbol=_next_symbol("SEUR")
+    )
 
     grp_exp = _create_group(client, kind="expense")
     cat_groc = _create_category(client, grp_exp["id"])
@@ -2647,12 +3137,14 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
     tag_parent = _create_tag(client)
     tag_child = _create_tag(client)
 
-    # Regular 3-way split on categorized + tagged parent clears parent category & tags in 1 commit
+    # Regular 3-way split on non-base asset parent clears parent category & tags in 1 commit;
+    # all children always inherit their parent's asset.
     parent = _create_tx(
         client,
         acct_checking["id"],
         tx_date="2026-04-01",
-        amount_cents=-12000,
+        amount="-120.00",
+        asset_id=non_base_asset["id"],
         payee="Target",
         note="Big run",
         category_id=cat_groc["id"],
@@ -2664,15 +3156,15 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
         f"/api/transactions/{parent['id']}/splits",
         json={
             "splits": [
-                {"amount_cents": -7000, "category_id": cat_groc["id"]},
+                {"amount": "-70.00", "category_id": cat_groc["id"]},
                 {
-                    "amount_cents": -3000,
+                    "amount": "-30",
                     "category_id": cat_health["id"],
                     "payee": None,
                     "reviewed": False,
                 },
                 {
-                    "amount_cents": -2000,
+                    "amount": "-20.0",
                     "payee": "  Target Optical  ",
                     "note": "  Contacts  ",
                     "tag_ids": [tag_child["id"]],
@@ -2685,6 +3177,7 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
     sp = split_resp.json()
     _assert_transaction_shape(sp)
     assert sp["is_split_parent"] is True
+    assert sp["asset_id"] == non_base_asset["id"]
     assert sp["category_id"] is None
     assert sp["category"] is None
     assert sp["is_transfer"] is False
@@ -2693,17 +3186,20 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
     _assert_new_commit(client, prev_head, expected_reason="Split Target receipt")
 
     c1, c2, c3 = sp["splits"]
+    for child in (c1, c2, c3):
+        assert child["asset_id"] == non_base_asset["id"]
+        assert child["asset"] == non_base_asset
     # Line 1 omitted payee & reviewed -> inherited from parent
-    assert c1["amount_cents"] == -7000
+    assert c1["amount"] == "-70"
     assert c1["payee"] == "Target"
     assert c1["reviewed"] is True
     assert c1["category_id"] == cat_groc["id"]
     # Line 2 explicit null payee & reviewed=False
-    assert c2["amount_cents"] == -3000
+    assert c2["amount"] == "-30"
     assert c2["payee"] is None
     assert c2["reviewed"] is False
     # Line 3 custom payee, note, tags
-    assert c3["amount_cents"] == -2000
+    assert c3["amount"] == "-20"
     assert c3["payee"] == "Target Optical"
     assert c3["note"] == "Contacts"
     assert [t["id"] for t in c3["tags"]] == [tag_child["id"]]
@@ -2712,6 +3208,7 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
     c1_direct = client.get(f"/api/transactions/{c1['id']}").json()
     _assert_transaction_shape(c1_direct)
     assert c1_direct["parent_transaction_id"] == parent["id"]
+    assert c1_direct["asset_id"] == non_base_asset["id"]
     assert c1_direct["is_split_parent"] is False
     assert c1_direct["splits"] == []
 
@@ -2720,7 +3217,7 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
         client,
         acct_checking["id"],
         tx_date="2026-04-15",
-        amount_cents=300000,
+        amount="3000",
         payee="Employer Inc",
     )
     prev_head = _head_commit_id(client)
@@ -2729,14 +3226,14 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
         json={
             "splits": [
                 {
-                    "amount_cents": 450000,
+                    "amount": "4500",
                     "category_id": cat_gross["id"],
                     "note": "Gross pay",
                 },
-                {"amount_cents": -90000, "category_id": cat_tax["id"], "note": "Taxes"},
-                {"amount_cents": -40000, "is_transfer": True, "note": "401k deferral"},
+                {"amount": "-900", "category_id": cat_tax["id"], "note": "Taxes"},
+                {"amount": "-400", "is_transfer": True, "note": "401k deferral"},
                 {
-                    "amount_cents": -20000,
+                    "amount": "-200",
                     "category_id": cat_health["id"],
                     "note": "Health",
                 },
@@ -2747,11 +3244,11 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
     assert pay_resp.status_code == 200, pay_resp.text
     pay_sp = pay_resp.json()
     _assert_transaction_shape(pay_sp)
-    assert [c["amount_cents"] for c in pay_sp["splits"]] == [
-        450000,
-        -90000,
-        -40000,
-        -20000,
+    assert [c["amount"] for c in pay_sp["splits"]] == [
+        "4500",
+        "-900",
+        "-400",
+        "-200",
     ]
     _assert_new_commit(client, prev_head, expected_reason="Itemize paycheck")
 
@@ -2763,7 +3260,7 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
         client,
         acct_401k["id"],
         tx_date="2026-04-16",
-        amount_cents=40000,
+        amount="400",
         is_transfer=True,
         payee="401k Contribution",
     )
@@ -2788,7 +3285,7 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
         client,
         acct_checking["id"],
         tx_date="2026-04-17",
-        amount_cents=-5000,
+        amount="-50",
         payee="Department Store",
     )
     pr_resp = client.put(
@@ -2796,12 +3293,12 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
         json={
             "splits": [
                 {
-                    "amount_cents": -8000,
+                    "amount": "-80",
                     "category_id": cat_groc["id"],
                     "note": "Jacket",
                 },
                 {
-                    "amount_cents": 3000,
+                    "amount": "30",
                     "category_id": cat_groc["id"],
                     "note": "Shirt return",
                 },
@@ -2811,15 +3308,15 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
     assert pr_resp.status_code == 200
     pr_sp = pr_resp.json()
     _assert_transaction_shape(pr_sp)
-    assert [c["amount_cents"] for c in pr_sp["splits"]] == [-8000, 3000]
+    assert [c["amount"] for c in pr_sp["splits"]] == ["-80", "30"]
 
     # Splitting an unlinked transfer clears parent is_transfer to False
     unlinked_xfer = _create_tx(
-        client, acct_checking["id"], amount_cents=-6000, is_transfer=True
+        client, acct_checking["id"], amount="-60", is_transfer=True
     )
     split_xfer = client.put(
         f"/api/transactions/{unlinked_xfer['id']}/splits",
-        json={"splits": [{"amount_cents": -4000}, {"amount_cents": -2000}]},
+        json={"splits": [{"amount": "-40"}, {"amount": "-20"}]},
     )
     assert split_xfer.status_code == 200
     assert split_xfer.json()["is_split_parent"] is True
@@ -2828,10 +3325,14 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
 
 def test_splits_validation_child_restrictions_and_parent_propagation_guards(
     client: httpx.Client,
+    default_base_asset: dict[str, Any],
 ) -> None:
     acct1 = _create_account(client, name=_next_name("PropAcct1"))
     acct2 = _create_account(client, name=_next_name("PropAcct2"))
     acct3 = _create_account(client, name=_next_name("PropAcct3"))
+    eur_asset = _create_asset(
+        client, name=_next_name("PropEUR"), symbol=_next_symbol("PEUR")
+    )
     grp = _create_group(client)
     cat1 = _create_category(client, grp["id"])
     cat2 = _create_category(client, grp["id"])
@@ -2841,8 +3342,8 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
         client,
         acct1["id"],
         tx_date="2026-04-05",
-        amount_cents=-10000,
-        currency="USD",
+        amount="-100",
+        asset_id=default_base_asset["id"],
         status="pending",
     )
 
@@ -2850,16 +3351,27 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
     prev_head = _head_commit_id(client)
     bad_splits: list[dict[str, Any]] = [
         {"splits": []},
-        {"splits": [{"amount_cents": -10000}]},
-        {"splits": [{"amount_cents": -6000}, {"amount_cents": -3000}]},
-        {"splits": [{"amount_cents": -10000}, {"amount_cents": 0}]},
+        {"splits": [{"amount": "-100"}]},
+        {"splits": [{"amount": "-60"}, {"amount": "-30"}]},
+        {"splits": [{"amount": "-100"}, {"amount": "0"}]},
+        {"splits": [{"amount": "-100"}, {"amount": "-0.00"}]},
+        {"splits": [{"amount": -60}, {"amount": -40}]},
+        {"splits": [{"amount_cents": -6000}, {"amount_cents": -4000}]},
+        {"splits": [{"amount": "-60", "amount_cents": -6000}, {"amount": "-40"}]},
+        {"splits": [{"amount": "-60", "currency": "USD"}, {"amount": "-40"}]},
         {
             "splits": [
-                {"amount_cents": -6000, "is_transfer": True, "category_id": cat1["id"]},
-                {"amount_cents": -4000},
+                {"amount": "-60", "asset_id": eur_asset["id"]},
+                {"amount": "-40"},
             ]
         },
-        {"splits": [{"amount_cents": -6000}, {"amount_cents": -4000}], "extra": 1},
+        {
+            "splits": [
+                {"amount": "-60", "is_transfer": True, "category_id": cat1["id"]},
+                {"amount": "-40"},
+            ]
+        },
+        {"splits": [{"amount": "-60"}, {"amount": "-40"}], "extra": 1},
     ]
     for payload in bad_splits:
         resp = client.put(f"/api/transactions/{tx['id']}/splits", json=payload)
@@ -2873,8 +3385,8 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
         f"/api/transactions/{tx['id']}/splits",
         json={
             "splits": [
-                {"amount_cents": -6000, "category_id": cat1["id"]},
-                {"amount_cents": -4000, "is_transfer": True},
+                {"amount": "-60", "category_id": cat1["id"]},
+                {"amount": "-40", "is_transfer": True},
             ]
         },
     ).json()
@@ -2909,13 +3421,14 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
         == 200
     )
 
-    # Child forbidden mutations: PATCH shared fields -> 422, DELETE/restore -> 409, split child -> 422
+    # Child forbidden mutations: PATCH shared fields (including asset_id & amount) -> 422,
+    # DELETE/restore -> 409, split child -> 422
     prev_head = _head_commit_id(client)
     for bad_child_patch in (
         {"account_id": acct2["id"]},
-        {"currency": "EUR"},
+        {"asset_id": eur_asset["id"]},
         {"date": "2026-04-06"},
-        {"amount_cents": -5000},
+        {"amount": "-50"},
         {"status": "reconciled"},
     ):
         resp = client.patch(f"/api/transactions/{c1['id']}", json=bad_child_patch)
@@ -2927,19 +3440,19 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
     assert (
         client.put(
             f"/api/transactions/{c1['id']}/splits",
-            json={"splits": [{"amount_cents": -3000}, {"amount_cents": -3000}]},
+            json={"splits": [{"amount": "-30"}, {"amount": "-30"}]},
         ).status_code
         == 422
     )
     assert _head_commit_id(client) == prev_head
 
-    # Parent PATCH of account_id, currency, date, status propagates atomically in 1 commit!
+    # Parent PATCH of account_id, asset_id, date, status propagates atomically in 1 commit!
     prev_head = _head_commit_id(client)
     prop_resp = client.patch(
         f"/api/transactions/{tx['id']}",
         json={
             "account_id": acct2["id"],
-            "currency": "EUR",
+            "asset_id": eur_asset["id"],
             "date": "2026-04-20",
             "status": "reconciled",
             "reason": "Propagate shared parent fields",
@@ -2949,22 +3462,33 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
     prop = prop_resp.json()
     _assert_transaction_shape(prop)
     assert prop["account_id"] == acct2["id"]
-    assert prop["currency"] == "EUR"
+    assert prop["asset_id"] == eur_asset["id"]
+    assert prop["asset"] == eur_asset
     assert prop["date"] == "2026-04-20"
     assert prop["status"] == "reconciled"
     for child in prop["splits"]:
         assert child["account_id"] == acct2["id"]
-        assert child["currency"] == "EUR"
+        assert child["asset_id"] == eur_asset["id"]
+        assert child["asset"] == eur_asset
         assert child["date"] == "2026-04-20"
         assert child["status"] == "reconciled"
     _assert_new_commit(
         client, prev_head, expected_reason="Propagate shared parent fields"
     )
 
+    # No-op PATCH on split parent with same asset_id -> 200, 0 commits
+    prev_head = _head_commit_id(client)
+    noop_parent = client.patch(
+        f"/api/transactions/{tx['id']}", json={"asset_id": eur_asset["id"]}
+    )
+    assert noop_parent.status_code == 200
+    assert _head_commit_id(client) == prev_head
+
     # Parent forbidden PATCH fields -> 422, zero commits
     prev_head = _head_commit_id(client)
     for bad_parent_patch in (
-        {"amount_cents": -12000},
+        {"amount": "-120"},
+        {"asset_id": None},
         {"category_id": cat1["id"]},
         {"is_transfer": True},
         {"tag_ids": [tag1["id"]]},
@@ -2975,13 +3499,13 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
         )
     assert _head_commit_id(client) == prev_head
 
-    # Pair child c2 (-4000 EUR in acct2) with +4000 EUR in acct3 -> parent propagation guard -> 409!
+    # Pair child c2 (-40 EUR in acct2) with +40 EUR in acct3 -> parent propagation guard -> 409!
     cp_eur = _create_tx(
         client,
         acct3["id"],
         tx_date="2026-04-20",
-        amount_cents=4000,
-        currency="EUR",
+        amount="40",
+        asset_id=eur_asset["id"],
         is_transfer=True,
     )
     assert (
@@ -3000,14 +3524,18 @@ def test_splits_validation_child_restrictions_and_parent_propagation_guards(
         ).status_code
         == 409
     )
-    # Changing parent currency would mutate paired child's currency -> 409!
+    # Changing parent asset_id when any child is paired -> 409!
     assert (
         client.patch(
-            f"/api/transactions/{tx['id']}", json={"currency": "USD"}
+            f"/api/transactions/{tx['id']}",
+            json={"asset_id": default_base_asset["id"]},
         ).status_code
         == 409
     )
     assert _head_commit_id(client) == prev_head
+    still_eur = client.get(f"/api/transactions/{tx['id']}").json()
+    assert still_eur["asset_id"] == eur_asset["id"]
+    assert all(ch["asset_id"] == eur_asset["id"] for ch in still_eur["splits"])
 
 
 def test_resplit_in_place_same_second_delete_restore_and_unsplit(
@@ -3020,27 +3548,27 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
     cat2 = _create_category(client, grp["id"])
     tag1 = _create_tag(client)
 
-    parent = _create_tx(client, acct1["id"], amount_cents=-10000, payee="ParentPayee")
-    other_tx = _create_tx(client, acct1["id"], amount_cents=-1000)
+    parent = _create_tx(client, acct1["id"], amount="-100", payee="ParentPayee")
+    other_tx = _create_tx(client, acct1["id"], amount="-10")
 
     sp1 = client.put(
         f"/api/transactions/{parent['id']}/splits",
         json={
             "splits": [
                 {
-                    "amount_cents": -6000,
+                    "amount": "-60",
                     "category_id": cat1["id"],
                     "payee": "KeepChildPayee",
                     "reviewed": True,
                 },
-                {"amount_cents": -4000, "is_transfer": True},
+                {"amount": "-40", "is_transfer": True},
             ]
         },
     ).json()
     c1, c2 = sp1["splits"]
 
     # Pair c2 to counterpart in acct2
-    cp = _create_tx(client, acct2["id"], amount_cents=4000, is_transfer=True)
+    cp = _create_tx(client, acct2["id"], amount="40", is_transfer=True)
     assert (
         client.post(
             f"/api/transactions/{c2['id']}/transfer-link",
@@ -3070,8 +3598,8 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             f"/api/transactions/{parent['id']}/splits",
             json={
                 "splits": [
-                    {"id": c1["id"], "amount_cents": -5000},
-                    {"id": c1["id"], "amount_cents": -5000},
+                    {"id": c1["id"], "amount": "-50"},
+                    {"id": c1["id"], "amount": "-50"},
                 ]
             },
         ).status_code
@@ -3082,8 +3610,8 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             f"/api/transactions/{parent['id']}/splits",
             json={
                 "splits": [
-                    {"amount_cents": -6000, "category_id": cat_arch_split["id"]},
-                    {"amount_cents": -4000},
+                    {"amount": "-60", "category_id": cat_arch_split["id"]},
+                    {"amount": "-40"},
                 ]
             },
         ).status_code
@@ -3094,8 +3622,8 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             f"/api/transactions/{parent['id']}/splits",
             json={
                 "splits": [
-                    {"amount_cents": -6000, "tag_ids": [tag_arch_split["id"]]},
-                    {"amount_cents": -4000},
+                    {"amount": "-60", "tag_ids": [tag_arch_split["id"]]},
+                    {"amount": "-40"},
                 ]
             },
         ).status_code
@@ -3108,8 +3636,8 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             f"/api/transactions/{parent['id']}/splits",
             json={
                 "splits": [
-                    {"id": 99999999, "amount_cents": -6000},
-                    {"amount_cents": -4000},
+                    {"id": 99999999, "amount": "-60"},
+                    {"amount": "-40"},
                 ]
             },
         ).status_code
@@ -3120,8 +3648,8 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             f"/api/transactions/{parent['id']}/splits",
             json={
                 "splits": [
-                    {"id": other_tx["id"], "amount_cents": -6000},
-                    {"amount_cents": -4000},
+                    {"id": other_tx["id"], "amount": "-60"},
+                    {"amount": "-40"},
                 ]
             },
         ).status_code
@@ -3133,8 +3661,8 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             f"/api/transactions/{parent['id']}/splits",
             json={
                 "splits": [
-                    {"id": c1["id"], "amount_cents": -5500},
-                    {"id": c2["id"], "amount_cents": -4500, "is_transfer": True},
+                    {"id": c1["id"], "amount": "-55"},
+                    {"id": c2["id"], "amount": "-45", "is_transfer": True},
                 ]
             },
         ).status_code
@@ -3146,8 +3674,8 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             f"/api/transactions/{parent['id']}/splits",
             json={
                 "splits": [
-                    {"id": c1["id"], "amount_cents": -6000},
-                    {"id": c2["id"], "amount_cents": -4000, "is_transfer": False},
+                    {"id": c1["id"], "amount": "-60"},
+                    {"id": c2["id"], "amount": "-40", "is_transfer": False},
                 ]
             },
         ).status_code
@@ -3162,9 +3690,9 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
         f"/api/transactions/{parent['id']}/splits",
         json={
             "splits": [
-                {"id": c1["id"], "amount_cents": -7000, "category_id": cat2["id"]},
+                {"id": c1["id"], "amount": "-70", "category_id": cat2["id"]},
                 {
-                    "amount_cents": -3000,
+                    "amount": "-30",
                     "category_id": cat1["id"],
                     "note": "Child 3 note",
                     "tag_ids": [tag1["id"]],
@@ -3184,7 +3712,7 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
     updated_c1 = sp2["splits"][0]
     new_c3 = sp2["splits"][1]
     assert updated_c1["id"] == c1["id"]
-    assert updated_c1["amount_cents"] == -7000
+    assert updated_c1["amount"] == "-70"
     assert updated_c1["category_id"] == cat2["id"]
     assert updated_c1["payee"] == "KeepChildPayee"
     assert updated_c1["reviewed"] is True
@@ -3192,7 +3720,7 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
     assert new_c3["note"] == "Child 3 note"
     assert [t["id"] for t in new_c3["tags"]] == [tag1["id"]]
 
-    # Exact idempotent no-op re-split across second boundary -> 200, 0 commits, updated_at unchanged!
+    # Exact idempotent no-op re-split (even with non-canonical equal decimal strings) -> 0 commits!
     time.sleep(1.1)
     prev_head = _head_commit_id(client)
     noop_resplit = client.put(
@@ -3201,7 +3729,7 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
             "splits": [
                 {
                     "id": updated_c1["id"],
-                    "amount_cents": updated_c1["amount_cents"],
+                    "amount": "-70.00",
                     "category_id": updated_c1["category_id"],
                     "payee": updated_c1["payee"],
                     "note": updated_c1["note"],
@@ -3211,7 +3739,7 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
                 },
                 {
                     "id": new_c3["id"],
-                    "amount_cents": new_c3["amount_cents"],
+                    "amount": "-30.000",
                     "category_id": new_c3["category_id"],
                     "payee": new_c3["payee"],
                     "note": new_c3["note"],
@@ -3243,16 +3771,16 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
 
     # Same-second edge case: re-split -> immediate soft-delete -> immediate restore
     # MUST restore ONLY children active at delete time, NEVER previously superseded children!
-    fast_parent = _create_tx(client, acct1["id"], amount_cents=-10000)
+    fast_parent = _create_tx(client, acct1["id"], amount="-100")
     gen1 = client.put(
         f"/api/transactions/{fast_parent['id']}/splits",
-        json={"splits": [{"amount_cents": -6000}, {"amount_cents": -4000}]},
+        json={"splits": [{"amount": "-60"}, {"amount": "-40"}]},
     ).json()
     old_ids = {c["id"] for c in gen1["splits"]}
 
     gen2 = client.put(
         f"/api/transactions/{fast_parent['id']}/splits",
-        json={"splits": [{"amount_cents": -7500}, {"amount_cents": -2500}]},
+        json={"splits": [{"amount": "-75"}, {"amount": "-25"}]},
     ).json()
     current_ids = {c["id"] for c in gen2["splits"]}
     assert old_ids.isdisjoint(current_ids)
@@ -3271,25 +3799,27 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
     _assert_transaction_shape(rf)
     assert rf["deleted_at"] is None
     assert {c["id"] for c in rf["splits"]} == current_ids
-    assert sum(c["amount_cents"] for c in rf["splits"]) == -10000
+    assert sum((Decimal(c["amount"]) for c in rf["splits"]), Decimal(0)) == Decimal(
+        -100
+    )
     for old_id in old_ids:
         assert (
             client.get(f"/api/transactions/{old_id}").json()["deleted_at"] is not None
         )
 
     # Soft-deleting a split parent with a transfer-paired child unlinks the child's counterpart!
-    del_split_parent = _create_tx(client, acct1["id"], amount_cents=-8000)
+    del_split_parent = _create_tx(client, acct1["id"], amount="-80")
     del_sp = client.put(
         f"/api/transactions/{del_split_parent['id']}/splits",
         json={
             "splits": [
-                {"amount_cents": -5000, "category_id": cat1["id"]},
-                {"amount_cents": -3000, "is_transfer": True},
+                {"amount": "-50", "category_id": cat1["id"]},
+                {"amount": "-30", "is_transfer": True},
             ]
         },
     ).json()
     del_sp_leg = del_sp["splits"][1]
-    del_sp_cp = _create_tx(client, acct2["id"], amount_cents=3000, is_transfer=True)
+    del_sp_cp = _create_tx(client, acct2["id"], amount="30", is_transfer=True)
     assert (
         client.post(
             f"/api/transactions/{del_sp_leg['id']}/transfer-link",
@@ -3306,7 +3836,7 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
     assert del_sp_cp_after["is_transfer"] is True
 
     # Unsplit: pair one child first so we verify unsplit unlinks child transfers too!
-    cp2 = _create_tx(client, acct2["id"], amount_cents=3000, is_transfer=True)
+    cp2 = _create_tx(client, acct2["id"], amount="30", is_transfer=True)
     assert (
         client.patch(
             f"/api/transactions/{new_c3['id']}", json={"is_transfer": True}
@@ -3369,7 +3899,10 @@ def test_resplit_in_place_same_second_delete_restore_and_unsplit(
 # ---------------------------------------------------------------------------
 
 
-def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
+def test_unlinked_and_upfront_paired_transfers(
+    client: httpx.Client,
+    default_base_asset: dict[str, Any],
+) -> None:
     acct_a = _create_account(client, name=_next_name("XferChecking"))
     acct_b = _create_account(client, name=_next_name("XferSavings"))
     acct_eur = _create_account(client, name=_next_name("XferEUR"))
@@ -3381,18 +3914,30 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
         == 200
     )
 
+    eur_asset = _create_asset(
+        client, name=_next_name("XferEuro"), symbol=_next_symbol("XEUR")
+    )
+    btc_asset = _create_asset(
+        client, name=_next_name("XferBitcoin"), symbol=_next_symbol("XBTC")
+    )
+
     grp = _create_group(client)
     cat = _create_category(client, grp["id"])
     tag = _create_tag(client)
 
-    # Unlinked transfer on create
-    unlinked = _create_tx(client, acct_a["id"], amount_cents=-7500, is_transfer=True)
+    # Unlinked transfer on create (and changing asset_id on an unlinked transfer succeeds!)
+    unlinked = _create_tx(client, acct_a["id"], amount="-75", is_transfer=True)
     assert unlinked["is_transfer"] is True
     assert unlinked["transfer_transaction_id"] is None
     assert unlinked["category_id"] is None
+    unlinked_reasset = client.patch(
+        f"/api/transactions/{unlinked['id']}", json={"asset_id": eur_asset["id"]}
+    )
+    assert unlinked_reasset.status_code == 200
+    assert unlinked_reasset.json()["asset_id"] == eur_asset["id"]
 
     # Categorized tx PATCH is_transfer=True clears category_id
-    cat_tx = _create_tx(client, acct_a["id"], amount_cents=-5000, category_id=cat["id"])
+    cat_tx = _create_tx(client, acct_a["id"], amount="-50", category_id=cat["id"])
     to_xfer = client.patch(
         f"/api/transactions/{cat_tx['id']}", json={"is_transfer": True}
     )
@@ -3412,7 +3957,7 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
     )
     assert _head_commit_id(client) == prev_head
 
-    # Same-currency upfront paired transfer in 1 atomic commit
+    # Same-asset upfront paired transfer (defaulting both asset_id and counterpart_asset_id to base_asset_id)
     prev_head = _head_commit_id(client)
     upfront_resp = client.post(
         "/api/transactions",
@@ -3420,8 +3965,7 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
             "account_id": acct_a["id"],
             "transfer_account_id": acct_b["id"],
             "date": "2026-04-10",
-            "amount_cents": -50000,
-            "currency": "USD",
+            "amount": "-500.25",
             "payee": "Monthly Savings",
             "note": "Reserve transfer",
             "status": "reconciled",
@@ -3436,8 +3980,9 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
     _assert_new_commit(client, prev_head, expected_reason="Upfront paired transfer")
 
     assert primary["is_transfer"] is True
-    assert primary["amount_cents"] == -50000
-    assert primary["currency"] == "USD"
+    assert primary["amount"] == "-500.25"
+    assert primary["asset_id"] == default_base_asset["id"]
+    assert primary["asset"] == default_base_asset
     assert [t["id"] for t in primary["tags"]] == [tag["id"]]
     cp_id = primary["transfer_transaction_id"]
     assert cp_id is not None
@@ -3445,16 +3990,18 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
         "transaction_id": cp_id,
         "account_id": acct_b["id"],
         "account_name": acct_b["name"],
-        "amount_cents": 50000,
-        "currency": "USD",
+        "amount": "500.25",
+        "asset_id": default_base_asset["id"],
+        "asset": default_base_asset,
         "date": "2026-04-10",
     }
 
     counterpart = client.get(f"/api/transactions/{cp_id}").json()
     _assert_transaction_shape(counterpart)
     assert counterpart["account_id"] == acct_b["id"]
-    assert counterpart["amount_cents"] == 50000
-    assert counterpart["currency"] == "USD"
+    assert counterpart["amount"] == "500.25"
+    assert counterpart["asset_id"] == default_base_asset["id"]
+    assert counterpart["asset"] == default_base_asset
     assert counterpart["date"] == "2026-04-10"
     assert counterpart["payee"] == "Monthly Savings"
     assert counterpart["note"] == "Reserve transfer"
@@ -3464,7 +4011,39 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
     assert counterpart["transfer_transaction_id"] == primary["id"]
     assert counterpart["tags"] == []
 
-    # Cross-currency upfront paired transfer in 1 atomic commit
+    # Same-asset paired transfer with explicit non-base asset_id and omitted counterpart_asset_id
+    # MUST default counterpart_asset_id to primary's asset (eur_asset), NOT base_asset_id!
+    eur_default_cp = _create_tx(
+        client,
+        acct_a["id"],
+        tx_date="2026-04-10",
+        amount="250.50",
+        asset_id=eur_asset["id"],
+        transfer_account_id=acct_b["id"],
+        counterpart_amount="-250.500",
+    )
+    assert eur_default_cp["amount"] == "250.5"
+    assert eur_default_cp["asset_id"] == eur_asset["id"]
+    assert eur_default_cp["transfer_counterpart"]["asset_id"] == eur_asset["id"]
+    assert eur_default_cp["transfer_counterpart"]["asset"] == eur_asset
+    assert eur_default_cp["transfer_counterpart"]["amount"] == "-250.5"
+
+    # Explicit counterpart_asset_id=None also defaults to primary's asset,
+    # and 38-digit negative amount negates cleanly without int64 overflow.
+    big_xfer = _create_tx(
+        client,
+        acct_a["id"],
+        tx_date="2026-04-10",
+        amount="-" + "9" * 38,
+        asset_id=eur_asset["id"],
+        transfer_account_id=acct_b["id"],
+        counterpart_asset_id=None,
+    )
+    assert big_xfer["amount"] == "-" + "9" * 38
+    assert big_xfer["transfer_counterpart"]["asset_id"] == eur_asset["id"]
+    assert big_xfer["transfer_counterpart"]["amount"] == "9" * 38
+
+    # Cross-asset upfront paired transfer in 1 atomic commit (USD -> EUR, and USD -> fractional BTC)
     prev_head = _head_commit_id(client)
     fx_resp = client.post(
         "/api/transactions",
@@ -3472,10 +4051,10 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
             "account_id": acct_a["id"],
             "transfer_account_id": acct_eur["id"],
             "date": "2026-04-11",
-            "amount_cents": -100000,
-            "currency": "USD",
-            "counterpart_amount_cents": 92000,
-            "counterpart_currency": "  eur  ",
+            "amount": "-1000.00",
+            "asset_id": default_base_asset["id"],
+            "counterpart_amount": "+920.50",
+            "counterpart_asset_id": eur_asset["id"],
             "reason": "USD to EUR wire",
         },
     )
@@ -3483,14 +4062,30 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
     fx_primary = fx_resp.json()
     _assert_transaction_shape(fx_primary)
     _assert_new_commit(client, prev_head, expected_reason="USD to EUR wire")
-    assert fx_primary["transfer_counterpart"]["amount_cents"] == 92000
-    assert fx_primary["transfer_counterpart"]["currency"] == "EUR"
+    assert fx_primary["amount"] == "-1000"
+    assert fx_primary["transfer_counterpart"]["amount"] == "920.5"
+    assert fx_primary["transfer_counterpart"]["asset_id"] == eur_asset["id"]
+    assert fx_primary["transfer_counterpart"]["asset"] == eur_asset
     fx_cp = client.get(
         f"/api/transactions/{fx_primary['transfer_transaction_id']}"
     ).json()
-    assert fx_cp["amount_cents"] == 92000
-    assert fx_cp["currency"] == "EUR"
+    assert fx_cp["amount"] == "920.5"
+    assert fx_cp["asset_id"] == eur_asset["id"]
+    assert fx_cp["asset"] == eur_asset
     assert fx_cp["transfer_transaction_id"] == fx_primary["id"]
+
+    btc_buy = _create_tx(
+        client,
+        acct_a["id"],
+        tx_date="2026-04-11",
+        amount="-1000",
+        transfer_account_id=acct_b["id"],
+        counterpart_asset_id=btc_asset["id"],
+        counterpart_amount="0.010526315789473684",
+    )
+    assert btc_buy["asset_id"] == default_base_asset["id"]
+    assert btc_buy["transfer_counterpart"]["asset_id"] == btc_asset["id"]
+    assert btc_buy["transfer_counterpart"]["amount"] == "0.010526315789473684"
 
     # Upfront paired transfer errors -> ZERO ledger commits
     prev_head = _head_commit_id(client)
@@ -3500,65 +4095,138 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
             "account_id": acct_a["id"],
             "transfer_account_id": acct_a["id"],
             "date": "2026-04-12",
-            "amount_cents": -1000,
+            "amount": "-10",
         },
-        # Zero amount
+        # Zero primary amount
         {
             "account_id": acct_a["id"],
             "transfer_account_id": acct_b["id"],
             "date": "2026-04-12",
-            "amount_cents": 0,
+            "amount": "0",
         },
-        # Same-currency MIN_INT64 where negated counterpart_amount_cents overflows int64 max
         {
             "account_id": acct_a["id"],
             "transfer_account_id": acct_b["id"],
             "date": "2026-04-12",
-            "amount_cents": INT64_MIN,
+            "amount": "-0.00",
+        },
+        # Zero counterpart amount
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_eur["id"],
+            "date": "2026-04-12",
+            "amount": "-10",
+            "counterpart_asset_id": eur_asset["id"],
+            "counterpart_amount": "0",
+        },
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_eur["id"],
+            "date": "2026-04-12",
+            "amount": "-10",
+            "counterpart_asset_id": eur_asset["id"],
+            "counterpart_amount": "-0.00",
         },
         # Explicit is_transfer=False
         {
             "account_id": acct_a["id"],
             "transfer_account_id": acct_b["id"],
             "date": "2026-04-12",
-            "amount_cents": -1000,
+            "amount": "-10",
             "is_transfer": False,
         },
-        # Cross-currency missing counterpart_amount_cents
+        # Cross-asset missing counterpart_amount (omitted or explicit null)
         {
             "account_id": acct_a["id"],
             "transfer_account_id": acct_eur["id"],
             "date": "2026-04-12",
-            "amount_cents": -1000,
-            "currency": "USD",
-            "counterpart_currency": "EUR",
+            "amount": "-10",
+            "asset_id": default_base_asset["id"],
+            "counterpart_asset_id": eur_asset["id"],
         },
-        # Same currency wrong magnitude
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_eur["id"],
+            "date": "2026-04-12",
+            "amount": "-10",
+            "counterpart_asset_id": eur_asset["id"],
+            "counterpart_amount": None,
+        },
+        # Same asset wrong magnitude (including beyond float64 precision!)
         {
             "account_id": acct_a["id"],
             "transfer_account_id": acct_b["id"],
             "date": "2026-04-12",
-            "amount_cents": -1000,
-            "currency": "USD",
-            "counterpart_amount_cents": 999,
-            "counterpart_currency": "USD",
+            "amount": "-10",
+            "asset_id": default_base_asset["id"],
+            "counterpart_amount": "9.99",
+            "counterpart_asset_id": default_base_asset["id"],
         },
-        # Same sign on cross-currency
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_b["id"],
+            "date": "2026-04-12",
+            "amount": "-100000000000000001",
+            "counterpart_amount": "100000000000000002",
+        },
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_b["id"],
+            "date": "2026-04-12",
+            "amount": "-0.000000000000000001",
+            "counterpart_amount": "0.000000000000000002",
+        },
+        # Same sign on same-asset and cross-asset
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_b["id"],
+            "date": "2026-04-12",
+            "amount": "-10",
+            "counterpart_amount": "-10",
+        },
         {
             "account_id": acct_a["id"],
             "transfer_account_id": acct_eur["id"],
             "date": "2026-04-12",
-            "amount_cents": -1000,
-            "currency": "USD",
-            "counterpart_amount_cents": -900,
-            "counterpart_currency": "EUR",
+            "amount": "-10",
+            "counterpart_amount": "-9",
+            "counterpart_asset_id": eur_asset["id"],
+        },
+        {
+            "account_id": acct_a["id"],
+            "transfer_account_id": acct_eur["id"],
+            "date": "2026-04-12",
+            "amount": "10",
+            "counterpart_amount": "9",
+            "counterpart_asset_id": eur_asset["id"],
+        },
+        # counterpart_asset_id or counterpart_amount without transfer_account_id -> 422
+        {
+            "account_id": acct_a["id"],
+            "date": "2026-04-12",
+            "amount": "-10",
+            "counterpart_asset_id": eur_asset["id"],
+        },
+        {
+            "account_id": acct_a["id"],
+            "date": "2026-04-12",
+            "amount": "-10",
+            "counterpart_amount": "10",
+        },
+        {
+            "account_id": acct_a["id"],
+            "date": "2026-04-12",
+            "amount": "-10",
+            "is_transfer": True,
+            "counterpart_asset_id": eur_asset["id"],
+            "counterpart_amount": "9",
         },
         # Non-null category_id
         {
             "account_id": acct_a["id"],
             "transfer_account_id": acct_b["id"],
             "date": "2026-04-12",
-            "amount_cents": -1000,
+            "amount": "-10",
             "category_id": cat["id"],
         },
     ]
@@ -3576,7 +4244,7 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
                 "account_id": acct_a["id"],
                 "transfer_account_id": acct_archived["id"],
                 "date": "2026-04-12",
-                "amount_cents": -1000,
+                "amount": "-10",
             },
         ).status_code
         == 409
@@ -3589,29 +4257,52 @@ def test_unlinked_and_upfront_paired_transfers(client: httpx.Client) -> None:
                 "account_id": acct_a["id"],
                 "transfer_account_id": 99999999,
                 "date": "2026-04-12",
-                "amount_cents": -1000,
+                "amount": "-10",
             },
         ).status_code
         == 404
     )
+    # Unknown or out-of-int64 counterpart_asset_id -> 404
+    for missing_asset_id in (99999999, INT64_MAX + 1, 999999999999999999999999):
+        assert (
+            client.post(
+                "/api/transactions",
+                json={
+                    "account_id": acct_a["id"],
+                    "transfer_account_id": acct_b["id"],
+                    "date": "2026-04-12",
+                    "amount": "-10",
+                    "counterpart_asset_id": missing_asset_id,
+                    "counterpart_amount": "10",
+                },
+            ).status_code
+            == 404
+        )
     assert _head_commit_id(client) == prev_head
 
 
 def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
     client: httpx.Client,
+    default_base_asset: dict[str, Any],
 ) -> None:
     acct1 = _create_account(client, name=_next_name("LateXfer1"))
     acct2 = _create_account(client, name=_next_name("LateXfer2"))
     acct3 = _create_account(client, name=_next_name("LateXfer3"))
+    eur_asset = _create_asset(
+        client, name=_next_name("LateEUR"), symbol=_next_symbol("LEUR")
+    )
+    btc_asset = _create_asset(
+        client, name=_next_name("LateBTC"), symbol=_next_symbol("LBTC")
+    )
     grp = _create_group(client)
     cat = _create_category(client, grp["id"])
 
     # Tuesday unlinked transfer + Thursday counterpart -> late pair
     tue = _create_tx(
-        client, acct1["id"], tx_date="2026-04-07", amount_cents=-25000, is_transfer=True
+        client, acct1["id"], tx_date="2026-04-07", amount="-250", is_transfer=True
     )
     thu = _create_tx(
-        client, acct2["id"], tx_date="2026-04-09", amount_cents=25000, is_transfer=True
+        client, acct2["id"], tx_date="2026-04-09", amount="250", is_transfer=True
     )
 
     prev_head = _head_commit_id(client)
@@ -3624,6 +4315,8 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
     _assert_transaction_shape(linked_tue)
     assert linked_tue["transfer_transaction_id"] == thu["id"]
     assert linked_tue["transfer_counterpart"]["date"] == "2026-04-09"
+    assert linked_tue["transfer_counterpart"]["amount"] == "250"
+    assert linked_tue["transfer_counterpart"]["asset_id"] == default_base_asset["id"]
     _assert_new_commit(client, prev_head, expected_reason="Late pair ACH")
 
     linked_thu = client.get(f"/api/transactions/{thu['id']}").json()
@@ -3640,8 +4333,8 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
     assert _head_commit_id(client) == prev_head
 
     # Pairing two categorized regular transactions clears BOTH categories atomically in 1 commit
-    reg_a = _create_tx(client, acct1["id"], amount_cents=-15000, category_id=cat["id"])
-    reg_b = _create_tx(client, acct2["id"], amount_cents=15000, category_id=cat["id"])
+    reg_a = _create_tx(client, acct1["id"], amount="-150", category_id=cat["id"])
+    reg_b = _create_tx(client, acct2["id"], amount="150", category_id=cat["id"])
     prev_head = _head_commit_id(client)
     pair_reg = client.post(
         f"/api/transactions/{reg_a['id']}/transfer-link",
@@ -3660,29 +4353,72 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
     assert reg_b_after["category_id"] is None
     assert reg_b_after["transfer_transaction_id"] == reg_a["id"]
 
-    # Cross-currency late pairing
-    fx_a = _create_tx(client, acct1["id"], amount_cents=-10000, currency="USD")
-    fx_b = _create_tx(client, acct2["id"], amount_cents=9150, currency="EUR")
+    # Cross-asset late pairing (USD -> EUR and USD -> fractional BTC)
+    fx_a = _create_tx(
+        client, acct1["id"], amount="-100", asset_id=default_base_asset["id"]
+    )
+    fx_b = _create_tx(client, acct2["id"], amount="91.5", asset_id=eur_asset["id"])
+    fx_link = client.post(
+        f"/api/transactions/{fx_a['id']}/transfer-link",
+        json={"counterpart_transaction_id": fx_b["id"]},
+    )
+    assert fx_link.status_code == 200
+    assert fx_link.json()["transfer_counterpart"]["asset_id"] == eur_asset["id"]
+    assert fx_link.json()["transfer_counterpart"]["amount"] == "91.5"
+
+    btc_a = _create_tx(
+        client, acct1["id"], amount="-50", asset_id=default_base_asset["id"]
+    )
+    btc_b = _create_tx(
+        client, acct2["id"], amount="0.00051234", asset_id=btc_asset["id"]
+    )
     assert (
         client.post(
-            f"/api/transactions/{fx_a['id']}/transfer-link",
-            json={"counterpart_transaction_id": fx_b["id"]},
+            f"/api/transactions/{btc_a['id']}/transfer-link",
+            json={"counterpart_transaction_id": btc_b["id"]},
         ).status_code
         == 200
     )
 
-    # Paired transfer PATCH guards -> 409, zero commits
+    # Exact-decimal high-precision same-asset late pairing (beyond float64) succeeds
+    hi_neg = _create_tx(client, acct1["id"], amount="-100000000000000001")
+    hi_pos = _create_tx(client, acct2["id"], amount="100000000000000001")
+    assert (
+        client.post(
+            f"/api/transactions/{hi_neg['id']}/transfer-link",
+            json={"counterpart_transaction_id": hi_pos["id"]},
+        ).status_code
+        == 200
+    )
+    tiny_neg = _create_tx(client, acct1["id"], amount="-0.000000000000000001")
+    tiny_pos = _create_tx(client, acct2["id"], amount="0.000000000000000001")
+    assert (
+        client.post(
+            f"/api/transactions/{tiny_neg['id']}/transfer-link",
+            json={"counterpart_transaction_id": tiny_pos["id"]},
+        ).status_code
+        == 200
+    )
+
+    # Paired transfer PATCH guards -> 409, zero commits (same-asset and cross-asset sides)
     prev_head = _head_commit_id(client)
     for bad_paired_patch in (
         {"is_transfer": False},
-        {"amount_cents": -26000},
-        {"currency": "EUR"},
+        {"amount": "-260"},
+        {"asset_id": eur_asset["id"]},
         {"account_id": acct2["id"]},
     ):
         resp = client.patch(f"/api/transactions/{tue['id']}", json=bad_paired_patch)
         assert resp.status_code == 409, (
             f"Expected 409 for {bad_paired_patch!r}, got {resp.status_code}"
         )
+    assert (
+        client.patch(
+            f"/api/transactions/{fx_b['id']}",
+            json={"asset_id": default_base_asset["id"]},
+        ).status_code
+        == 409
+    )
     assert _head_commit_id(client) == prev_head
 
     # Moving paired transfer to a THIRD active account succeeds
@@ -3700,26 +4436,34 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
     )
 
     # Error cases on transfer-link -> ZERO commits
-    same_acct_pos = _create_tx(client, acct1["id"], amount_cents=25000)
-    same_acct_neg = _create_tx(client, acct1["id"], amount_cents=-25000)
-    same_sign_neg = _create_tx(client, acct2["id"], amount_cents=-25000)
-    wrong_mag = _create_tx(client, acct2["id"], amount_cents=24999)
-    zero_tx = _create_tx(client, acct2["id"], amount_cents=0)
-    split_parent = _create_tx(client, acct1["id"], amount_cents=-2000)
+    same_acct_pos = _create_tx(client, acct1["id"], amount="250")
+    same_acct_neg = _create_tx(client, acct1["id"], amount="-250")
+    same_sign_neg = _create_tx(client, acct2["id"], amount="-250")
+    same_sign_eur = _create_tx(
+        client, acct2["id"], amount="-100", asset_id=eur_asset["id"]
+    )
+    wrong_mag = _create_tx(client, acct2["id"], amount="249.99")
+    hi_miss_neg = _create_tx(client, acct1["id"], amount="-100000000000000001")
+    hi_miss_pos = _create_tx(client, acct2["id"], amount="100000000000000002")
+    tiny_miss_neg = _create_tx(client, acct1["id"], amount="-0.000000000000000001")
+    tiny_miss_pos = _create_tx(client, acct2["id"], amount="0.000000000000000002")
+    zero_tx = _create_tx(client, acct2["id"], amount="0")
+    zero_eur = _create_tx(client, acct2["id"], amount="0", asset_id=eur_asset["id"])
+    split_parent = _create_tx(client, acct1["id"], amount="-20")
     assert (
         client.put(
             f"/api/transactions/{split_parent['id']}/splits",
-            json={"splits": [{"amount_cents": -1000}, {"amount_cents": -1000}]},
+            json={"splits": [{"amount": "-10"}, {"amount": "-10"}]},
         ).status_code
         == 200
     )
-    split_match = _create_tx(client, acct2["id"], amount_cents=2000)
-    deleted_tx = _create_tx(client, acct2["id"], amount_cents=25000)
+    split_match = _create_tx(client, acct2["id"], amount="20")
+    deleted_tx = _create_tx(client, acct2["id"], amount="250")
     assert client.delete(f"/api/transactions/{deleted_tx['id']}").status_code == 204
-    third_free = _create_tx(client, acct1["id"], amount_cents=-25000)
+    third_free = _create_tx(client, acct1["id"], amount="-250")
 
     acct_arch = _create_account(client, name=_next_name("ArchLinkAcct"))
-    tx_in_arch = _create_tx(client, acct_arch["id"], amount_cents=25000)
+    tx_in_arch = _create_tx(client, acct_arch["id"], amount="250")
     assert (
         client.patch(
             f"/api/accounts/{acct_arch['id']}", json={"status": "archived"}
@@ -3752,7 +4496,7 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
         ).status_code
         == 422
     )
-    # Same sign -> 422
+    # Same sign (same asset & cross asset) -> 422
     assert (
         client.post(
             f"/api/transactions/{same_acct_neg['id']}/transfer-link",
@@ -3760,7 +4504,14 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
         ).status_code
         == 422
     )
-    # Same currency wrong magnitude -> 422
+    assert (
+        client.post(
+            f"/api/transactions/{same_acct_neg['id']}/transfer-link",
+            json={"counterpart_transaction_id": same_sign_eur["id"]},
+        ).status_code
+        == 422
+    )
+    # Same asset wrong magnitude (standard & past float64 precision) -> 422
     assert (
         client.post(
             f"/api/transactions/{same_acct_neg['id']}/transfer-link",
@@ -3768,11 +4519,32 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
         ).status_code
         == 422
     )
-    # Zero amount -> 422
+    assert (
+        client.post(
+            f"/api/transactions/{hi_miss_neg['id']}/transfer-link",
+            json={"counterpart_transaction_id": hi_miss_pos["id"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/transactions/{tiny_miss_neg['id']}/transfer-link",
+            json={"counterpart_transaction_id": tiny_miss_pos["id"]},
+        ).status_code
+        == 422
+    )
+    # Zero amount (same asset & cross asset) -> 422
     assert (
         client.post(
             f"/api/transactions/{same_acct_neg['id']}/transfer-link",
             json={"counterpart_transaction_id": zero_tx["id"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/transactions/{same_acct_neg['id']}/transfer-link",
+            json={"counterpart_transaction_id": zero_eur["id"]},
         ).status_code
         == 422
     )
@@ -3848,7 +4620,7 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
     pair_active = _create_tx(
         client,
         acct1["id"],
-        amount_cents=-5000,
+        amount="-50",
         transfer_account_id=acct_will_arch["id"],
     )
     assert (
@@ -3886,14 +4658,15 @@ def test_late_transfer_linking_unlinking_soft_delete_and_patch_guards(
 
 
 # ---------------------------------------------------------------------------
-# 9. Listing, Filtering, Sorting, Pagination & Per-Currency Totals
+# 9. Listing, Filtering, Sorting, Pagination & Per-Asset Totals
 # ---------------------------------------------------------------------------
 
 
-def test_listing_views_and_per_currency_totals_zero_double_counting(
+def test_listing_views_and_per_asset_totals_zero_double_counting(
     listing_env: dict[str, Any],
 ) -> None:
     c: httpx.Client = listing_env["client"]
+    assets = listing_env["assets"]
     txs = listing_env["txs"]
 
     # Default view is "leaf": 13 active leaf rows (10 standalone + 3 split children), 0 split parents, 0 deleted
@@ -3914,21 +4687,26 @@ def test_listing_views_and_per_currency_totals_zero_double_counting(
         txs["child_xfer"]["id"],
     }.issubset(leaf_ids)
 
-    expected_full_totals = {
-        "USD": {
-            "net_cents": 467000,
-            "inflow_cents": 500000,
-            "outflow_cents": -33000,
-            "excluded_net_cents": -51000,
+    # totals_by_asset is ordered by asset name ASC, id ASC ("Euro" before "US Dollar"; unused "Bitcoin" omitted)
+    expected_full_totals = [
+        {
+            "asset_id": assets["eur"]["id"],
+            "asset": assets["eur"],
+            "net": "-65",
+            "inflow": "20",
+            "outflow": "-85",
+            "transfer_net": "0",
         },
-        "EUR": {
-            "net_cents": -6500,
-            "inflow_cents": 2000,
-            "outflow_cents": -8500,
-            "excluded_net_cents": 0,
+        {
+            "asset_id": assets["usd"]["id"],
+            "asset": assets["usd"],
+            "net": "4490",
+            "inflow": "5000",
+            "outflow": "-510",
+            "transfer_net": "-330",
         },
-    }
-    assert leaf["totals_by_currency"] == expected_full_totals
+    ]
+    assert leaf["totals_by_asset"] == expected_full_totals
 
     # view="top_level": 11 active top-level rows (10 standalone + 1 split parent with 3 embedded splits)
     top_resp = c.get("/api/transactions", params={"view": "top_level"})
@@ -3948,53 +4726,76 @@ def test_listing_views_and_per_currency_totals_zero_double_counting(
         txs["child_reimb"]["id"],
         txs["child_xfer"]["id"],
     ]
-    # Identical multi-currency totals in top_level (no double counting!)
-    assert top["totals_by_currency"] == expected_full_totals
+    # Identical multi-asset totals in top_level (no double counting!)
+    assert top["totals_by_asset"] == expected_full_totals
 
-    # include_excluded=false in leaf view removes excluded categories & transfers from items, count, and excluded_net_cents==0
-    leaf_no_excl = c.get(
-        "/api/transactions", params={"view": "leaf", "include_excluded": "false"}
+    # transfer_status=none in leaf view removes transfers from items, count, and transfer_net=="0"
+    leaf_no_xfer = c.get(
+        "/api/transactions", params={"view": "leaf", "transfer_status": "none"}
     ).json()
-    _assert_transaction_list_shape(leaf_no_excl)
-    expected_non_excl_ids = {
+    _assert_transaction_list_shape(leaf_no_xfer)
+    expected_non_xfer_ids = {
         txs["groceries"]["id"],
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
         txs["uncat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["eur_refund"]["id"],
         txs["child_groc"]["id"],
+        txs["child_reimb"]["id"],
     }
-    assert {i["id"] for i in leaf_no_excl["items"]} == expected_non_excl_ids
-    assert leaf_no_excl["total_count"] == 7
-    assert leaf_no_excl["totals_by_currency"] == {
-        "USD": {
-            "net_cents": 467000,
-            "inflow_cents": 500000,
-            "outflow_cents": -33000,
-            "excluded_net_cents": 0,
+    assert {i["id"] for i in leaf_no_xfer["items"]} == expected_non_xfer_ids
+    assert leaf_no_xfer["total_count"] == 9
+    assert leaf_no_xfer["totals_by_asset"] == [
+        {
+            "asset_id": assets["eur"]["id"],
+            "asset": assets["eur"],
+            "net": "-65",
+            "inflow": "20",
+            "outflow": "-85",
+            "transfer_net": "0",
         },
-        "EUR": {
-            "net_cents": -6500,
-            "inflow_cents": 2000,
-            "outflow_cents": -8500,
-            "excluded_net_cents": 0,
+        {
+            "asset_id": assets["usd"]["id"],
+            "asset": assets["usd"],
+            "net": "4490",
+            "inflow": "5000",
+            "outflow": "-510",
+            "transfer_net": "0",
         },
-    }
+    ]
 
-    # include_excluded=false in top_level keeps split parent (has non-excluded child) & sets excluded_net_cents==0
-    top_no_excl = c.get(
-        "/api/transactions", params={"view": "top_level", "include_excluded": "false"}
+    # transfer_status=none in top_level keeps split parent (has non-transfer child) & sets transfer_net=="0"
+    top_no_xfer = c.get(
+        "/api/transactions", params={"view": "top_level", "transfer_status": "none"}
     ).json()
-    _assert_transaction_list_shape(top_no_excl)
-    assert txs["split_parent"]["id"] in {i["id"] for i in top_no_excl["items"]}
-    assert txs["excluded_cat"]["id"] not in {i["id"] for i in top_no_excl["items"]}
-    assert txs["unlinked_xfer"]["id"] not in {i["id"] for i in top_no_excl["items"]}
-    assert top_no_excl["totals_by_currency"] == leaf_no_excl["totals_by_currency"]
+    _assert_transaction_list_shape(top_no_xfer)
+    assert {i["id"] for i in top_no_xfer["items"]} == {
+        txs["groceries"]["id"],
+        txs["dining_pending"]["id"],
+        txs["salary"]["id"],
+        txs["uncat"]["id"],
+        txs["reimbursable"]["id"],
+        txs["eur_expense"]["id"],
+        txs["eur_refund"]["id"],
+        txs["split_parent"]["id"],
+    }
+    assert top_no_xfer["total_count"] == 8
+    assert top_no_xfer["totals_by_asset"] == leaf_no_xfer["totals_by_asset"]
+
+    # The removed include_excluded parameter has no effect on items or totals
+    for view, unfiltered in (("leaf", leaf), ("top_level", top)):
+        ignored_resp = c.get(
+            "/api/transactions", params={"view": view, "include_excluded": "false"}
+        )
+        assert ignored_resp.status_code == 200
+        assert ignored_resp.json() == unfiltered
 
 
 def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -> None:
     c: httpx.Client = listing_env["client"]
+    assets = listing_env["assets"]
     accts = listing_env["accounts"]
     groups = listing_env["groups"]
     cats = listing_env["categories"]
@@ -4030,7 +4831,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     assert _ids({"category_group_id": groups["living"]["id"]}) == {
         txs["groceries"]["id"],
         txs["dining_pending"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["eur_refund"]["id"],
         txs["child_groc"]["id"],
@@ -4055,7 +4856,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         txs["groceries"]["id"],
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["eur_refund"]["id"],
         txs["child_groc"]["id"],
@@ -4070,7 +4871,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     assert _ids([("tag_id", tags["work"]["id"])]) == {
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["child_reimb"]["id"],
     }
     assert _ids(
@@ -4081,7 +4882,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         ]
     ) == {
         txs["dining_pending"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
     }
     assert _ids(
         [
@@ -4092,7 +4893,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     ) == {
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["child_reimb"]["id"],
     }
@@ -4108,8 +4909,8 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         txs["eur_refund"]["id"],
     }
 
-    # min_amount_cents / max_amount_cents
-    assert _ids({"min_amount_cents": -10000, "max_amount_cents": 5000}) == {
+    # min_amount / max_amount (inclusive decimal strings)
+    assert _ids({"min_amount": "-100", "max_amount": "50"}) == {
         txs["dining_pending"]["id"],
         txs["uncat"]["id"],
         txs["eur_expense"]["id"],
@@ -4117,16 +4918,42 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         txs["child_reimb"]["id"],
         txs["child_xfer"]["id"],
     }
+    assert _ids({"min_amount": "-45.00", "max_amount": "-45.0"}) == {
+        txs["dining_pending"]["id"],
+    }
 
-    # currency (uppercase & lowercase normalized)
-    assert _ids({"currency": "EUR"}) == {
+    # asset_id filter (matching, top_level, unused, unknown, out-of-int64 -> empty list)
+    eur_list = c.get(
+        "/api/transactions", params={"asset_id": assets["eur"]["id"]}
+    ).json()
+    _assert_transaction_list_shape(eur_list)
+    assert {item["id"] for item in eur_list["items"]} == {
         txs["eur_expense"]["id"],
         txs["eur_refund"]["id"],
     }
-    assert _ids({"currency": "eur"}) == {
-        txs["eur_expense"]["id"],
-        txs["eur_refund"]["id"],
-    }
+    assert [t["asset_id"] for t in eur_list["totals_by_asset"]] == [assets["eur"]["id"]]
+
+    assert len(_ids({"asset_id": assets["usd"]["id"]})) == 11
+    assert txs["split_parent"]["id"] in _ids(
+        {"view": "top_level", "asset_id": assets["usd"]["id"]}
+    )
+
+    for empty_asset_id in (
+        assets["btc"]["id"],
+        99999999,
+        INT64_MAX + 1,
+        999999999999999999999999,
+        -(999999999999999999999999),
+    ):
+        empty_resp = c.get("/api/transactions", params={"asset_id": empty_asset_id})
+        assert empty_resp.status_code == 200, (
+            f"Expected 200 empty list for asset_id={empty_asset_id!r}, got {empty_resp.status_code}"
+        )
+        empty_data = empty_resp.json()
+        _assert_transaction_list_shape(empty_data)
+        assert empty_data["items"] == []
+        assert empty_data["total_count"] == 0
+        assert empty_data["totals_by_asset"] == []
 
     # status
     assert _ids({"status": "pending"}) == {txs["dining_pending"]["id"]}
@@ -4190,7 +5017,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     _assert_transaction_list_shape(empty_q)
     assert empty_q["items"] == []
     assert empty_q["total_count"] == 0
-    assert empty_q["totals_by_currency"] == {}
+    assert empty_q["totals_by_asset"] == []
 
     # Query validation errors -> 422
     invalid_queries: list[dict[str, Any]] = [
@@ -4199,10 +5026,19 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         {"start_date": "2026-05-10", "end_date": "2026-05-01"},
         {"start_date": "2026-02-30"},
         {"end_date": "2026-05-01T00:00:00Z"},
-        {"min_amount_cents": 5000, "max_amount_cents": 1000},
-        {"min_amount_cents": INT64_MIN - 1},
-        {"max_amount_cents": INT64_MAX + 1},
-        {"currency": "US"},
+        {"min_amount": "50", "max_amount": "10"},
+        {"min_amount": "10", "max_amount": "9"},
+        {"min_amount": "-5", "max_amount": "-10"},
+        {"min_amount": ""},
+        {"min_amount": "   "},
+        {"min_amount": "abc"},
+        {"min_amount": "NaN"},
+        {"min_amount": "Infinity"},
+        {"min_amount": "1,000"},
+        {"max_amount": "not-a-number"},
+        {"max_amount": "-Infinity"},
+        {"max_amount": "$50"},
+        {"asset_id": "EUR"},
         {"status": "bogus"},
         {"transfer_status": "invalid"},
         {"tag_match": "none"},
@@ -4241,20 +5077,20 @@ def test_listing_sorting_tie_breaking_and_pagination_totals_independence(
     amt_desc = c.get("/api/transactions", params={"sort": "amount_desc"}).json()[
         "items"
     ]
-    assert [(i["amount_cents"], i["id"]) for i in amt_desc] == sorted(
-        [(i["amount_cents"], i["id"]) for i in amt_desc], reverse=True
+    assert [(Decimal(i["amount"]), i["id"]) for i in amt_desc] == sorted(
+        [(Decimal(i["amount"]), i["id"]) for i in amt_desc], reverse=True
     )
 
     amt_asc = c.get("/api/transactions", params={"sort": "amount_asc"}).json()["items"]
-    assert [(i["amount_cents"], i["id"]) for i in amt_asc] == sorted(
-        [(i["amount_cents"], i["id"]) for i in amt_asc]
+    assert [(Decimal(i["amount"]), i["id"]) for i in amt_asc] == sorted(
+        [(Decimal(i["amount"]), i["id"]) for i in amt_asc]
     )
 
-    # Pagination across all 13 rows (limit=3) preserves order & keeps totals_by_currency constant across every page!
+    # Pagination across all 13 rows (limit=3) preserves order & keeps totals_by_asset constant across every page!
     full = c.get("/api/transactions", params={"sort": "date_desc"}).json()
     full_ids = [i["id"] for i in full["items"]]
     assert len(full_ids) == 13
-    expected_totals = full["totals_by_currency"]
+    expected_totals = full["totals_by_asset"]
 
     collected_ids: list[int] = []
     for offset, expected_page_len in ((0, 3), (3, 3), (6, 3), (9, 3), (12, 1)):
@@ -4267,11 +5103,11 @@ def test_listing_sorting_tie_breaking_and_pagination_totals_independence(
         assert page["offset"] == offset
         assert page["total_count"] == 13
         assert len(page["items"]) == expected_page_len
-        assert page["totals_by_currency"] == expected_totals
+        assert page["totals_by_asset"] == expected_totals
         collected_ids.extend(i["id"] for i in page["items"])
     assert collected_ids == full_ids
 
-    # Past-the-end offset returns empty items, but total_count & totals_by_currency remain full-match!
+    # Past-the-end offset returns empty items, but total_count & totals_by_asset remain full-match!
     tail_page = c.get(
         "/api/transactions",
         params={"sort": "date_desc", "limit": 3, "offset": 13},
@@ -4279,7 +5115,389 @@ def test_listing_sorting_tie_breaking_and_pagination_totals_independence(
     _assert_transaction_list_shape(tail_page)
     assert tail_page["items"] == []
     assert tail_page["total_count"] == 13
-    assert tail_page["totals_by_currency"] == expected_totals
+    assert tail_page["totals_by_asset"] == expected_totals
+
+
+def test_transfer_net_counts_only_transfers_across_views_and_mixed_splits(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("TransferNetAsset"))
+    acct = _create_account(client, name=_next_name("TransferNetAcct"))
+    acct_other = _create_account(client, name=_next_name("TransferNetOther"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    def _tx(amount: str, **extra: Any) -> dict[str, Any]:
+        return _create_tx(
+            client, acct["id"], amount=amount, asset_id=asset["id"], **extra
+        )
+
+    def _split(amount: str, splits: list[dict[str, Any]]) -> dict[str, Any]:
+        resp = client.put(
+            f"/api/transactions/{_tx(amount)['id']}/splits", json={"splits": splits}
+        )
+        assert resp.status_code == 200, resp.text
+        parent = resp.json()
+        _assert_transaction_shape(parent)
+        return parent
+
+    expense = _tx("-100", category_id=cat_expense["id"])
+    income = _tx("40", category_id=cat_income["id"])
+    uncategorized = _tx("-7")
+    unlinked = _tx("15", is_transfer=True)
+    paired_out = _tx("-50", transfer_account_id=acct_other["id"])
+    mixed = _split(
+        "-90",
+        [
+            {"amount": "-60", "category_id": cat_expense["id"]},
+            {"amount": "-45"},
+            {"amount": "20", "category_id": cat_income["id"]},
+            {"amount": "-5", "is_transfer": True},
+        ],
+    )
+    no_transfers = _split(
+        "12", [{"amount": "20", "category_id": cat_income["id"]}, {"amount": "-8"}]
+    )
+    only_transfers = _split(
+        "-30",
+        [
+            {"amount": "-10", "is_transfer": True},
+            {"amount": "-20", "is_transfer": True},
+        ],
+    )
+
+    def _list(**params: Any) -> tuple[set[int], list[dict[str, Any]]]:
+        resp = client.get(
+            "/api/transactions", params={"asset_id": asset["id"], **params}
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert data["total_count"] == len(data["items"])
+        return {item["id"] for item in data["items"]}, data["totals_by_asset"]
+
+    def _totals(
+        net: str, inflow: str, outflow: str, transfer_net: str
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ]
+
+    standalone_non_transfer_ids = {expense["id"], income["id"], uncategorized["id"]}
+    standalone_transfer_ids = {
+        unlinked["id"],
+        paired_out["id"],
+        paired_out["transfer_transaction_id"],
+    }
+    split_parents = (mixed, no_transfers, only_transfers)
+    split_children = [child for parent in split_parents for child in parent["splits"]]
+    transfer_child_ids = {ch["id"] for ch in split_children if ch["is_transfer"]}
+    non_transfer_child_ids = {
+        ch["id"] for ch in split_children if not ch["is_transfer"]
+    }
+
+    # inflow: 40 + 20 + 20; outflow: -100 - 7 - 60 - 45 - 8
+    # transfer_net: 15 - 50 + 50 - 5 - 10 - 20
+    expected_all = _totals("-140", "80", "-220", "-20")
+    expected_no_transfers = _totals("-140", "80", "-220", "0")
+
+    # No transfer_status filter: every leaf counts once, in the same bucket in both views.
+    leaf_ids, leaf_totals = _list(view="leaf")
+    assert leaf_ids == (
+        standalone_non_transfer_ids
+        | standalone_transfer_ids
+        | non_transfer_child_ids
+        | transfer_child_ids
+    )
+    assert leaf_totals == expected_all
+    top_ids, top_totals = _list(view="top_level")
+    assert top_ids == (
+        standalone_non_transfer_ids
+        | standalone_transfer_ids
+        | {parent["id"] for parent in split_parents}
+    )
+    assert top_totals == expected_all
+
+    # Transfer children of matched split parents count in transfer_net, whichever filter
+    # matched the parent: -5 - 10 - 20 for all three parents, -5 for the mixed one.
+    for view, expected_ids in (
+        ("leaf", non_transfer_child_ids | transfer_child_ids),
+        ("top_level", {parent["id"] for parent in split_parents}),
+    ):
+        split_ids, split_totals = _list(view=view, is_split="true")
+        assert split_ids == expected_ids
+        assert split_totals == _totals("-73", "40", "-113", "-35")
+    by_category_ids, by_category_totals = _list(
+        view="top_level", category_id=cat_expense["id"]
+    )
+    assert by_category_ids == {expense["id"], mixed["id"]}
+    assert by_category_totals[0]["transfer_net"] == "-5"
+
+    # transfer_status=none, leaf: no transfers are returned and transfer_net is "0".
+    leaf_none_ids, leaf_none_totals = _list(view="leaf", transfer_status="none")
+    assert leaf_none_ids == standalone_non_transfer_ids | non_transfer_child_ids
+    assert leaf_none_totals == expected_no_transfers
+
+    # transfer_status=none, top_level: the mixed parent stays, its transfer child is left
+    # out of transfer_net, and its other children still count. A parent whose children are
+    # all transfers has no matching child, so it is not returned.
+    top_none_ids, top_none_totals = _list(view="top_level", transfer_status="none")
+    assert top_none_ids == (
+        standalone_non_transfer_ids | {mixed["id"], no_transfers["id"]}
+    )
+    assert top_none_totals == expected_no_transfers
+    split_none_ids, split_none_totals = _list(
+        view="top_level", transfer_status="none", is_split="true"
+    )
+    assert split_none_ids == {mixed["id"], no_transfers["id"]}
+    assert split_none_totals == _totals("-73", "40", "-113", "0")
+
+    # Transfer-only matches in leaf view leave net, inflow, and outflow at "0".
+    any_ids, any_totals = _list(view="leaf", transfer_status="any_transfer")
+    assert any_ids == standalone_transfer_ids | transfer_child_ids
+    assert any_totals == _totals("0", "0", "0", "-20")
+    paired_ids, paired_totals = _list(view="leaf", transfer_status="paired")
+    assert paired_ids == {paired_out["id"], paired_out["transfer_transaction_id"]}
+    assert paired_totals == _totals("0", "0", "0", "0")
+
+    # One side of a paired transfer, seen from the receiving account.
+    for view in ("leaf", "top_level"):
+        other_ids, other_totals = _list(view=view, account_id=acct_other["id"])
+        assert other_ids == {paired_out["transfer_transaction_id"]}
+        assert other_totals == _totals("0", "0", "0", "50")
+
+
+def test_top_level_transfer_filters_total_all_children_of_matched_split_parents(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("TransferFilterAsset"))
+    acct = _create_account(client, name=_next_name("TransferFilterAcct"))
+    acct_other = _create_account(client, name=_next_name("TransferFilterOther"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    def _tx(
+        amount: str, account: dict[str, Any] = acct, **extra: Any
+    ) -> dict[str, Any]:
+        return _create_tx(
+            client, account["id"], amount=amount, asset_id=asset["id"], **extra
+        )
+
+    def _split(amount: str, splits: list[dict[str, Any]]) -> dict[str, Any]:
+        resp = client.put(
+            f"/api/transactions/{_tx(amount)['id']}/splits", json={"splits": splits}
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    # Neither of these has a transfer, so no transfer filter below may match them.
+    _tx("-100", category_id=cat_expense["id"])
+    _split(
+        "-12", [{"amount": "-9", "category_id": cat_expense["id"]}, {"amount": "-3"}]
+    )
+
+    unlinked = _tx("15", is_transfer=True)
+    paired_out = _tx("-50", transfer_account_id=acct_other["id"])
+    mixed_unlinked = _split(
+        "-90",
+        [
+            {"amount": "-60", "category_id": cat_expense["id"]},
+            {"amount": "-45"},
+            {"amount": "20", "category_id": cat_income["id"]},
+            {"amount": "-5", "is_transfer": True},
+        ],
+    )
+    mixed_paired = _split(
+        "200",
+        [
+            {"amount": "500", "category_id": cat_income["id"]},
+            {"amount": "-230", "category_id": cat_expense["id"]},
+            {"amount": "-70", "is_transfer": True},
+        ],
+    )
+    deposit = _tx("70", acct_other, is_transfer=True)
+    link_resp = client.post(
+        f"/api/transactions/{mixed_paired['splits'][2]['id']}/transfer-link",
+        json={"counterpart_transaction_id": deposit["id"]},
+    )
+    assert link_resp.status_code == 200, link_resp.text
+    assert link_resp.json()["transfer_transaction_id"] == deposit["id"]
+
+    unlinked_ids = {unlinked["id"], mixed_unlinked["id"]}
+    paired_acct_ids = {paired_out["id"], mixed_paired["id"]}
+    paired_other_ids = {paired_out["transfer_transaction_id"], deposit["id"]}
+
+    # Every child of a matched parent counts, not only the transfer child that matched:
+    #   mixed_unlinked: inflow 20, outflow -60 - 45, transfer -5
+    #   mixed_paired:   inflow 500, outflow -230, transfer -70
+    # Both sides of a pair cancel out, so the account_id cases show one side on its own.
+    one_account = {"account_id": acct["id"]}
+    cases: list[tuple[dict[str, Any], set[int], tuple[str, str, str, str]]] = [
+        # transfer_net: 15 - 5
+        (
+            {"transfer_status": "unlinked"},
+            unlinked_ids,
+            ("-85", "20", "-105", "10"),
+        ),
+        # transfer_net: (-50 + 50) + (-70 + 70)
+        (
+            {"transfer_status": "paired"},
+            paired_acct_ids | paired_other_ids,
+            ("270", "500", "-230", "0"),
+        ),
+        # transfer_net: -50 - 70
+        (
+            {"transfer_status": "paired", **one_account},
+            paired_acct_ids,
+            ("270", "500", "-230", "-120"),
+        ),
+        # transfer_net: 10 + 0
+        (
+            {"transfer_status": "any_transfer"},
+            unlinked_ids | paired_acct_ids | paired_other_ids,
+            ("185", "520", "-335", "10"),
+        ),
+        # transfer_net: 10 - 120
+        (
+            {"transfer_status": "any_transfer", **one_account},
+            unlinked_ids | paired_acct_ids,
+            ("185", "520", "-335", "-110"),
+        ),
+    ]
+    for params, expected_ids, (net, inflow, outflow, transfer_net) in cases:
+        resp = client.get(
+            "/api/transactions",
+            params={"view": "top_level", "asset_id": asset["id"], **params},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert {item["id"] for item in data["items"]} == expected_ids, params
+        assert data["total_count"] == len(expected_ids), params
+        assert data["totals_by_asset"] == [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ], params
+
+
+def test_top_level_totals_include_soft_deleted_mixed_split_parent_only_on_request(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("DeletedSplitAsset"))
+    acct = _create_account(client, name=_next_name("DeletedSplitAcct"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    kept_expense = _create_tx(
+        client,
+        acct["id"],
+        amount="-100",
+        asset_id=asset["id"],
+        category_id=cat_expense["id"],
+    )
+    kept_transfer = _create_tx(
+        client, acct["id"], amount="8", asset_id=asset["id"], is_transfer=True
+    )
+    deleted = _create_tx(client, acct["id"], amount="-90", asset_id=asset["id"])
+    split_resp = client.put(
+        f"/api/transactions/{deleted['id']}/splits",
+        json={
+            "splits": [
+                {"amount": "-60", "category_id": cat_expense["id"]},
+                {"amount": "-45"},
+                {"amount": "20", "category_id": cat_income["id"]},
+                {"amount": "-5", "is_transfer": True},
+            ]
+        },
+    )
+    assert split_resp.status_code == 200, split_resp.text
+    assert client.delete(f"/api/transactions/{deleted['id']}").status_code == 204
+
+    kept_ids = {kept_expense["id"], kept_transfer["id"]}
+    cases: list[tuple[dict[str, Any], set[int], tuple[str, str, str, str]]] = [
+        # Without include_deleted the deleted parent and its children contribute nothing.
+        ({}, kept_ids, ("-100", "0", "-100", "8")),
+        (
+            {"transfer_status": "none"},
+            {kept_expense["id"]},
+            ("-100", "0", "-100", "0"),
+        ),
+        # outflow: -100 - 60 - 45; transfer_net: 8 - 5
+        (
+            {"include_deleted": "true"},
+            kept_ids | {deleted["id"]},
+            ("-185", "20", "-205", "3"),
+        ),
+        # transfer_status=none drops only the transfers from the totals.
+        (
+            {"include_deleted": "true", "transfer_status": "none"},
+            {kept_expense["id"], deleted["id"]},
+            ("-185", "20", "-205", "0"),
+        ),
+    ]
+    for params, expected_ids, (net, inflow, outflow, transfer_net) in cases:
+        resp = client.get(
+            "/api/transactions",
+            params={"view": "top_level", "asset_id": asset["id"], **params},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert {item["id"] for item in data["items"]} == expected_ids, params
+        assert data["total_count"] == len(expected_ids), params
+        assert data["totals_by_asset"] == [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ], params
+
+
+def test_openapi_document_drops_removed_fields_and_query_parameter(
+    live_stack: LiveStack,
+) -> None:
+    resp = httpx.get(f"{live_stack.app_url}/openapi.json", timeout=10.0)
+    assert resp.status_code == 200
+    document = resp.json()
+
+    list_params = {
+        p["name"]
+        for p in document["paths"]["/api/transactions"]["get"]["parameters"]
+        if p["in"] == "query"
+    }
+    assert {"view", "transfer_status", "include_deleted"}.issubset(list_params)
+    assert "include_excluded" not in list_params
+
+    totals_schema = document["components"]["schemas"]["AssetTotalsOut"]
+    assert set(totals_schema["properties"]) == ASSET_TOTALS_KEYS
+    assert set(totals_schema["required"]) == ASSET_TOTALS_KEYS
+
+    for removed_name in (
+        "include_in_net_worth",
+        "exclude_from_totals",
+        "include_excluded",
+        "excluded_net",
+    ):
+        assert removed_name not in resp.text, (
+            f"OpenAPI document still mentions {removed_name!r}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -4297,9 +5515,9 @@ def test_bulk_mutations_all_actions_single_commit_and_noop(
     tag_a = _create_tag(client)
     tag_b = _create_tag(client)
 
-    t1 = _create_tx(client, acct["id"], amount_cents=-1000)
-    t2 = _create_tx(client, acct["id"], amount_cents=-2000)
-    t3 = _create_tx(client, acct["id"], amount_cents=-3000)
+    t1 = _create_tx(client, acct["id"], amount="-10")
+    t2 = _create_tx(client, acct["id"], amount="-20")
+    t3 = _create_tx(client, acct["id"], amount="-30")
     all_ids = [t1["id"], t2["id"], t3["id"]]
 
     # 1. set_category
@@ -4473,13 +5691,13 @@ def test_bulk_mutations_all_actions_single_commit_and_noop(
 
     # 6. soft_delete (also verifies paired transfer unlinking & split parent child deletion!)
     paired = _create_tx(
-        client, acct["id"], amount_cents=-4000, transfer_account_id=acct2["id"]
+        client, acct["id"], amount="-40", transfer_account_id=acct2["id"]
     )
     cp_id = paired["transfer_transaction_id"]
-    bulk_split_parent = _create_tx(client, acct["id"], amount_cents=-2000)
+    bulk_split_parent = _create_tx(client, acct["id"], amount="-20")
     bulk_sp = client.put(
         f"/api/transactions/{bulk_split_parent['id']}/splits",
-        json={"splits": [{"amount_cents": -1200}, {"amount_cents": -800}]},
+        json={"splits": [{"amount": "-12"}, {"amount": "-8"}]},
     ).json()
     bulk_sp_child_ids = [ch["id"] for ch in bulk_sp["splits"]]
 
@@ -4516,15 +5734,15 @@ def test_bulk_mutations_all_or_nothing_atomicity_and_validation(
     tag_ok = _create_tag(client)
     tag_arch = _create_tag(client)
 
-    t_valid = _create_tx(client, acct_ok["id"], amount_cents=-1000, reviewed=False)
-    t_del = _create_tx(client, acct_ok["id"], amount_cents=-1000)
+    t_valid = _create_tx(client, acct_ok["id"], amount="-10", reviewed=False)
+    t_del = _create_tx(client, acct_ok["id"], amount="-10")
     assert client.delete(f"/api/transactions/{t_del['id']}").status_code == 204
-    t_arch_acct = _create_tx(client, acct_arch["id"], amount_cents=-1000)
-    t_xfer = _create_tx(client, acct_ok["id"], amount_cents=-1000, is_transfer=True)
-    t_parent = _create_tx(client, acct_ok["id"], amount_cents=-2000)
+    t_arch_acct = _create_tx(client, acct_arch["id"], amount="-10")
+    t_xfer = _create_tx(client, acct_ok["id"], amount="-10", is_transfer=True)
+    t_parent = _create_tx(client, acct_ok["id"], amount="-20")
     sp = client.put(
         f"/api/transactions/{t_parent['id']}/splits",
-        json={"splits": [{"amount_cents": -1000}, {"amount_cents": -1000}]},
+        json={"splits": [{"amount": "-10"}, {"amount": "-10"}]},
     ).json()
     t_child = sp["splits"][0]
 
@@ -4716,6 +5934,12 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
 ) -> None:
     acct_a = _create_account(client, name=_next_name("HistAcctA"))
     acct_b = _create_account(client, name=_next_name("HistAcctB"))
+    asset_a = _create_asset(
+        client, name=_next_name("HistAssetA"), symbol=_next_symbol("HA")
+    )
+    asset_b = _create_asset(
+        client, name=_next_name("HistAssetB"), symbol=_next_symbol("HB")
+    )
     grp = _create_group(client, name=_next_name("HistGrp"))
     cat1 = _create_category(client, grp["id"], name=_next_name("HistCat1"))
     cat2 = _create_category(client, grp["id"], name=_next_name("HistCat2"))
@@ -4725,12 +5949,13 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
     cat1_label = f"{grp['name']} / {cat1['name']}"
     cat2_label = f"{grp['name']} / {cat2['name']}"
 
-    # 1. Create with category, note, initial tag
+    # 1. Create with asset, decimal amount, category, note, initial tag
     tx = _create_tx(
         client,
         acct_a["id"],
         tx_date="2026-04-01",
-        amount_cents=-5500,
+        amount="-55.00",
+        asset_id=asset_a["id"],
         category_id=cat1["id"],
         note="Initial note",
         tag_ids=[tag_x["id"]],
@@ -4739,11 +5964,13 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
     c1_id = _head_commit_id(client)
     assert c1_id is not None
 
-    # 2. PATCH category, account, note
+    # 2. PATCH asset_id, amount, category, account, note
     assert (
         client.patch(
             f"/api/transactions/{tx['id']}",
             json={
+                "asset_id": asset_b["id"],
+                "amount": "-62.50",
                 "category_id": cat2["id"],
                 "account_id": acct_b["id"],
                 "note": "Updated note",
@@ -4774,9 +6001,14 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
     )
     c4_id = _head_commit_id(client)
 
-    # 5. Pair transfer with counterpart in acct_a
+    # 5. Pair transfer with counterpart in acct_a (matching asset_b & opposite amount)
     cp = _create_tx(
-        client, acct_a["id"], tx_date="2026-04-01", amount_cents=5500, is_transfer=True
+        client,
+        acct_a["id"],
+        tx_date="2026-04-01",
+        amount="62.5",
+        asset_id=asset_b["id"],
+        is_transfer=True,
     )
     assert (
         client.post(
@@ -4843,7 +6075,7 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
     ]
     by_commit = {e["commit_id"]: e for e in history}
 
-    # Verify c1: insert + initial tag_x added with resolved labels
+    # Verify c1: insert + initial tag_x added with resolved labels (including asset_id & amount)
     c1_changes = by_commit[c1_id]["changes"]
     c1_tx = next(ch for ch in c1_changes if ch["kind"] == "transaction")
     assert c1_tx["op"] == "insert"
@@ -4854,6 +6086,18 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
         "new": acct_a["id"],
         "old_label": None,
         "new_label": acct_a["name"],
+    }
+    assert c1_tx["fields"]["asset_id"] == {
+        "old": None,
+        "new": asset_a["id"],
+        "old_label": None,
+        "new_label": asset_a["name"],
+    }
+    assert c1_tx["fields"]["amount"] == {
+        "old": None,
+        "new": "-55",
+        "old_label": None,
+        "new_label": None,
     }
     assert c1_tx["fields"]["category_id"] == {
         "old": None,
@@ -4870,11 +6114,23 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
         "tag_name": tag_x["name"],
     } in c1_changes
 
-    # Verify c2: category, account, note diffs with resolved labels (and None labels for note)
+    # Verify c2: asset_id, amount, category, account, note diffs with resolved labels
     c2_tx = next(
         ch for ch in by_commit[c2_id]["changes"] if ch["kind"] == "transaction"
     )
     assert c2_tx["op"] == "update"
+    assert c2_tx["fields"]["asset_id"] == {
+        "old": asset_a["id"],
+        "new": asset_b["id"],
+        "old_label": asset_a["name"],
+        "new_label": asset_b["name"],
+    }
+    assert c2_tx["fields"]["amount"] == {
+        "old": "-55",
+        "new": "-62.5",
+        "old_label": None,
+        "new_label": None,
+    }
     assert c2_tx["fields"]["category_id"] == {
         "old": cat1["id"],
         "new": cat2["id"],
@@ -4962,11 +6218,15 @@ def test_transaction_history_lifecycle_labels_tags_deleted_and_limit(
 
 def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
     client: httpx.Client,
+    default_base_asset: dict[str, Any],
 ) -> None:
     acct = _create_account(client, name=_next_name("ScopeAcct"))
-    t1 = _create_tx(client, acct["id"], amount_cents=-1000)
-    t2 = _create_tx(client, acct["id"], amount_cents=-2000)
-    t3 = _create_tx(client, acct["id"], amount_cents=-3000)
+    alt_asset = _create_asset(
+        client, name=_next_name("ScopeAltAsset"), symbol=_next_symbol("SALT")
+    )
+    t1 = _create_tx(client, acct["id"], amount="-10")
+    t2 = _create_tx(client, acct["id"], amount="-20")
+    t3 = _create_tx(client, acct["id"], amount="-30")
     tag_bulk = _create_tag(client, name=_next_name("bulk-tag"))
 
     # Bulk review & bulk tag across 3 txs
@@ -4998,14 +6258,12 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
     assert r_bulk_rev["commit_id"] in t1_commit_ids
     assert r_bulk_tag["commit_id"] in t1_commit_ids
 
-    # Split parent & child history scoping across full split -> edit -> tag -> re-split -> unsplit lifecycle
+    # Split parent & child history scoping across full split -> edit -> tag -> re-split -> re-asset -> unsplit lifecycle
     tag_pre = _create_tag(client, name=_next_name("pre-tag"))
     tag_c1 = _create_tag(client, name=_next_name("c1-tag"))
     tag_c2 = _create_tag(client, name=_next_name("c2-tag"))
 
-    parent = _create_tx(
-        client, acct["id"], amount_cents=-10000, reason="S1: create parent"
-    )
+    parent = _create_tx(client, acct["id"], amount="-100", reason="S1: create parent")
     s1_id = _head_commit_id(client)
 
     assert (
@@ -5021,8 +6279,8 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
         f"/api/transactions/{parent['id']}/splits",
         json={
             "splits": [
-                {"amount_cents": -6000, "tag_ids": [tag_c1["id"]]},
-                {"amount_cents": -4000},
+                {"amount": "-60", "tag_ids": [tag_c1["id"]]},
+                {"amount": "-40"},
             ],
             "reason": "S3: initial split",
         },
@@ -5061,14 +6319,24 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
         f"/api/transactions/{parent['id']}/splits",
         json={
             "splits": [
-                {"id": c1["id"], "amount_cents": -7000},
-                {"amount_cents": -3000},
+                {"id": c1["id"], "amount": "-70"},
+                {"amount": "-30"},
             ],
             "reason": "S7: resplit replace c2 with c3",
         },
     ).json()
     s7_id = _head_commit_id(client)
     c3 = sp2["splits"][1]
+
+    # Change parent asset_id -> propagates to active children (c1, c3) in ONE commit, not superseded c2!
+    assert (
+        client.patch(
+            f"/api/transactions/{parent['id']}",
+            json={"asset_id": alt_asset["id"], "reason": "S7b: switch split asset"},
+        ).status_code
+        == 200
+    )
+    s7b_id = _head_commit_id(client)
 
     assert (
         client.post(
@@ -5079,12 +6347,13 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
     )
     s8_id = _head_commit_id(client)
 
-    # Parent history includes ALL 8 commits: parent changes, pre-split tag, child creates/edits/tags, resplit, unsplit
+    # Parent history includes ALL 9 commits
     parent_hist = client.get(f"/api/transactions/{parent['id']}/history").json()
     for entry in parent_hist:
         _assert_history_entry_shape(entry)
     assert [e["commit_id"] for e in parent_hist] == [
         s8_id,
+        s7b_id,
         s7_id,
         s6_id,
         s5_id,
@@ -5094,6 +6363,24 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
         s1_id,
     ]
     p_by_commit = {e["commit_id"]: e for e in parent_hist}
+    expected_asset_diff = {
+        "old": default_base_asset["id"],
+        "new": alt_asset["id"],
+        "old_label": default_base_asset["name"],
+        "new_label": alt_asset["name"],
+    }
+    assert (
+        _merge_tx_fields(p_by_commit[s7b_id]["changes"], parent["id"])["asset_id"]
+        == expected_asset_diff
+    )
+    assert (
+        _merge_tx_fields(p_by_commit[s7b_id]["changes"], c1["id"])["asset_id"]
+        == expected_asset_diff
+    )
+    assert (
+        _merge_tx_fields(p_by_commit[s7b_id]["changes"], c3["id"])["asset_id"]
+        == expected_asset_diff
+    )
     assert any(
         ch["kind"] == "tag"
         and ch["target_transaction_id"] == parent["id"]
@@ -5148,7 +6435,7 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
         for ch in p_by_commit[s8_id]["changes"]
     )
 
-    # Child c1 history shows ONLY c1's own commits & tags (never parent pre-split, never c2/c3!)
+    # Child c1 history shows ONLY c1's own commits & tags (including s7b asset change)
     c1_hist = client.get(f"/api/transactions/{c1['id']}/history").json()
     for entry in c1_hist:
         _assert_history_entry_shape(entry)
@@ -5157,14 +6444,20 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
             assert ch["is_split_child"] is True
     assert [e["commit_id"] for e in c1_hist] == [
         s8_id,
+        s7b_id,
         s7_id,
         s6_id,
         s5_id,
         s4_id,
         s3_id,
     ]
+    c1_by_commit = {e["commit_id"]: e for e in c1_hist}
+    assert (
+        _merge_tx_fields(c1_by_commit[s7b_id]["changes"], c1["id"])["asset_id"]
+        == expected_asset_diff
+    )
 
-    # Superseded child c2 history shows ONLY its creation (s3) and soft-deletion (s7)!
+    # Superseded child c2 history shows ONLY its creation (s3) and soft-deletion (s7), never s7b!
     c2_hist = client.get(f"/api/transactions/{c2['id']}/history").json()
     for entry in c2_hist:
         _assert_history_entry_shape(entry)
@@ -5172,3 +6465,707 @@ def test_transaction_history_bulk_scoping_and_split_parent_child_scoping(
             assert ch["target_transaction_id"] == c2["id"]
             assert ch["is_split_child"] is True
     assert [e["commit_id"] for e in c2_hist] == [s7_id, s3_id]
+
+
+# ---------------------------------------------------------------------------
+# 12. Asset Defaults, Base-Asset Independence, Exact Decimals & Precision
+# ---------------------------------------------------------------------------
+
+
+def test_transactions_when_base_asset_id_is_unset(
+    unset_client: httpx.Client,
+) -> None:
+    acct1 = _create_account(unset_client, name=_next_name("UnsetAcct1"))
+    acct2 = _create_account(unset_client, name=_next_name("UnsetAcct2"))
+    usd = _create_asset(
+        unset_client, name=_next_name("UnsetUSD"), symbol=_next_symbol("UUSD")
+    )
+    eur = _create_asset(
+        unset_client, name=_next_name("UnsetEUR"), symbol=_next_symbol("UEUR")
+    )
+
+    # Omitting asset_id or passing explicit null returns 422 with zero commits when base_asset_id is unset.
+    prev_head = _head_commit_id(unset_client)
+    for payload in (
+        {"account_id": acct1["id"], "date": "2026-06-01", "amount": "-25"},
+        {
+            "account_id": acct1["id"],
+            "date": "2026-06-01",
+            "amount": "-25",
+            "asset_id": None,
+        },
+        {
+            "account_id": acct1["id"],
+            "transfer_account_id": acct2["id"],
+            "date": "2026-06-01",
+            "amount": "-25",
+        },
+        {
+            "account_id": acct1["id"],
+            "transfer_account_id": acct2["id"],
+            "date": "2026-06-01",
+            "amount": "-25",
+            "asset_id": None,
+            "counterpart_asset_id": eur["id"],
+            "counterpart_amount": "23",
+        },
+    ):
+        resp = unset_client.post("/api/transactions", json=payload)
+        assert resp.status_code == 422, (
+            f"Expected 422 with unset base_asset_id for {payload!r}, got {resp.status_code}"
+        )
+    assert _head_commit_id(unset_client) == prev_head
+
+    # Passing explicit asset_id succeeds for standalone tx, same-asset transfer (counterpart defaults to primary's asset),
+    # and cross-asset transfer.
+    tx = _create_tx(
+        unset_client,
+        acct1["id"],
+        tx_date="2026-06-01",
+        amount="-48.50",
+        asset_id=usd["id"],
+    )
+    assert tx["asset_id"] == usd["id"]
+    assert tx["asset"] == usd
+    assert tx["amount"] == "-48.5"
+
+    same_xfer = _create_tx(
+        unset_client,
+        acct1["id"],
+        tx_date="2026-06-02",
+        amount="-100",
+        asset_id=eur["id"],
+        transfer_account_id=acct2["id"],
+    )
+    assert same_xfer["asset_id"] == eur["id"]
+    assert same_xfer["transfer_counterpart"]["asset_id"] == eur["id"]
+    assert same_xfer["transfer_counterpart"]["amount"] == "100"
+
+    cross_xfer = _create_tx(
+        unset_client,
+        acct1["id"],
+        tx_date="2026-06-03",
+        amount="-100",
+        asset_id=usd["id"],
+        transfer_account_id=acct2["id"],
+        counterpart_asset_id=eur["id"],
+        counterpart_amount="92.5",
+    )
+    assert cross_xfer["asset_id"] == usd["id"]
+    assert cross_xfer["transfer_counterpart"]["asset_id"] == eur["id"]
+    assert cross_xfer["transfer_counterpart"]["amount"] == "92.5"
+
+
+def test_changing_base_asset_id_preserves_existing_transactions_and_defaults_new_ones(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with (
+        run_live_stack(
+            tmp_path_factory,
+            seed_profile="empty",
+            log_filename="acceptance-backend-transactions-base-asset.log",
+        ) as stack,
+        httpx.Client(base_url=stack.app_url, timeout=10.0) as c,
+    ):
+        usd = _create_asset(c, name="US Dollar", symbol="USD")
+        eur = _create_asset(c, name="Euro", symbol="EUR")
+        _set_base_asset(c, usd["id"], reason="Initial USD base asset")
+
+        acct1 = _create_account(c, name="Primary Checking")
+        acct2 = _create_account(c, name="Secondary Savings")
+
+        standalone = _create_tx(c, acct1["id"], tx_date="2026-06-01", amount="-15")
+        parent_base = _create_tx(c, acct1["id"], tx_date="2026-06-02", amount="-100")
+        split_parent = c.put(
+            f"/api/transactions/{parent_base['id']}/splits",
+            json={"splits": [{"amount": "-60"}, {"amount": "-40"}]},
+        ).json()
+        paired = _create_tx(
+            c,
+            acct1["id"],
+            tx_date="2026-06-03",
+            amount="-200",
+            transfer_account_id=acct2["id"],
+        )
+        paired_cp_id = paired["transfer_transaction_id"]
+
+        for tx_id in (
+            standalone["id"],
+            split_parent["id"],
+            split_parent["splits"][0]["id"],
+            split_parent["splits"][1]["id"],
+            paired["id"],
+            paired_cp_id,
+        ):
+            assert c.get(f"/api/transactions/{tx_id}").json()["asset_id"] == usd["id"]
+
+        # Switch base_asset_id to Euro.
+        _set_base_asset(c, eur["id"], reason="Switch base asset to Euro")
+
+        # Existing transactions remain completely unchanged on US Dollar.
+        for tx_id in (
+            standalone["id"],
+            split_parent["id"],
+            split_parent["splits"][0]["id"],
+            split_parent["splits"][1]["id"],
+            paired["id"],
+            paired_cp_id,
+        ):
+            fetched = c.get(f"/api/transactions/{tx_id}").json()
+            assert fetched["asset_id"] == usd["id"]
+            assert fetched["asset"] == usd
+
+        # New transactions omitting asset_id (or passing null) now default to Euro.
+        new_omitted = _create_tx(c, acct1["id"], tx_date="2026-06-04", amount="-20")
+        new_null = _create_tx(
+            c, acct1["id"], tx_date="2026-06-04", amount="-30", asset_id=None
+        )
+        new_paired = _create_tx(
+            c,
+            acct1["id"],
+            tx_date="2026-06-05",
+            amount="-50",
+            transfer_account_id=acct2["id"],
+        )
+        assert new_omitted["asset_id"] == eur["id"]
+        assert new_omitted["asset"] == eur
+        assert new_null["asset_id"] == eur["id"]
+        assert new_null["asset"] == eur
+        assert new_paired["asset_id"] == eur["id"]
+        assert new_paired["transfer_counterpart"]["asset_id"] == eur["id"]
+
+
+def test_transaction_amount_decimal_canonicalization_validation_and_noop_patch(
+    client: httpx.Client,
+) -> None:
+    acct1 = _create_account(client, name=_next_name("DecAcct1"))
+    acct2 = _create_account(client, name=_next_name("DecAcct2"))
+    other_asset = _create_asset(
+        client, name=_next_name("DecAsset"), symbol=_next_symbol("DEC")
+    )
+
+    canonical_cases: list[tuple[str, str]] = [
+        ("-48.50", "-48.5"),
+        ("  -48.50  ", "-48.5"),
+        ("+1.50", "1.5"),
+        ("0.00012345", "0.00012345"),
+        ("0.0000001", "0.0000001"),
+        ("0.00000010", "0.0000001"),
+        ("0.000000000000000001", "0.000000000000000001"),
+        ("-0.000000000000000001", "-0.000000000000000001"),
+        ("1e5", "100000"),
+        ("1e-7", "0.0000001"),
+        ("1E-18", "0.000000000000000001"),
+        ("-1.5e3", "-1500"),
+        ("5420.50", "5420.5"),
+        ("-450.00", "-450"),
+        ("-0.00", "0"),
+        ("-0", "0"),
+        ("0.0000", "0"),
+        ("00042.500", "42.5"),
+        (
+            "12345678901234567890.123456789012345678",
+            "12345678901234567890.123456789012345678",
+        ),
+        (
+            "-12345678901234567890.123456789012345678",
+            "-12345678901234567890.123456789012345678",
+        ),
+        ("9" * 38, "9" * 38),
+        ("-" + "9" * 38, "-" + "9" * 38),
+        ("1e37", "1" + "0" * 37),
+    ]
+    for raw_amt, expected_amt in canonical_cases:
+        resp = client.post(
+            "/api/transactions",
+            json={
+                "account_id": acct1["id"],
+                "date": "2026-06-10",
+                "amount": raw_amt,
+            },
+        )
+        assert resp.status_code == 201, f"Failed for amount={raw_amt!r}: {resp.text}"
+        created = resp.json()
+        _assert_transaction_shape(created)
+        assert created["amount"] == expected_amt
+        assert (
+            client.get(f"/api/transactions/{created['id']}").json()["amount"]
+            == expected_amt
+        )
+
+    # Equal-value PATCH is NOT a change: records 0 commits, preserves updated_at & history.
+    eq_tx = _create_tx(client, acct1["id"], amount="48.5", reason="Create 48.5 tx")
+    zero_tx = _create_tx(client, acct1["id"], amount="0", reason="Create zero tx")
+    hist_before = client.get(f"/api/transactions/{eq_tx['id']}/history").json()
+    time.sleep(1.1)
+    prev_head = _head_commit_id(client)
+    for eq_val in ("48.5", "48.50", "+48.500", "4.85e1", "  048.50  "):
+        resp = client.patch(
+            f"/api/transactions/{eq_tx['id']}",
+            json={"amount": eq_val, "reason": f"No-op {eq_val}"},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["amount"] == "48.5"
+        assert body["updated_at"] == eq_tx["updated_at"]
+    for zero_val in ("0", "-0", "-0.00", "0.000", "+0"):
+        resp = client.patch(
+            f"/api/transactions/{zero_tx['id']}",
+            json={"amount": zero_val},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["amount"] == "0"
+        assert resp.json()["updated_at"] == zero_tx["updated_at"]
+    assert _head_commit_id(client) == prev_head
+    assert client.get(f"/api/transactions/{eq_tx['id']}/history").json() == hist_before
+
+    # Invalid decimal amounts -> 422 across POST, PATCH, PUT /splits, and counterpart_amount.
+    invalid_amounts: list[Any] = [
+        100,
+        -48.5,
+        0,
+        True,
+        False,
+        None,
+        "",
+        "   ",
+        "NaN",
+        "sNaN",
+        "Infinity",
+        "-Infinity",
+        "inf",
+        "-inf",
+        "abc",
+        "1,000.00",
+        "$100",
+        "1_000",
+        "10_0.5",
+        "0.0000000000000000001",  # 19 fractional digits
+        "-0.0000000000000000001",  # 19 fractional digits
+        "1.1234567890123456789",  # 19 fractional digits
+        "1e-19",  # 19 fractional digits
+        "1" * 39,  # 39 total digits
+        "-" + "1" * 39,  # 39 total digits
+        "1e38",  # 39 total digits
+        "123456789012345678901.123456789012345678",  # 39 total digits
+        "1" + "0" * 80,  # 81 raw chars
+        "0" * 80 + "1",  # 81 raw chars
+    ]
+    split_target = _create_tx(client, acct1["id"], amount="-10")
+    prev_head = _head_commit_id(client)
+    for bad_amt in invalid_amounts:
+        post_resp = client.post(
+            "/api/transactions",
+            json={"account_id": acct1["id"], "date": "2026-06-11", "amount": bad_amt},
+        )
+        assert post_resp.status_code == 422, (
+            f"Expected 422 for POST amount={bad_amt!r}, got {post_resp.status_code}"
+        )
+        patch_resp = client.patch(
+            f"/api/transactions/{eq_tx['id']}", json={"amount": bad_amt}
+        )
+        assert patch_resp.status_code == 422, (
+            f"Expected 422 for PATCH amount={bad_amt!r}, got {patch_resp.status_code}"
+        )
+        split_resp = client.put(
+            f"/api/transactions/{split_target['id']}/splits",
+            json={"splits": [{"amount": bad_amt}, {"amount": "-10"}]},
+        )
+        assert split_resp.status_code == 422, (
+            f"Expected 422 for split amount={bad_amt!r}, got {split_resp.status_code}"
+        )
+        if bad_amt is not None:
+            cp_resp = client.post(
+                "/api/transactions",
+                json={
+                    "account_id": acct1["id"],
+                    "transfer_account_id": acct2["id"],
+                    "date": "2026-06-11",
+                    "amount": "-10",
+                    "counterpart_asset_id": other_asset["id"],
+                    "counterpart_amount": bad_amt,
+                },
+            )
+            assert cp_resp.status_code == 422, (
+                f"Expected 422 for counterpart_amount={bad_amt!r}, got {cp_resp.status_code}"
+            )
+    assert _head_commit_id(client) == prev_head
+
+
+def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_totals(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with (
+        run_live_stack(
+            tmp_path_factory,
+            seed_profile="empty",
+            log_filename="acceptance-backend-transactions-decimals.log",
+        ) as stack,
+        httpx.Client(base_url=stack.app_url, timeout=10.0) as c,
+    ):
+        # Create assets out of alphabetical order, including two distinct assets sharing a name
+        # to verify totals_by_asset matches GET /api/assets (name ASC, id ASC).
+        asset_zeta = _create_asset(c, name="Zeta Precision", symbol="ZETA")
+        asset_alpha = _create_asset(c, name="Alpha Coin", symbol="ALP")
+        asset_beta_low = _create_asset(c, name="Beta Shared")
+        asset_beta_high = _create_asset(c, name="Beta Shared")
+        asset_xfer_only = _create_asset(c, name="Gamma Transfer Only", symbol="GAM")
+        asset_unused = _create_asset(c, name="AAA Unused", symbol="AAA")
+        assert asset_beta_low["id"] < asset_beta_high["id"]
+        _set_base_asset(c, asset_alpha["id"])
+
+        acct = _create_account(c, name="Decimal Test Account")
+
+        # 1. Exact decimal splits with zero rounding:
+        # "0.1" + "0.2" == "0.3"
+        sp_03 = _create_tx(
+            c,
+            acct["id"],
+            tx_date="2026-07-01",
+            amount="0.3",
+            asset_id=asset_alpha["id"],
+        )
+        assert (
+            c.put(
+                f"/api/transactions/{sp_03['id']}/splits",
+                json={
+                    "splits": [
+                        {"amount": "0.1"},
+                        {"amount": "0.200000000000000001"},
+                    ]
+                },
+            ).status_code
+            == 422
+        )
+        sp_03_ok = c.put(
+            f"/api/transactions/{sp_03['id']}/splits",
+            json={"splits": [{"amount": "0.1"}, {"amount": "0.2"}]},
+        )
+        assert sp_03_ok.status_code == 200, sp_03_ok.text
+        assert [ch["amount"] for ch in sp_03_ok.json()["splits"]] == ["0.1", "0.2"]
+
+        # High-precision splits beyond IEEE-754 float64 precision:
+        # Large integer: 100000000000000001 + 200000000000000002 == 300000000000000003
+        sp_big = _create_tx(
+            c,
+            acct["id"],
+            tx_date="2026-07-02",
+            amount="300000000000000003",
+            asset_id=asset_zeta["id"],
+        )
+        assert (
+            c.put(
+                f"/api/transactions/{sp_big['id']}/splits",
+                json={
+                    "splits": [
+                        {"amount": "100000000000000001"},
+                        {"amount": "200000000000000001"},
+                    ]
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            c.put(
+                f"/api/transactions/{sp_big['id']}/splits",
+                json={
+                    "splits": [
+                        {"amount": "100000000000000001"},
+                        {"amount": "200000000000000002"},
+                    ]
+                },
+            ).status_code
+            == 200
+        )
+
+        # 18-decimal fractional + large-integer cancellation (impossible in float64):
+        # 100000000000000000.000000000000000002 + (-100000000000000000.000000000000000001) == 0.000000000000000001
+        sp_cancel = _create_tx(
+            c,
+            acct["id"],
+            tx_date="2026-07-03",
+            amount="0.000000000000000001",
+            asset_id=asset_zeta["id"],
+        )
+        assert (
+            c.put(
+                f"/api/transactions/{sp_cancel['id']}/splits",
+                json={
+                    "splits": [
+                        {"amount": "100000000000000000.000000000000000002"},
+                        {"amount": "-100000000000000000.000000000000000002"},
+                    ]
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            c.put(
+                f"/api/transactions/{sp_cancel['id']}/splits",
+                json={
+                    "splits": [
+                        {"amount": "100000000000000000.000000000000000002"},
+                        {"amount": "-100000000000000000.000000000000000001"},
+                    ]
+                },
+            ).status_code
+            == 200
+        )
+
+        # Zero-amount parent split into exact non-zero opposites
+        sp_zero = _create_tx(
+            c,
+            acct["id"],
+            tx_date="2026-07-04",
+            amount="0",
+            asset_id=asset_alpha["id"],
+        )
+        assert (
+            c.put(
+                f"/api/transactions/{sp_zero['id']}/splits",
+                json={"splits": [{"amount": "10.5"}, {"amount": "-10.5"}]},
+            ).status_code
+            == 200
+        )
+
+        # 2. Totals exceeding 38 digits on Beta Shared (insert beta_high BEFORE beta_low
+        # to confirm totals_by_asset sorts by asset (name ASC, id ASC), not insertion order!)
+        max_frac = "9" * 20 + "." + "9" * 18
+        _create_tx(
+            c,
+            acct["id"],
+            tx_date="2026-07-05",
+            amount=max_frac,
+            asset_id=asset_beta_high["id"],
+        )
+        _create_tx(
+            c,
+            acct["id"],
+            tx_date="2026-07-05",
+            amount=max_frac,
+            asset_id=asset_beta_high["id"],
+        )
+
+        # Beta Shared (lower ID): 39-digit net, inflow, outflow, AND transfer_net!
+        for amt in ("9" * 38, "9" * 38, "9" * 38, "-" + "8" * 38, "-" + "8" * 38):
+            _create_tx(
+                c,
+                acct["id"],
+                tx_date="2026-07-06",
+                amount=amt,
+                asset_id=asset_beta_low["id"],
+            )
+        for xfer_amt in ("9" * 38, "9" * 38):
+            _create_tx(
+                c,
+                acct["id"],
+                tx_date="2026-07-06",
+                amount=xfer_amt,
+                asset_id=asset_beta_low["id"],
+                is_transfer=True,
+            )
+
+        # Gamma Transfer Only: has ONLY a transfer transaction
+        _create_tx(
+            c,
+            acct["id"],
+            tx_date="2026-07-07",
+            amount="-12.34",
+            asset_id=asset_xfer_only["id"],
+            is_transfer=True,
+        )
+
+        # Verify totals_by_asset ordering, exact arithmetic, and >38-digit canonical strings!
+        all_assets = c.get("/api/assets").json()
+        full_list = c.get("/api/transactions", params={"limit": 200}).json()
+        _assert_transaction_list_shape(full_list)
+        expected_totals = _compute_expected_totals(full_list["items"])
+        assert full_list["totals_by_asset"] == expected_totals
+
+        used_ids = {
+            asset_alpha["id"],
+            asset_beta_low["id"],
+            asset_beta_high["id"],
+            asset_xfer_only["id"],
+            asset_zeta["id"],
+        }
+        assert [t["asset_id"] for t in full_list["totals_by_asset"]] == [
+            a["id"] for a in all_assets if a["id"] in used_ids
+        ]
+        assert [t["asset_id"] for t in full_list["totals_by_asset"]] == [
+            asset_alpha["id"],
+            asset_beta_low["id"],
+            asset_beta_high["id"],
+            asset_xfer_only["id"],
+            asset_zeta["id"],
+        ]
+        assert asset_unused["id"] not in {
+            t["asset_id"] for t in full_list["totals_by_asset"]
+        }
+
+        totals_by_id = {t["asset_id"]: t for t in full_list["totals_by_asset"]}
+        # Alpha Coin: 0.1 + 0.2 + 10.5 - 10.5 -> net="0.3", inflow="10.8", outflow="-10.5"
+        assert totals_by_id[asset_alpha["id"]]["net"] == "0.3"
+        assert totals_by_id[asset_alpha["id"]]["inflow"] == "10.8"
+        assert totals_by_id[asset_alpha["id"]]["outflow"] == "-10.5"
+        assert totals_by_id[asset_alpha["id"]]["transfer_net"] == "0"
+
+        # Beta Shared (low ID): all four totals exceed 38 digits!
+        assert totals_by_id[asset_beta_low["id"]]["inflow"] == "2" + "9" * 37 + "7"
+        assert totals_by_id[asset_beta_low["id"]]["outflow"] == "-1" + "7" * 37 + "6"
+        assert totals_by_id[asset_beta_low["id"]]["net"] == "1" + "2" * 37 + "1"
+        assert (
+            totals_by_id[asset_beta_low["id"]]["transfer_net"] == "1" + "9" * 37 + "8"
+        )
+
+        # Beta Shared (high ID): 39 total digits (21 int + 18 frac)!
+        expected_double_frac = "1" + "9" * 20 + "." + "9" * 17 + "8"
+        assert totals_by_id[asset_beta_high["id"]]["inflow"] == expected_double_frac
+        assert totals_by_id[asset_beta_high["id"]]["net"] == expected_double_frac
+
+        # Zeta Precision: 300000000000000003 + 0.000000000000000001
+        assert (
+            totals_by_id[asset_zeta["id"]]["net"]
+            == "300000000000000003.000000000000000001"
+        )
+
+        # Gamma Transfer Only: present with net="0" by default,
+        # omitted entirely when transfer_status=none!
+        assert totals_by_id[asset_xfer_only["id"]] == {
+            "asset_id": asset_xfer_only["id"],
+            "asset": asset_xfer_only,
+            "net": "0",
+            "inflow": "0",
+            "outflow": "0",
+            "transfer_net": "-12.34",
+        }
+        no_xfer_list = c.get(
+            "/api/transactions",
+            params={"transfer_status": "none", "limit": 200},
+        ).json()
+        _assert_transaction_list_shape(no_xfer_list)
+        assert asset_xfer_only["id"] not in {
+            t["asset_id"] for t in no_xfer_list["totals_by_asset"]
+        }
+
+        # 3. Numeric sorting & inclusive min_amount/max_amount filtering across tricky values:
+        # Use a fresh asset for clean isolated filtering & sorting checks.
+        sort_asset = _create_asset(c, name="Sort Precision Asset", symbol="SRT")
+        unsorted_amounts = [
+            "10",
+            "9",
+            "-9",
+            "-10",
+            "0.000000000000000002",
+            "0.000000000000000001",
+            "-0.000000000000000001",
+            "-0.000000000000000002",
+            "100000000000000002",
+            "100000000000000001",
+            "-100000000000000001",
+            "-100000000000000002",
+            "0",
+            "9.00",  # intentional tie with "9" to verify ID tie-breaking
+        ]
+        created_sort_txs = [
+            _create_tx(
+                c,
+                acct["id"],
+                tx_date="2026-07-10",
+                amount=amt,
+                asset_id=sort_asset["id"],
+            )
+            for amt in unsorted_amounts
+        ]
+
+        asc_resp = c.get(
+            "/api/transactions",
+            params={
+                "asset_id": sort_asset["id"],
+                "sort": "amount_asc",
+                "limit": 200,
+            },
+        ).json()
+        _assert_transaction_list_shape(asc_resp)
+        expected_asc = sorted(
+            created_sort_txs, key=lambda t: (Decimal(t["amount"]), t["id"])
+        )
+        assert [i["id"] for i in asc_resp["items"]] == [t["id"] for t in expected_asc]
+        asc_amounts = [i["amount"] for i in asc_resp["items"]]
+        assert asc_amounts.index("9") < asc_amounts.index("10")
+        assert asc_amounts.index("-10") < asc_amounts.index("-9")
+        assert asc_amounts.index("0.000000000000000001") < asc_amounts.index(
+            "0.000000000000000002"
+        )
+        assert asc_amounts.index("100000000000000001") < asc_amounts.index(
+            "100000000000000002"
+        )
+
+        desc_resp = c.get(
+            "/api/transactions",
+            params={
+                "asset_id": sort_asset["id"],
+                "sort": "amount_desc",
+                "limit": 200,
+            },
+        ).json()
+        _assert_transaction_list_shape(desc_resp)
+        expected_desc = sorted(
+            created_sort_txs,
+            key=lambda t: (Decimal(t["amount"]), t["id"]),
+            reverse=True,
+        )
+        assert [i["id"] for i in desc_resp["items"]] == [t["id"] for t in expected_desc]
+
+        # Inclusive numeric min_amount / max_amount filters distinguish float64-equal neighbors!
+        nine_to_ten = c.get(
+            "/api/transactions",
+            params={
+                "asset_id": sort_asset["id"],
+                "min_amount": "9.00",
+                "max_amount": "10.000",
+            },
+        ).json()
+        assert sorted((i["amount"] for i in nine_to_ten["items"]), key=Decimal) == [
+            "9",
+            "9",
+            "10",
+        ]
+
+        only_hi_1 = c.get(
+            "/api/transactions",
+            params={
+                "asset_id": sort_asset["id"],
+                "min_amount": "100000000000000001",
+                "max_amount": "100000000000000001",
+            },
+        ).json()
+        assert [i["amount"] for i in only_hi_1["items"]] == ["100000000000000001"]
+
+        only_tiny_2 = c.get(
+            "/api/transactions",
+            params={
+                "asset_id": sort_asset["id"],
+                "min_amount": "0.000000000000000002",
+                "max_amount": "0.000000000000000002",
+            },
+        ).json()
+        assert [i["amount"] for i in only_tiny_2["items"]] == ["0.000000000000000002"]
+
+        # Precision-aware min_amount > max_amount -> 422
+        for bad_min, bad_max in (
+            ("100000000000000002", "100000000000000001"),
+            ("0.000000000000000002", "0.000000000000000001"),
+            ("-0.000000000000000001", "-0.000000000000000002"),
+        ):
+            resp = c.get(
+                "/api/transactions",
+                params={
+                    "asset_id": sort_asset["id"],
+                    "min_amount": bad_min,
+                    "max_amount": bad_max,
+                },
+            )
+            assert resp.status_code == 422, (
+                f"Expected 422 for min={bad_min!r} > max={bad_max!r}, got {resp.status_code}"
+            )

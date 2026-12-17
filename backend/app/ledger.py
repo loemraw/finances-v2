@@ -18,13 +18,16 @@ from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
+    Column,
     Connection,
     ForeignKey,
     Integer,
     MetaData,
+    PrimaryKeyConstraint,
     String,
     Table,
     Text,
+    inspect,
     text,
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -324,6 +327,24 @@ def install_ledger_triggers(
     """Install all append-only guards and domain audit triggers on the SQLite connection."""
     for stmt in build_ledger_trigger_statements(metadata, redacted_columns=redacted_columns):
         conn.execute(text(stmt))
+
+
+def install_ledger_triggers_for_current_schema(
+    conn: Connection,
+    *,
+    redacted_columns: frozenset[tuple[str, str]] = REDACTED_COLUMNS,
+) -> None:
+    """Reflect currently existing tables and columns on conn and reinstall all ledger triggers."""
+    inspector = inspect(conn)
+    metadata = MetaData()
+    for table_name in inspector.get_table_names():
+        Table(
+            table_name,
+            metadata,
+            *(Column(col["name"], col["type"]) for col in inspector.get_columns(table_name)),
+            PrimaryKeyConstraint(*inspector.get_pk_constraint(table_name)["constrained_columns"]),
+        )
+    install_ledger_triggers(conn, metadata, redacted_columns=redacted_columns)
 
 
 def verify_ledger_triggers(conn: Connection) -> list[str]:

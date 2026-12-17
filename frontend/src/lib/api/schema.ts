@@ -40,6 +40,23 @@ export interface paths {
         patch: operations["update_account_api_accounts__account_id__patch"];
         trace?: never;
     };
+    "/api/accounts/{account_id}/allocation-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace Account Rules */
+        put: operations["replace_account_rules_api_accounts__account_id__allocation_rules_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/accounts/{account_id}/holdings": {
         parameters: {
             query?: never;
@@ -109,6 +126,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/allocation-edges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Allocation Edges */
+        get: operations["list_allocation_edges_api_allocation_edges_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/allocation-pools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Pools */
+        get: operations["list_pools_api_allocation_pools_get"];
+        put?: never;
+        /** Create Pool */
+        post: operations["create_pool_api_allocation_pools_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/allocation-pools/{pool_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Pool */
+        get: operations["get_pool_api_allocation_pools__pool_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Pool */
+        patch: operations["update_pool_api_allocation_pools__pool_id__patch"];
+        trace?: never;
+    };
+    "/api/allocation-pools/{pool_id}/allocation-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace Pool Rules */
+        put: operations["replace_pool_rules_api_allocation_pools__pool_id__allocation_rules_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/asset-rates/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Effective Asset Rates */
+        get: operations["list_effective_asset_rates_api_asset_rates_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assets": {
         parameters: {
             query?: never;
@@ -121,6 +225,23 @@ export interface paths {
         put?: never;
         /** Create Asset */
         post: operations["create_asset_api_assets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assets/unknown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ensure Unknown Asset */
+        post: operations["ensure_unknown_asset_api_assets_unknown_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -143,6 +264,41 @@ export interface paths {
         head?: never;
         /** Update Asset */
         patch: operations["update_asset_api_assets__asset_id__patch"];
+        trace?: never;
+    };
+    "/api/assets/{asset_id}/rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Asset Rates */
+        get: operations["list_asset_rates_api_assets__asset_id__rates_get"];
+        put?: never;
+        /** Create Asset Rate */
+        post: operations["create_asset_rate_api_assets__asset_id__rates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assets/{asset_id}/rates/{rate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Asset Rate */
+        delete: operations["delete_asset_rate_api_assets__asset_id__rates__rate_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/categories": {
@@ -215,6 +371,93 @@ export interface paths {
         head?: never;
         /** Update Category Group */
         patch: operations["update_category_group_api_category_groups__group_id__patch"];
+        trace?: never;
+    };
+    "/api/funds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Funds */
+        get: operations["list_funds_api_funds_get"];
+        put?: never;
+        /** Create Fund */
+        post: operations["create_fund_api_funds_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/funds/evaluation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Evaluate Funds */
+        get: operations["evaluate_funds_api_funds_evaluation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/funds/settings/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Fund Accounts */
+        get: operations["list_fund_accounts_api_funds_settings_accounts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/funds/settings/accounts/{account_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Fund Account */
+        put: operations["set_fund_account_api_funds_settings_accounts__account_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/funds/{fund_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Fund */
+        get: operations["get_fund_api_funds__fund_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Fund */
+        patch: operations["update_fund_api_funds__fund_id__patch"];
         trace?: never;
     };
     "/api/health": {
@@ -501,11 +744,6 @@ export interface components {
     schemas: {
         /** AccountCreateIn */
         AccountCreateIn: {
-            /**
-             * Include In Net Worth
-             * @default true
-             */
-            include_in_net_worth: boolean;
             /** Initial Holdings */
             initial_holdings?: components["schemas"]["InitialHoldingIn"][];
             /** Institution Name */
@@ -532,8 +770,6 @@ export interface components {
             holdings: components["schemas"]["HoldingOut"][];
             /** Id */
             id: number;
-            /** Include In Net Worth */
-            include_in_net_worth: boolean;
             /** Institution Name */
             institution_name: string | null;
             /** Mask */
@@ -554,8 +790,6 @@ export interface components {
         };
         /** AccountUpdateIn */
         AccountUpdateIn: {
-            /** Include In Net Worth */
-            include_in_net_worth?: boolean | null;
             /** Institution Name */
             institution_name?: string | null;
             /** Mask */
@@ -571,6 +805,133 @@ export interface components {
             reason: string;
             /** Status */
             status?: ("active" | "archived") | null;
+        };
+        /** AllocationEdgeOut */
+        AllocationEdgeOut: {
+            /** Asset Id */
+            asset_id: number | null;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /** Note */
+            note: string | null;
+            /** Percent */
+            percent: string | null;
+            /** Priority */
+            priority: number | null;
+            /** Quantity */
+            quantity: string | null;
+            /**
+             * Rule Kind
+             * @enum {string}
+             */
+            rule_kind: "asset" | "fixed" | "percent" | "remainder";
+            /** Source Account Id */
+            source_account_id: number | null;
+            /** Source Pool Id */
+            source_pool_id: number | null;
+            /** Target Fund Id */
+            target_fund_id: number | null;
+            /** Target Pool Id */
+            target_pool_id: number | null;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** AllocationNodeCreateIn */
+        AllocationNodeCreateIn: {
+            /** Name */
+            name: string;
+            /** Notes */
+            notes?: string | null;
+            /**
+             * Reason
+             * @default Create allocation node
+             */
+            reason: string;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** AllocationNodeUpdateIn */
+        AllocationNodeUpdateIn: {
+            /** Name */
+            name?: string | null;
+            /** Notes */
+            notes?: string | null;
+            /**
+             * Reason
+             * @default Update allocation node
+             */
+            reason: string;
+            /** Sort Order */
+            sort_order?: number | null;
+            /** Status */
+            status?: ("active" | "archived") | null;
+        };
+        /** AllocationPoolOut */
+        AllocationPoolOut: {
+            /** Archived At */
+            archived_at: string | null;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Notes */
+            notes: string | null;
+            /** Sort Order */
+            sort_order: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived";
+            /** Updated At */
+            updated_at: string;
+        };
+        /** AllocationRuleIn */
+        AllocationRuleIn: {
+            /** Asset Id */
+            asset_id?: number | null;
+            /** Note */
+            note?: string | null;
+            /** Percent */
+            percent?: string | null;
+            /** Quantity */
+            quantity?: string | null;
+            /**
+             * Rule Kind
+             * @enum {string}
+             */
+            rule_kind: "asset" | "fixed" | "percent" | "remainder";
+            /** Target Fund Id */
+            target_fund_id?: number | null;
+            /** Target Pool Id */
+            target_pool_id?: number | null;
+        };
+        /** AllocationRulesIn */
+        AllocationRulesIn: {
+            /**
+             * Reason
+             * @default Replace allocation rules
+             */
+            reason: string;
+            /** Rules */
+            rules: components["schemas"]["AllocationRuleIn"][];
+        };
+        /** AllocationWarningOut */
+        AllocationWarningOut: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "fixed_claim_shortfall";
+            /** Edge Id */
+            edge_id: number;
         };
         /** AssetCreateIn */
         AssetCreateIn: {
@@ -592,6 +953,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: number;
+            /** Is Unknown */
+            is_unknown: boolean;
             /** Name */
             name: string;
             /** Notes */
@@ -600,6 +963,55 @@ export interface components {
             symbol: string | null;
             /** Updated At */
             updated_at: string;
+        };
+        /** AssetRateCreateIn */
+        AssetRateCreateIn: {
+            /** As Of */
+            as_of?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Quote Asset Id */
+            quote_asset_id?: number | null;
+            /** Rate */
+            rate: string;
+            /**
+             * Reason
+             * @default Record asset rate
+             */
+            reason: string;
+        };
+        /** AssetRateOut */
+        AssetRateOut: {
+            /** As Of */
+            as_of: string;
+            /** Asset Id */
+            asset_id: number;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /** Note */
+            note: string | null;
+            /** Quote Asset Id */
+            quote_asset_id: number;
+            /** Rate */
+            rate: string;
+            /** Source */
+            source: string;
+        };
+        /** AssetTotalsOut */
+        AssetTotalsOut: {
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
+            /** Inflow */
+            inflow: string;
+            /** Net */
+            net: string;
+            /** Outflow */
+            outflow: string;
+            /** Transfer Net */
+            transfer_net: string;
         };
         /** AssetUpdateIn */
         AssetUpdateIn: {
@@ -649,11 +1061,6 @@ export interface components {
         };
         /** CategoryCreateIn */
         CategoryCreateIn: {
-            /**
-             * Exclude From Totals
-             * @default false
-             */
-            exclude_from_totals: boolean;
             /** Group Id */
             group_id: number;
             /** Name */
@@ -738,8 +1145,6 @@ export interface components {
             archived_at: string | null;
             /** Created At */
             created_at: string;
-            /** Exclude From Totals */
-            exclude_from_totals: boolean;
             /** Group Id */
             group_id: number;
             /**
@@ -765,8 +1170,6 @@ export interface components {
         };
         /** CategoryUpdateIn */
         CategoryUpdateIn: {
-            /** Exclude From Totals */
-            exclude_from_totals?: boolean | null;
             /** Group Id */
             group_id?: number | null;
             /** Name */
@@ -781,16 +1184,113 @@ export interface components {
             /** Status */
             status?: ("active" | "archived") | null;
         };
-        /** CurrencyTotalsOut */
-        CurrencyTotalsOut: {
-            /** Excluded Net Cents */
-            excluded_net_cents: number;
-            /** Inflow Cents */
-            inflow_cents: number;
-            /** Net Cents */
-            net_cents: number;
-            /** Outflow Cents */
-            outflow_cents: number;
+        /** EffectiveAssetRateOut */
+        EffectiveAssetRateOut: {
+            /** As Of */
+            as_of: string | null;
+            /** Asset Id */
+            asset_id: number;
+            /** Is Identity */
+            is_identity: boolean;
+            /** Quote Asset Id */
+            quote_asset_id: number;
+            /** Rate */
+            rate: string | null;
+            /** Source */
+            source: string | null;
+        };
+        /** EvaluatedEdgeOut */
+        EvaluatedEdgeOut: {
+            /** Holdings */
+            holdings: {
+                [key: string]: string;
+            };
+            /** Id */
+            id: number;
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Shortfall Quantity */
+            shortfall_quantity: string | null;
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+            /** Valued Total */
+            valued_total: string;
+        };
+        /** EvaluatedNodeOut */
+        EvaluatedNodeOut: {
+            /** Holdings */
+            holdings: {
+                [key: string]: string;
+            };
+            /** Id */
+            id: number;
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+            /** Valued Total */
+            valued_total: string;
+        };
+        /** FundAccountSettingIn */
+        FundAccountSettingIn: {
+            /** Included */
+            included: boolean;
+            /**
+             * Reason
+             * @default Update Funds inclusion
+             */
+            reason: string;
+        };
+        /** FundAccountSettingOut */
+        FundAccountSettingOut: {
+            /** Account Id */
+            account_id: number;
+            /** Account Name */
+            account_name: string;
+            /** Included */
+            included: boolean;
+        };
+        /** FundGraphEvaluationOut */
+        FundGraphEvaluationOut: {
+            /** Accounts */
+            accounts: components["schemas"]["EvaluatedNodeOut"][];
+            /** Edges */
+            edges: components["schemas"]["EvaluatedEdgeOut"][];
+            /** Funds */
+            funds: components["schemas"]["EvaluatedNodeOut"][];
+            /** Pools */
+            pools: components["schemas"]["EvaluatedNodeOut"][];
+            /** Quote Asset Id */
+            quote_asset_id: number;
+            unallocated: components["schemas"]["UnallocatedOut"];
+            /** Warnings */
+            warnings: components["schemas"]["AllocationWarningOut"][];
+        };
+        /** FundOut */
+        FundOut: {
+            /** Archived At */
+            archived_at: string | null;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Notes */
+            notes: string | null;
+            /** Sort Order */
+            sort_order: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived";
+            /** Updated At */
+            updated_at: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -828,8 +1328,6 @@ export interface components {
             as_of?: string | null;
             /** Asset Id */
             asset_id: number;
-            /** Market Value Cents */
-            market_value_cents?: number | null;
             /** Note */
             note?: string | null;
             /** Notes */
@@ -841,8 +1339,6 @@ export interface components {
              * @default Add account holding
              */
             reason: string;
-            /** Valuation Currency */
-            valuation_currency?: string | null;
         };
         /** HoldingOut */
         HoldingOut: {
@@ -855,8 +1351,6 @@ export interface components {
             created_at: string;
             /** Id */
             id: number;
-            /** Market Value Cents */
-            market_value_cents: number | null;
             /** Notes */
             notes: string | null;
             /** Quantity */
@@ -865,15 +1359,11 @@ export interface components {
             source: string;
             /** Updated At */
             updated_at: string;
-            /** Valuation Currency */
-            valuation_currency: string | null;
         };
         /** HoldingSnapshotCreateIn */
         HoldingSnapshotCreateIn: {
             /** As Of */
             as_of?: string | null;
-            /** Market Value Cents */
-            market_value_cents?: number | null;
             /** Note */
             note?: string | null;
             /** Quantity */
@@ -883,8 +1373,6 @@ export interface components {
              * @default Record holding snapshot
              */
             reason: string;
-            /** Valuation Currency */
-            valuation_currency?: string | null;
         };
         /** HoldingSnapshotOut */
         HoldingSnapshotOut: {
@@ -896,19 +1384,17 @@ export interface components {
             holding_id: number;
             /** Id */
             id: number;
-            /** Market Value Cents */
-            market_value_cents: number | null;
             /** Note */
             note: string | null;
             /** Quantity */
             quantity: string;
             /** Source */
             source: string;
-            /** Valuation Currency */
-            valuation_currency: string | null;
         };
         /** HoldingUpdateIn */
         HoldingUpdateIn: {
+            /** Asset Id */
+            asset_id?: number | null;
             /** Notes */
             notes?: string | null;
             /**
@@ -923,16 +1409,12 @@ export interface components {
             as_of?: string | null;
             /** Asset Id */
             asset_id: number;
-            /** Market Value Cents */
-            market_value_cents?: number | null;
             /** Note */
             note?: string | null;
             /** Notes */
             notes?: string | null;
             /** Quantity */
             quantity: string;
-            /** Valuation Currency */
-            valuation_currency?: string | null;
         };
         /** LedgerCommitOut */
         LedgerCommitOut: {
@@ -995,8 +1477,8 @@ export interface components {
         };
         /** SplitLineIn */
         SplitLineIn: {
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
             /** Category Id */
             category_id?: number | null;
             /** Id */
@@ -1059,19 +1541,16 @@ export interface components {
         TransactionCreateIn: {
             /** Account Id */
             account_id: number;
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
+            /** Asset Id */
+            asset_id?: number | null;
             /** Category Id */
             category_id?: number | null;
-            /** Counterpart Amount Cents */
-            counterpart_amount_cents?: number | null;
-            /** Counterpart Currency */
-            counterpart_currency?: string | null;
-            /**
-             * Currency
-             * @default USD
-             */
-            currency: string;
+            /** Counterpart Amount */
+            counterpart_amount?: string | null;
+            /** Counterpart Asset Id */
+            counterpart_asset_id?: number | null;
             /** Date */
             date: string;
             /**
@@ -1150,10 +1629,8 @@ export interface components {
             offset: number;
             /** Total Count */
             total_count: number;
-            /** Totals By Currency */
-            totals_by_currency: {
-                [key: string]: components["schemas"]["CurrencyTotalsOut"];
-            };
+            /** Totals By Asset */
+            totals_by_asset: components["schemas"]["AssetTotalsOut"][];
         };
         /** TransactionOut */
         TransactionOut: {
@@ -1161,15 +1638,16 @@ export interface components {
             account_id: number;
             /** Account Name */
             account_name: string;
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
             category: components["schemas"]["CategoryOut"] | null;
             /** Category Id */
             category_id: number | null;
             /** Created At */
             created_at: string;
-            /** Currency */
-            currency: string;
             /** Date */
             date: string;
             /** Deleted At */
@@ -1219,15 +1697,16 @@ export interface components {
             account_id: number;
             /** Account Name */
             account_name: string;
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
             category: components["schemas"]["CategoryOut"] | null;
             /** Category Id */
             category_id: number | null;
             /** Created At */
             created_at: string;
-            /** Currency */
-            currency: string;
             /** Date */
             date: string;
             /** Deleted At */
@@ -1320,12 +1799,12 @@ export interface components {
         TransactionUpdateIn: {
             /** Account Id */
             account_id?: number | null;
-            /** Amount Cents */
-            amount_cents?: number | null;
+            /** Amount */
+            amount?: string | null;
+            /** Asset Id */
+            asset_id?: number | null;
             /** Category Id */
             category_id?: number | null;
-            /** Currency */
-            currency?: string | null;
             /** Date */
             date?: string | null;
             /** Is Transfer */
@@ -1352,10 +1831,11 @@ export interface components {
             account_id: number;
             /** Account Name */
             account_name: string;
-            /** Amount Cents */
-            amount_cents: number;
-            /** Currency */
-            currency: string;
+            /** Amount */
+            amount: string;
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
             /** Date */
             date: string;
             /** Transaction Id */
@@ -1368,6 +1848,42 @@ export interface components {
             /**
              * Reason
              * @default Link transfer
+             */
+            reason: string;
+        };
+        /** UnallocatedOut */
+        UnallocatedOut: {
+            /** Holdings */
+            holdings: {
+                [key: string]: string;
+            };
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Sources */
+            sources: components["schemas"]["UnallocatedSourceOut"][];
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+            /** Valued Total */
+            valued_total: string;
+        };
+        /** UnallocatedSourceOut */
+        UnallocatedSourceOut: {
+            /** Holdings */
+            holdings: {
+                [key: string]: string;
+            };
+            /** Source Account Id */
+            source_account_id: number | null;
+            /** Source Pool Id */
+            source_pool_id: number | null;
+        };
+        /** UnknownAssetEnsureIn */
+        UnknownAssetEnsureIn: {
+            /**
+             * Reason
+             * @default Ensure unknown currency asset
              */
             reason: string;
         };
@@ -1510,6 +2026,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_account_rules_api_accounts__account_id__allocation_rules_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllocationRulesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllocationEdgeOut"][];
                 };
             };
             /** @description Validation Error */
@@ -1699,9 +2250,242 @@ export interface operations {
             };
         };
     };
-    list_assets_api_assets_get: {
+    list_allocation_edges_api_allocation_edges_get: {
+        parameters: {
+            query?: {
+                source_account_id?: number | null;
+                source_pool_id?: number | null;
+                target_pool_id?: number | null;
+                target_fund_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllocationEdgeOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_pools_api_allocation_pools_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllocationPoolOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_pool_api_allocation_pools_post: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllocationNodeCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllocationPoolOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_pool_api_allocation_pools__pool_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllocationPoolOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_pool_api_allocation_pools__pool_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllocationNodeUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllocationPoolOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_pool_rules_api_allocation_pools__pool_id__allocation_rules_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllocationRulesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllocationEdgeOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_effective_asset_rates_api_asset_rates_latest_get: {
+        parameters: {
+            query?: {
+                quote_asset_id?: number | null;
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectiveAssetRateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_assets_api_assets_get: {
+        parameters: {
+            query?: {
+                include_unknown?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1715,6 +2499,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AssetOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1732,6 +2525,48 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ensure_unknown_asset_api_assets_unknown_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UnknownAssetEnsureIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Existing unknown placeholder asset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetOut"];
+                };
+            };
             /** @description Successful Response */
             201: {
                 headers: {
@@ -1806,6 +2641,109 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AssetOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_asset_rates_api_assets__asset_id__rates_get: {
+        parameters: {
+            query?: {
+                quote_asset_id?: number | null;
+                limit?: number;
+                start?: string | null;
+                end?: string | null;
+            };
+            header?: never;
+            path: {
+                asset_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetRateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_asset_rate_api_assets__asset_id__rates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                asset_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetRateCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetRateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_asset_rate_api_assets__asset_id__rates__rate_id__delete: {
+        parameters: {
+            query?: {
+                reason?: string;
+            };
+            header?: never;
+            path: {
+                asset_id: number;
+                rate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -2079,6 +3017,223 @@ export interface operations {
             };
         };
     };
+    list_funds_api_funds_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_fund_api_funds_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllocationNodeCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    evaluate_funds_api_funds_evaluation_get: {
+        parameters: {
+            query?: {
+                as_of?: string | null;
+                quote_asset_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundGraphEvaluationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_fund_accounts_api_funds_settings_accounts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundAccountSettingOut"][];
+                };
+            };
+        };
+    };
+    set_fund_account_api_funds_settings_accounts__account_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FundAccountSettingIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundAccountSettingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_fund_api_funds__fund_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fund_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_fund_api_funds__fund_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fund_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllocationNodeUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_api_health_get: {
         parameters: {
             query?: never;
@@ -2328,14 +3483,13 @@ export interface operations {
                 tag_match?: "all" | "any";
                 start_date?: string | null;
                 end_date?: string | null;
-                min_amount_cents?: number | null;
-                max_amount_cents?: number | null;
-                currency?: string | null;
+                min_amount?: string | null;
+                max_amount?: string | null;
+                asset_id?: number | null;
                 status?: ("pending" | "cleared" | "reconciled") | null;
                 reviewed?: boolean | null;
                 is_split?: boolean | null;
                 transfer_status?: ("none" | "unlinked" | "paired" | "any_transfer") | null;
-                include_excluded?: boolean;
                 include_deleted?: boolean;
                 q?: string | null;
                 sort?: "date_desc" | "date_asc" | "amount_desc" | "amount_asc";

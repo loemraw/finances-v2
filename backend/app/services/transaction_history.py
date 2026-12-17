@@ -11,7 +11,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from ..ledger import LedgerCommit, LedgerPatch, compute_patch_diff
-from ..models import Account, Category, CategoryGroup, Tag, Transaction
+from ..models import Account, Asset, Category, CategoryGroup, Tag, Transaction
 from ..schemas import (
     HistoryFieldChangeOut,
     TransactionFieldHistoryChangeOut,
@@ -79,6 +79,23 @@ def _latest_patch_snapshots(
         if raw_json:
             snapshots[row_id] = json.loads(raw_json)
     return snapshots
+
+
+def _resolve_asset_names(session: Session, asset_ids: set[int]) -> dict[int, str]:
+    if not asset_ids:
+        return {}
+    names: dict[int, str] = {}
+    rows = session.execute(select(Asset.id, Asset.name).where(Asset.id.in_(asset_ids))).all()
+    for asset_id, name in rows:
+        names[int(asset_id)] = str(name)
+    missing = asset_ids - set(names)
+    if missing:
+        snaps = _latest_patch_snapshots(session, "asset", missing)
+        for asset_id, snap in snaps.items():
+            raw_name = snap.get("name")
+            if isinstance(raw_name, str):
+                names[asset_id] = raw_name
+    return names
 
 
 def _resolve_account_names(session: Session, account_ids: set[int]) -> dict[int, str]:
@@ -346,6 +363,7 @@ def get_transaction_history(
     ).all()
 
     needed_account_ids: set[int] = set()
+    needed_asset_ids: set[int] = set()
     needed_category_ids: set[int] = set()
     needed_transfer_tx_ids: set[int] = set()
     needed_tag_ids: set[int] = set()
@@ -358,29 +376,36 @@ def get_transaction_history(
                 for key, pair in item.raw_fields.items():
                     if key == "account_id":
                         for val in (pair["old"], pair["new"]):
-                            if isinstance(val, int):
+                            if isinstance(val, int) and not isinstance(val, bool):
                                 needed_account_ids.add(val)
+                    elif key == "asset_id":
+                        for val in (pair["old"], pair["new"]):
+                            if isinstance(val, int) and not isinstance(val, bool):
+                                needed_asset_ids.add(val)
                     elif key == "category_id":
                         for val in (pair["old"], pair["new"]):
-                            if isinstance(val, int):
+                            if isinstance(val, int) and not isinstance(val, bool):
                                 needed_category_ids.add(val)
                     elif key == "transfer_transaction_id":
                         for val in (pair["old"], pair["new"]):
-                            if isinstance(val, int):
+                            if isinstance(val, int) and not isinstance(val, bool):
                                 needed_transfer_tx_ids.add(val)
 
     transfer_acct_ids = _resolve_transfer_account_ids(session, needed_transfer_tx_ids)
     needed_account_ids.update(transfer_acct_ids.values())
 
     account_names = _resolve_account_names(session, needed_account_ids)
+    asset_names = _resolve_asset_names(session, needed_asset_ids)
     category_labels = _resolve_category_labels(session, needed_category_ids)
     tag_names = _resolve_tag_names(session, needed_tag_ids)
 
     def _label_for(field_name: str, val: Any) -> str | None:
-        if val is None or not isinstance(val, int):
+        if val is None or isinstance(val, bool) or not isinstance(val, int):
             return None
         if field_name == "account_id":
             return account_names.get(val, f"Account #{val}")
+        if field_name == "asset_id":
+            return asset_names.get(val, f"Asset #{val}")
         if field_name == "category_id":
             return category_labels.get(val, f"Category #{val}")
         if field_name == "transfer_transaction_id":

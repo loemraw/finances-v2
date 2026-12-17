@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Self
+from decimal import Decimal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -15,18 +16,23 @@ from pydantic import (
     model_validator,
 )
 
-from .money import canonicalize_quantity
+from .money import (
+    DECIMAL_SCALE,
+    amount_sign,
+    amount_to_scaled_int,
+    canonicalize_amount,
+    canonicalize_quantity,
+    canonicalize_rate,
+    negate_amount,
+)
 from .validation import (
     normalize_iso_date,
-    normalize_optional_currency,
     normalize_optional_symbol,
     normalize_optional_text,
     normalize_reason,
-    normalize_required_currency,
     normalize_required_text,
     normalize_utc_timestamp,
     validate_int64,
-    validate_valuation_pair,
 )
 
 
@@ -46,7 +52,7 @@ def _validate_optional_notes(value: str | None) -> str | None:
     return normalize_optional_text(value, field="notes", max_length=2000)
 
 
-def _validate_optional_snapshot_note(value: str | None) -> str | None:
+def _validate_optional_short_note(value: str | None) -> str | None:
     return normalize_optional_text(value, field="note", max_length=500)
 
 
@@ -72,12 +78,18 @@ def _validate_iso_date(value: str) -> str:
     return normalize_iso_date(value, field="date")
 
 
-def _validate_required_currency(value: str) -> str:
-    return normalize_required_currency(value, field="currency")
+def _validate_amount(value: str) -> str:
+    return canonicalize_amount(value, field="amount")
 
 
-def _validate_optional_counterpart_currency(value: str | None) -> str | None:
-    return normalize_optional_currency(value, field="counterpart_currency")
+def _validate_percent(value: str) -> str:
+    return canonicalize_amount(value, field="percent")
+
+
+def _validate_optional_counterpart_amount(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return canonicalize_amount(value, field="counterpart_amount")
 
 
 def _validate_optional_payee(value: str | None) -> str | None:
@@ -91,23 +103,22 @@ def _validate_optional_tx_note(value: str | None) -> str | None:
 NameStr = Annotated[StrictStr, AfterValidator(_validate_name)]
 ReasonStr = Annotated[StrictStr, AfterValidator(normalize_reason)]
 QuantityStr = Annotated[StrictStr, AfterValidator(canonicalize_quantity)]
+RateStr = Annotated[StrictStr, AfterValidator(canonicalize_rate)]
 OptionalSymbolStr = Annotated[StrictStr | None, AfterValidator(normalize_optional_symbol)]
 OptionalInstitutionStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_institution)]
 OptionalMaskStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_mask)]
 OptionalNotesStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_notes)]
-OptionalSnapshotNoteStr = Annotated[
-    StrictStr | None, AfterValidator(_validate_optional_snapshot_note)
-]
-OptionalCurrencyStr = Annotated[StrictStr | None, AfterValidator(normalize_optional_currency)]
+OptionalShortNoteStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_short_note)]
 OptionalUtcTimestampStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_as_of)]
 
 Int64 = Annotated[StrictInt, AfterValidator(_validate_int64)]
 CategoryNameStr = Annotated[StrictStr, AfterValidator(_validate_category_name)]
 TagNameStr = Annotated[StrictStr, AfterValidator(_validate_tag_name)]
 DateStr = Annotated[StrictStr, AfterValidator(_validate_iso_date)]
-CurrencyStr = Annotated[StrictStr, AfterValidator(_validate_required_currency)]
-OptionalCounterpartCurrencyStr = Annotated[
-    StrictStr | None, AfterValidator(_validate_optional_counterpart_currency)
+AmountStr = Annotated[StrictStr, AfterValidator(_validate_amount)]
+PercentStr = Annotated[StrictStr, AfterValidator(_validate_percent)]
+OptionalCounterpartAmountStr = Annotated[
+    StrictStr | None, AfterValidator(_validate_optional_counterpart_amount)
 ]
 OptionalPayeeStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_payee)]
 OptionalTxNoteStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_tx_note)]
@@ -176,9 +187,16 @@ class AssetOut(BaseModel):
     id: int
     name: str
     symbol: str | None
+    is_unknown: bool
     notes: str | None
     created_at: str
     updated_at: str
+
+
+class UnknownAssetEnsureIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: ReasonStr = "Ensure unknown currency asset"
 
 
 class AssetCreateIn(BaseModel):
@@ -205,12 +223,40 @@ class AssetUpdateIn(BaseModel):
         return self
 
 
+class AssetRateOut(BaseModel):
+    id: int
+    asset_id: int
+    quote_asset_id: int
+    rate: str
+    as_of: str
+    source: str
+    note: str | None
+    created_at: str
+
+
+class AssetRateCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rate: RateStr
+    quote_asset_id: StrictInt | None = None
+    as_of: OptionalUtcTimestampStr = None
+    note: OptionalShortNoteStr = None
+    reason: ReasonStr = "Record asset rate"
+
+
+class EffectiveAssetRateOut(BaseModel):
+    asset_id: int
+    quote_asset_id: int
+    rate: str | None
+    as_of: str | None
+    source: str | None
+    is_identity: bool
+
+
 class HoldingSnapshotOut(BaseModel):
     id: int
     holding_id: int
     quantity: str
-    market_value_cents: int | None
-    valuation_currency: str | None
     as_of: str
     source: str
     note: str | None
@@ -221,18 +267,9 @@ class HoldingSnapshotCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quantity: QuantityStr
-    market_value_cents: StrictInt | None = None
-    valuation_currency: OptionalCurrencyStr = None
     as_of: OptionalUtcTimestampStr = None
-    note: OptionalSnapshotNoteStr = None
+    note: OptionalShortNoteStr = None
     reason: ReasonStr = "Record holding snapshot"
-
-    @model_validator(mode="after")
-    def _validate_valuation(self) -> HoldingSnapshotCreateIn:
-        self.market_value_cents, self.valuation_currency = validate_valuation_pair(
-            self.market_value_cents, self.valuation_currency
-        )
-        return self
 
 
 class HoldingOut(BaseModel):
@@ -241,8 +278,6 @@ class HoldingOut(BaseModel):
     asset: AssetOut
     source: str
     quantity: str
-    market_value_cents: int | None
-    valuation_currency: str | None
     as_of: str | None
     notes: str | None
     created_at: str
@@ -254,18 +289,9 @@ class InitialHoldingIn(BaseModel):
 
     asset_id: StrictInt
     quantity: QuantityStr
-    market_value_cents: StrictInt | None = None
-    valuation_currency: OptionalCurrencyStr = None
     as_of: OptionalUtcTimestampStr = None
     notes: OptionalNotesStr = None
-    note: OptionalSnapshotNoteStr = None
-
-    @model_validator(mode="after")
-    def _validate_valuation(self) -> Self:
-        self.market_value_cents, self.valuation_currency = validate_valuation_pair(
-            self.market_value_cents, self.valuation_currency
-        )
-        return self
+    note: OptionalShortNoteStr = None
 
 
 class HoldingCreateIn(InitialHoldingIn):
@@ -275,8 +301,15 @@ class HoldingCreateIn(InitialHoldingIn):
 class HoldingUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    asset_id: StrictInt | None = None
     notes: OptionalNotesStr = None
     reason: ReasonStr = "Update holding"
+
+    @model_validator(mode="after")
+    def _reject_null_non_nullable(self) -> HoldingUpdateIn:
+        if "asset_id" in self.model_fields_set and self.asset_id is None:
+            raise ValueError("asset_id cannot be null")
+        return self
 
 
 class AccountOut(BaseModel):
@@ -287,7 +320,6 @@ class AccountOut(BaseModel):
     mask: str | None
     status: AccountStatus
     archived_at: str | None
-    include_in_net_worth: bool
     notes: str | None
     created_at: str
     updated_at: str
@@ -300,7 +332,6 @@ class AccountCreateIn(BaseModel):
     name: NameStr
     institution_name: OptionalInstitutionStr = None
     mask: OptionalMaskStr = None
-    include_in_net_worth: StrictBool = True
     notes: OptionalNotesStr = None
     initial_holdings: list[InitialHoldingIn] = Field(default_factory=list)
     reason: ReasonStr = "Create manual account"
@@ -321,7 +352,6 @@ class AccountUpdateIn(BaseModel):
     name: NameStr | None = None
     institution_name: OptionalInstitutionStr = None
     mask: OptionalMaskStr = None
-    include_in_net_worth: StrictBool | None = None
     notes: OptionalNotesStr = None
     status: AccountStatus | None = None
     reason: ReasonStr = "Update account"
@@ -330,8 +360,6 @@ class AccountUpdateIn(BaseModel):
     def _reject_null_non_nullable(self) -> AccountUpdateIn:
         if "name" in self.model_fields_set and self.name is None:
             raise ValueError("name cannot be null")
-        if "include_in_net_worth" in self.model_fields_set and self.include_in_net_worth is None:
-            raise ValueError("include_in_net_worth cannot be null")
         if "status" in self.model_fields_set and self.status is None:
             raise ValueError("status cannot be null")
         return self
@@ -343,7 +371,6 @@ class CategoryOut(BaseModel):
     group_name: str
     group_kind: CategoryGroupKind
     name: str
-    exclude_from_totals: bool
     sort_order: int
     status: EntityStatus
     archived_at: str | None
@@ -394,7 +421,6 @@ class CategoryCreateIn(BaseModel):
 
     group_id: StrictInt
     name: CategoryNameStr
-    exclude_from_totals: StrictBool = False
     sort_order: Int64 = 0
     reason: ReasonStr = "Create category"
 
@@ -404,14 +430,13 @@ class CategoryUpdateIn(BaseModel):
 
     group_id: StrictInt | None = None
     name: CategoryNameStr | None = None
-    exclude_from_totals: StrictBool | None = None
     sort_order: Int64 | None = None
     status: EntityStatus | None = None
     reason: ReasonStr = "Update category"
 
     @model_validator(mode="after")
     def _reject_null_non_nullable(self) -> CategoryUpdateIn:
-        for field_name in ("group_id", "name", "exclude_from_totals", "sort_order", "status"):
+        for field_name in ("group_id", "name", "sort_order", "status"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null")
         return self
@@ -452,8 +477,9 @@ class TransferCounterpartOut(BaseModel):
     transaction_id: int
     account_id: int
     account_name: str
-    amount_cents: int
-    currency: str
+    asset_id: int
+    asset: AssetOut
+    amount: str
     date: str
 
 
@@ -464,8 +490,9 @@ class TransactionSplitOut(BaseModel):
     parent_transaction_id: int | None
     is_split_parent: bool
     date: str
-    amount_cents: int
-    currency: str
+    asset_id: int
+    asset: AssetOut
+    amount: str
     payee: str | None
     note: str | None
     category_id: int | None
@@ -486,11 +513,13 @@ class TransactionOut(TransactionSplitOut):
     splits: list[TransactionSplitOut]
 
 
-class CurrencyTotalsOut(BaseModel):
-    net_cents: int
-    inflow_cents: int
-    outflow_cents: int
-    excluded_net_cents: int
+class AssetTotalsOut(BaseModel):
+    asset_id: int
+    asset: AssetOut
+    net: str
+    inflow: str
+    outflow: str
+    transfer_net: str
 
 
 class TransactionListOut(BaseModel):
@@ -498,7 +527,7 @@ class TransactionListOut(BaseModel):
     total_count: int
     limit: int
     offset: int
-    totals_by_currency: dict[str, CurrencyTotalsOut]
+    totals_by_asset: list[AssetTotalsOut]
 
 
 class TransactionCreateIn(BaseModel):
@@ -506,8 +535,8 @@ class TransactionCreateIn(BaseModel):
 
     account_id: StrictInt
     date: DateStr
-    amount_cents: Int64
-    currency: CurrencyStr = "USD"
+    asset_id: StrictInt | None = None
+    amount: AmountStr
     payee: OptionalPayeeStr = None
     note: OptionalTxNoteStr = None
     category_id: StrictInt | None = None
@@ -515,8 +544,8 @@ class TransactionCreateIn(BaseModel):
     reviewed: StrictBool = False
     is_transfer: StrictBool = False
     transfer_account_id: StrictInt | None = None
-    counterpart_amount_cents: Int64 | None = None
-    counterpart_currency: OptionalCounterpartCurrencyStr = None
+    counterpart_asset_id: StrictInt | None = None
+    counterpart_amount: OptionalCounterpartAmountStr = None
     tag_ids: list[StrictInt] = Field(default_factory=list)
     reason: ReasonStr = "Create transaction"
 
@@ -532,29 +561,24 @@ class TransactionCreateIn(BaseModel):
                 raise ValueError("Transfers cannot have a category_id")
             if self.transfer_account_id == self.account_id:
                 raise ValueError("transfer_account_id must differ from account_id")
-            if self.amount_cents == 0:
-                raise ValueError("Paired transfer amount_cents must be non-zero")
-            cp_currency = self.counterpart_currency or self.currency
-            if cp_currency != self.currency and self.counterpart_amount_cents is None:
-                raise ValueError(
-                    "counterpart_amount_cents is required for cross-currency transfers"
+            primary_sign = amount_sign(self.amount)
+            if primary_sign == 0:
+                raise ValueError("Paired transfer amount must be non-zero")
+            if self.counterpart_amount is not None:
+                cp_sign = amount_sign(self.counterpart_amount)
+                if cp_sign == 0 or primary_sign * cp_sign >= 0:
+                    raise ValueError(
+                        "Paired transfer amounts must have strictly opposite non-zero signs"
+                    )
+                definitely_same_asset = self.counterpart_asset_id is None or (
+                    self.asset_id is not None and self.counterpart_asset_id == self.asset_id
                 )
-            cp_amount = (
-                self.counterpart_amount_cents
-                if self.counterpart_amount_cents is not None
-                else -self.amount_cents
-            )
-            validate_int64(cp_amount, field="counterpart_amount_cents")
-            if self.amount_cents * cp_amount >= 0:
-                raise ValueError(
-                    "Paired transfer amounts must have strictly opposite non-zero signs"
-                )
-            if cp_currency == self.currency and cp_amount != -self.amount_cents:
-                raise ValueError("Same-currency paired transfer amounts must be exact opposites")
+                if definitely_same_asset and self.counterpart_amount != negate_amount(self.amount):
+                    raise ValueError("Same-asset paired transfer amounts must be exact opposites")
         else:
-            if self.counterpart_amount_cents is not None or self.counterpart_currency is not None:
+            if self.counterpart_amount is not None or self.counterpart_asset_id is not None:
                 raise ValueError(
-                    "counterpart_amount_cents and counterpart_currency require transfer_account_id"
+                    "counterpart_amount and counterpart_asset_id require transfer_account_id"
                 )
             if self.is_transfer and self.category_id is not None:
                 raise ValueError("Transfers cannot have a category_id")
@@ -567,8 +591,8 @@ class TransactionUpdateIn(BaseModel):
 
     account_id: StrictInt | None = None
     date: DateStr | None = None
-    amount_cents: Int64 | None = None
-    currency: CurrencyStr | None = None
+    asset_id: StrictInt | None = None
+    amount: AmountStr | None = None
     payee: OptionalPayeeStr = None
     note: OptionalTxNoteStr = None
     category_id: StrictInt | None = None
@@ -583,8 +607,8 @@ class TransactionUpdateIn(BaseModel):
         for field_name in (
             "account_id",
             "date",
-            "amount_cents",
-            "currency",
+            "asset_id",
+            "amount",
             "status",
             "reviewed",
             "is_transfer",
@@ -622,7 +646,7 @@ class SplitLineIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: StrictInt | None = None
-    amount_cents: Int64
+    amount: AmountStr
     category_id: StrictInt | None = None
     payee: OptionalPayeeStr = None
     note: OptionalTxNoteStr = None
@@ -634,8 +658,8 @@ class SplitLineIn(BaseModel):
     def _validate_split_line(self) -> SplitLineIn:
         if "reviewed" in self.model_fields_set and self.reviewed is None:
             raise ValueError("reviewed cannot be null")
-        if self.amount_cents == 0:
-            raise ValueError("Split line amount_cents must be non-zero")
+        if amount_sign(self.amount) == 0:
+            raise ValueError("Split line amount must be non-zero")
         if len(set(self.tag_ids)) != len(self.tag_ids):
             raise ValueError("Duplicate tag_ids are not allowed in a split line")
         if self.is_transfer and self.category_id is not None:
@@ -773,3 +797,169 @@ class TransactionHistoryEntryOut(BaseModel):
     actor: str
     reason: str
     changes: list[TransactionHistoryChangeOut]
+
+
+class AllocationNodeCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: NameStr
+    notes: OptionalNotesStr = None
+    sort_order: Int64 = 0
+    reason: ReasonStr = "Create allocation node"
+
+
+class AllocationNodeUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: NameStr | None = None
+    notes: OptionalNotesStr = None
+    sort_order: Int64 | None = None
+    status: EntityStatus | None = None
+    reason: ReasonStr = "Update allocation node"
+
+    @model_validator(mode="after")
+    def _reject_null_non_nullable(self) -> AllocationNodeUpdateIn:
+        for field in ("name", "sort_order", "status"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class FundOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    notes: str | None
+    sort_order: int
+    status: EntityStatus
+    archived_at: str | None
+    created_at: str
+    updated_at: str
+
+
+class AllocationPoolOut(FundOut):
+    pass
+
+
+class FundAccountSettingOut(BaseModel):
+    account_id: int
+    account_name: str
+    included: bool
+
+
+class FundAccountSettingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    included: StrictBool
+    reason: ReasonStr = "Update Funds inclusion"
+
+
+RuleKind = Literal["asset", "fixed", "percent", "remainder"]
+
+
+class AllocationRuleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_pool_id: StrictInt | None = None
+    target_fund_id: StrictInt | None = None
+    rule_kind: RuleKind
+    asset_id: StrictInt | None = None
+    quantity: QuantityStr | None = None
+    percent: PercentStr | None = None
+    note: OptionalShortNoteStr = None
+
+    @model_validator(mode="after")
+    def _check_payload(self) -> AllocationRuleIn:
+        if (self.target_pool_id is None) == (self.target_fund_id is None):
+            raise ValueError("Specify exactly one target")
+        if (self.asset_id is not None) != (self.rule_kind in ("asset", "fixed")):
+            raise ValueError("Only asset and fixed rules require asset_id")
+        if (self.quantity is not None) != (self.rule_kind == "fixed"):
+            raise ValueError("Only fixed rules require quantity")
+        if self.quantity is not None and amount_sign(self.quantity) != 1:
+            raise ValueError("quantity must be positive")
+        if (self.percent is not None) != (self.rule_kind == "percent"):
+            raise ValueError("Only percent rules require percent")
+        if self.percent is not None and not 0 < Decimal(self.percent) <= 100:
+            raise ValueError("percent must be positive and at most 100")
+        return self
+
+
+class AllocationRulesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rules: list[AllocationRuleIn]
+    reason: ReasonStr = "Replace allocation rules"
+
+    @model_validator(mode="after")
+    def _check_split(self) -> AllocationRulesIn:
+        kinds = [rule.rule_kind for rule in self.rules]
+        if len(set(kinds) - {"remainder"}) > 1 or kinds.count("remainder") > 1:
+            raise ValueError("Use one split mode and at most one remainder")
+        assets = [r.asset_id for r in self.rules if r.rule_kind == "asset"]
+        if len(assets) != len(set(assets)):
+            raise ValueError("Duplicate asset rule")
+        total = sum(amount_to_scaled_int(r.percent) for r in self.rules if r.percent)
+        if total > 100 * DECIMAL_SCALE or (total == 100 * DECIMAL_SCALE and "remainder" in kinds):
+            raise ValueError("Invalid percentage total or redundant remainder")
+        return self
+
+
+class AllocationEdgeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    source_account_id: int | None
+    source_pool_id: int | None
+    target_pool_id: int | None
+    target_fund_id: int | None
+    rule_kind: RuleKind
+    asset_id: int | None
+    quantity: str | None
+    percent: str | None
+    priority: int | None
+    note: str | None
+    created_at: str
+    updated_at: str
+
+
+class BasketOut(BaseModel):
+    holdings: dict[int, str]
+    valued_total: str
+    is_valuation_complete: bool
+    missing_rate_asset_ids: list[int]
+    unknown_asset_ids: list[int]
+
+
+class EvaluatedNodeOut(BasketOut):
+    id: int
+
+
+class EvaluatedEdgeOut(EvaluatedNodeOut):
+    shortfall_quantity: str | None
+
+
+class UnallocatedSourceOut(BaseModel):
+    source_account_id: int | None
+    source_pool_id: int | None
+    holdings: dict[int, str]
+
+
+class UnallocatedOut(BasketOut):
+    sources: list[UnallocatedSourceOut]
+
+
+class AllocationWarningOut(BaseModel):
+    code: Literal["fixed_claim_shortfall"]
+    edge_id: int
+
+
+class FundGraphEvaluationOut(BaseModel):
+    quote_asset_id: int
+    accounts: list[EvaluatedNodeOut]
+    pools: list[EvaluatedNodeOut]
+    funds: list[EvaluatedNodeOut]
+    edges: list[EvaluatedEdgeOut]
+    unallocated: UnallocatedOut
+    warnings: list[AllocationWarningOut]
