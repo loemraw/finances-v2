@@ -972,11 +972,20 @@ class BudgetAccountSettingOut(BaseModel):
     included: bool
 
 
+# openapi-typescript treats fields with a JSON Schema default as required.
+# Use factories for optional request fields so only the server supplies defaults.
+def _budget_reason(default: str) -> str:
+    return Field(
+        default_factory=lambda: default,
+        description=f'Ledger reason. Defaults to "{default}".',
+    )
+
+
 class BudgetAccountSettingIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     included: StrictBool
-    reason: ReasonStr = "Update budget account inclusion"
+    reason: ReasonStr = _budget_reason("Update budget account inclusion")
 
 
 class BudgetTargetFields(BaseModel):
@@ -985,7 +994,10 @@ class BudgetTargetFields(BaseModel):
     amount: Annotated[StrictStr, AfterValidator(canonicalize_nonnegative_amount)]
     asset_id: StrictInt | None = None
     applies: Literal["onward", "this_month"]
-    clear_future: StrictBool = False
+    clear_future: StrictBool = Field(
+        default_factory=bool,
+        description="Remove later targets for this category. Defaults to false.",
+    )
 
     @model_validator(mode="after")
     def _validate_scope(self) -> BudgetTargetFields:
@@ -995,7 +1007,7 @@ class BudgetTargetFields(BaseModel):
 
 
 class BudgetTargetIn(BudgetTargetFields):
-    reason: ReasonStr = "Set budget target"
+    reason: ReasonStr = _budget_reason("Set budget target")
 
 
 class BudgetTargetEntryIn(BudgetTargetFields):
@@ -1006,7 +1018,7 @@ class BudgetTargetsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     targets: list[BudgetTargetEntryIn] = Field(min_length=1)
-    reason: ReasonStr = "Set budget targets"
+    reason: ReasonStr = _budget_reason("Set budget targets")
 
     @model_validator(mode="after")
     def _unique_categories(self) -> BudgetTargetsIn:

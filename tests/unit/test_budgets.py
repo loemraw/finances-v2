@@ -19,6 +19,7 @@ from app.models import (
     Transaction,
 )
 from app.schemas import (
+    AccountUpdateIn,
     AssetRateCreateIn,
     BudgetAccountSettingIn,
     BudgetTargetFields,
@@ -27,7 +28,14 @@ from app.schemas import (
     CategoryGroupUpdateIn,
     CategoryUpdateIn,
 )
-from app.services import asset_rates, budget_report, budgets, categories, system
+from app.services import (
+    accounts,
+    asset_rates,
+    budget_report,
+    budgets,
+    categories,
+    system,
+)
 from app.services.errors import ConflictError, DomainValidationError, NotFoundError
 from pydantic import ValidationError
 from sqlalchemy import event, select
@@ -155,6 +163,8 @@ def test_validate_inputs_before_writes() -> None:
         {"applies": "forever"},
         {"asset_id": True},
         {"clear_future": 1},
+        {"clear_future": None},
+        {"reason": None},
         {"reason": " "},
         {"income": "20"},
     ]:
@@ -166,6 +176,21 @@ def test_validate_inputs_before_writes() -> None:
             BudgetTargetsIn.model_validate({"targets": targets})
     with pytest.raises(ValidationError):
         BudgetAccountSettingIn.model_validate({"included": 0})
+
+
+def test_budget_request_defaults_are_optional_and_non_nullable() -> None:
+    target = {"amount": "1", "applies": "onward"}
+    bulk = {"targets": [target | {"category_id": 1}]}
+    setting = BudgetAccountSettingIn.model_validate({"included": True})
+    single = BudgetTargetIn.model_validate(target)
+    many = BudgetTargetsIn.model_validate(bulk)
+    assert setting.reason == "Update budget account inclusion"
+    assert single.reason == "Set budget target" and not single.clear_future
+    assert many.reason == "Set budget targets" and not many.targets[0].clear_future
+    with pytest.raises(ValidationError):
+        BudgetAccountSettingIn.model_validate({"included": True, "reason": None})
+    with pytest.raises(ValidationError):
+        BudgetTargetsIn.model_validate(bulk | {"reason": None})
 
 
 def test_no_base_and_bounds(db: Session) -> None:
@@ -329,6 +354,60 @@ def test_cash_flow_inclusion_splits_and_archives(usd: Session) -> None:
     assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "51"
 
 
+def test_account_inclusion_and_history_survive_archive_and_reactivation(
+    usd: Session,
+) -> None:
+    with ledger_commit(usd, actor="test", reason="History before archiving"):
+        _tx(usd, "-15", 1, account=1)
+        _tx(usd, "-3", 2, account=2)
+    budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=False))
+    for account in (1, 2):
+        accounts.update_account(usd, account, AccountUpdateIn(status="archived"))
+    assert budgets.list_account_settings(usd) == []
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "15"
+    with pytest.raises(ConflictError):
+        budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=True))
+    for account in (1, 2):
+        accounts.update_account(usd, account, AccountUpdateIn(status="active"))
+    settings = budgets.list_account_settings(usd)
+    assert {row.account_id: row.included for row in settings} == {1: True, 2: False}
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "15"
+    budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=True))
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "18"
+
+
+def test_archived_rows_use_valued_plans_and_count_activity_before_netting(
+    usd: Session,
+) -> None:
+    budgets.set_targets(
+        usd,
+        MONTH,
+        {
+            1: _baseline("12", 2),
+            2: _baseline("0.000000000000000001", 3),
+            4: _baseline("7", 4),
+        },
+        reason="Foreign asset targets",
+    )
+    _rate(usd, 2, 1, "0", NOW)
+    _rate(usd, 3, 1, "0.4", NOW)
+    with ledger_commit(usd, actor="test", reason="Refund"):
+        _tx(usd, "-9", 5)
+        _tx(usd, "9", 5)
+    categories.update_category_group(usd, 1, CategoryGroupUpdateIn(status="archived"))
+    categories.update_category(usd, 4, CategoryUpdateIn(status="archived"))
+    categories.update_category(usd, 5, CategoryUpdateIn(status="archived"))
+
+    report = budget_report.get_monthly_budget(usd, MONTH)
+    rows = {row.category_id: row for row in report.categories}
+    assert set(rows) == {4, 5}
+    assert rows[4].target_amount == "7" and rows[4].missing_rate_asset_ids == [4]
+    assert rows[5].spent == rows[5].planned == "0"
+    assert report.summary.missing_rate_asset_ids == [4]
+    assert not report.summary.is_valuation_complete
+    assert report.summary.planned_expense == report.summary.actual_expense == "0"
+
+
 def test_direct_then_two_hops_at_each_cutoff(usd: Session) -> None:
     _rate(usd, 3, 1, "2", "2000-01-01T00:00:00Z")
     _rate(usd, 1, 2, "3", "2000-01-01T00:00:00Z")
@@ -375,6 +454,24 @@ def test_missing_rates_and_zero_rates(usd: Session) -> None:
     assert partial.spent == "12" and partial.remaining == "-12"
     assert not partial.is_valuation_complete
     assert partial.planned == "0" and partial.target_amount == "10"
+
+
+def test_summary_adds_rounded_category_subtotals(usd: Session) -> None:
+    tiny = "0.000000000000000001"
+    _rate(usd, 2, 1, "0.5", NOW)
+    with ledger_commit(usd, actor="test", reason="Two half units"):
+        _tx(usd, f"-{tiny}", 1, asset=2)
+        _tx(usd, f"-{tiny}", 2, asset=2)
+    report = budget_report.get_monthly_budget(usd, MONTH)
+    assert {row.category_id: row.spent for row in report.categories} == {
+        1: tiny,
+        2: tiny,
+        4: "0",
+        5: "0",
+    }
+    assert report.summary.actual_expense == "0.000000000000000002"
+    assert report.summary.remaining_expense == "-0.000000000000000002"
+    assert report.summary.actual_net_cash_flow == "-0.000000000000000002"
 
 
 def test_exact_accumulation_then_round_half_up(usd: Session) -> None:

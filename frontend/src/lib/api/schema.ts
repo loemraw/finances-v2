@@ -1135,9 +1135,9 @@ export interface components {
             included: boolean;
             /**
              * Reason
-             * @default Update budget account inclusion
+             * @description Ledger reason. Defaults to "Update budget account inclusion".
              */
-            reason: string;
+            reason?: string;
         };
         /** BudgetAccountSettingOut */
         BudgetAccountSettingOut: {
@@ -1218,9 +1218,9 @@ export interface components {
             category_id: number;
             /**
              * Clear Future
-             * @default false
+             * @description Remove later targets for this category. Defaults to false.
              */
-            clear_future: boolean;
+            clear_future?: boolean;
         };
         /** BudgetTargetIn */
         BudgetTargetIn: {
@@ -1235,14 +1235,14 @@ export interface components {
             asset_id?: number | null;
             /**
              * Clear Future
-             * @default false
+             * @description Remove later targets for this category. Defaults to false.
              */
-            clear_future: boolean;
+            clear_future?: boolean;
             /**
              * Reason
-             * @default Set budget target
+             * @description Ledger reason. Defaults to "Set budget target".
              */
-            reason: string;
+            reason?: string;
         };
         /** BudgetTargetOut */
         BudgetTargetOut: {
@@ -1266,9 +1266,9 @@ export interface components {
         BudgetTargetsIn: {
             /**
              * Reason
-             * @default Set budget targets
+             * @description Ledger reason. Defaults to "Set budget targets".
              */
-            reason: string;
+            reason?: string;
             /** Targets */
             targets: components["schemas"]["BudgetTargetEntryIn"][];
         };

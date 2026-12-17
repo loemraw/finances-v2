@@ -121,20 +121,22 @@ def _read_month(session: Session, month: str, quote_asset_id: int | None) -> Mon
         rows = []
         for category in categories:
             target = targets[category.id]
-            if (
-                (category.status != "active" or category.group.status != "active")
-                and category.id not in expenses
-                and target.target_amount == "0"
-            ):
-                continue
             plan = _Total()
             if target.target_asset_id is not None:
                 asset_id = target.target_asset_id
                 plan.add(Decimal(target.target_amount), asset_id, rates.get((asset_id, end)))
+            planned = _rounded_units(plan.amount)
+            unpriced_plan = bool(plan.missing) and target.target_amount != "0"
+            if (
+                (category.status != "active" or category.group.status != "active")
+                and category.id not in expenses
+                and planned == 0
+                and not unpriced_plan
+            ):
+                continue
             actual = expenses[category.id]
             row_missing = plan.missing | actual.missing
             missing.update(row_missing)
-            planned = _rounded_units(plan.amount)
             spent = _rounded_units(actual.amount)
             planned_expense += planned
             actual_expense += spent
