@@ -20,18 +20,16 @@ from .accounts import Account, Asset
 
 
 class CategoryGroup(Base):
-    """Top-level grouping of income or expense categories (soft-archived only)."""
+    """Top-level grouping of categories (soft-archived only)."""
 
     __tablename__ = "category_group"
     __table_args__ = (
-        CheckConstraint("kind IN ('expense', 'income')", name="ck_category_group_kind"),
         CheckConstraint("status IN ('active', 'archived')", name="ck_category_group_status"),
         Index("uq_category_group_name_lower", text("LOWER(name)"), unique=True),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
-    kind: Mapped[str] = mapped_column(String(16), nullable=False)
     sort_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

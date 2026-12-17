@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from decimal import Decimal
+from itertools import batched
+
+from sqlalchemy import Integer, String, column, func, select, values
 from sqlalchemy.orm import Session
 
 from ..ledger import ledger_commit
@@ -11,7 +14,9 @@ from ..schemas import AssetRateCreateIn, AssetRateOut, EffectiveAssetRateOut
 from ..validation import in_int64_range, normalize_reason, normalize_utc_timestamp, utc_now_iso
 from .accounts import load_asset, normalize_history_window
 from .errors import DomainValidationError, NotFoundError
-from .system import get_base_asset_id
+from .system import find_base_asset_id, get_base_asset_id
+
+type Rates = dict[tuple[int, int], Decimal]
 
 
 def _to_rate_out(rate: AssetRate) -> AssetRateOut:
@@ -134,14 +139,7 @@ def list_effective_asset_rates(
         cutoff = normalize_utc_timestamp(as_of, field="as_of") if as_of is not None else None
     except ValueError as exc:
         raise DomainValidationError(str(exc)) from exc
-    if quote_asset_id is None:
-        quote_asset_id = get_base_asset_id(session)
-    load_asset(
-        session,
-        quote_asset_id,
-        allow_unknown=False,
-        unknown_error="quote_asset_id cannot be the system unknown placeholder asset",
-    )
+    quote_asset_id, _ = resolve_quote_asset(session, quote_asset_id)
 
     recency = (
         func.row_number()
@@ -192,3 +190,68 @@ def list_effective_asset_rates(
             )
         )
     return out
+
+
+def resolve_quote_asset(session: Session, quote_asset_id: int | None) -> tuple[int, int | None]:
+    """Validate the quote asset, which defaults to the base asset, and return both."""
+    base_asset_id = find_base_asset_id(session)
+    if quote_asset_id is None:
+        quote_asset_id = get_base_asset_id(session)
+    load_asset(
+        session,
+        quote_asset_id,
+        allow_unknown=False,
+        unknown_error="quote_asset_id cannot be the system unknown placeholder asset",
+    )
+    return quote_asset_id, base_asset_id
+
+
+def resolve_rate(asset: int, quote: int, base: int | None, rates: Rates) -> Decimal | None:
+    """Convert asset to quote directly, else through both assets' rates into base."""
+    if asset == quote:
+        return Decimal(1)
+    if (asset, quote) in rates:
+        return rates[asset, quote]
+    if base is None:
+        return None
+    numerator = Decimal(1) if asset == base else rates.get((asset, base))
+    denominator = rates.get((quote, base), Decimal(0))
+    if numerator is None or denominator <= 0:
+        return None
+    return numerator / denominator
+
+
+def load_daily_rates(
+    session: Session, requests: set[tuple[int, str]], *, quote: int, base: int | None
+) -> dict[str, Rates]:
+    """Load the rates resolve_rate needs for each (asset, day), as of the end of that UTC day."""
+    destinations = {quote} if base is None else {quote, base}
+    lookups = {
+        (source, destination, day)
+        for asset, day in requests
+        for source in (asset, quote)
+        for destination in destinations
+        if source != destination
+    }
+    rates: dict[str, Rates] = {day: {} for _, day in requests}
+    for batch in batched(lookups, 300):
+        wanted = (
+            values(column("source", Integer), column("destination", Integer), column("day", String))
+            .data(list(batch))
+            .cte("wanted")
+        )
+        latest = (
+            select(AssetRate.rate)
+            .where(
+                AssetRate.asset_id == wanted.c.source,
+                AssetRate.quote_asset_id == wanted.c.destination,
+                AssetRate.as_of <= wanted.c.day + "T23:59:59Z",
+            )
+            .order_by(AssetRate.as_of.desc(), AssetRate.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        for source, destination, day, rate in session.execute(select(wanted, latest)):
+            if rate is not None:
+                rates[day][source, destination] = Decimal(rate)
+    return rates
