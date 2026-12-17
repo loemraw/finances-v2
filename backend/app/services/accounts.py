@@ -90,7 +90,6 @@ def _to_account_out(account: Account) -> AccountOut:
         mask=account.mask,
         status=cast(AccountStatus, account.status),
         archived_at=account.archived_at,
-        include_in_net_worth=account.include_in_net_worth,
         notes=account.notes,
         created_at=account.created_at,
         updated_at=account.updated_at,
@@ -296,7 +295,6 @@ def create_account(
             mask=payload.mask,
             status="active",
             archived_at=None,
-            include_in_net_worth=payload.include_in_net_worth,
             notes=payload.notes,
             created_at=now,
             updated_at=now,
@@ -356,14 +354,6 @@ def update_account(
         else account.institution_name
     )
     next_mask = payload.mask if "mask" in payload.model_fields_set else account.mask
-    next_include = (
-        payload.include_in_net_worth
-        if (
-            "include_in_net_worth" in payload.model_fields_set
-            and payload.include_in_net_worth is not None
-        )
-        else account.include_in_net_worth
-    )
     next_notes = payload.notes if "notes" in payload.model_fields_set else account.notes
     next_status = (
         payload.status
@@ -375,7 +365,6 @@ def update_account(
         next_name != account.name
         or next_institution != account.institution_name
         or next_mask != account.mask
-        or next_include != account.include_in_net_worth
         or next_notes != account.notes
         or next_status != account.status
     )
@@ -392,7 +381,6 @@ def update_account(
         account.name = next_name
         account.institution_name = next_institution
         account.mask = next_mask
-        account.include_in_net_worth = next_include
         account.notes = next_notes
         if next_status != account.status:
             account.status = next_status

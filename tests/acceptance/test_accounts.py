@@ -26,7 +26,6 @@ ACCOUNT_KEYS = {
     "mask",
     "status",
     "archived_at",
-    "include_in_net_worth",
     "notes",
     "created_at",
     "updated_at",
@@ -128,7 +127,6 @@ def _assert_account_shape(data: dict[str, Any]) -> None:
         assert data["archived_at"] is None
     else:
         _assert_utc_timestamp(data["archived_at"])
-    assert isinstance(data["include_in_net_worth"], bool)
     assert data["notes"] is None or isinstance(data["notes"], str)
     _assert_utc_timestamp(data["created_at"])
     _assert_utc_timestamp(data["updated_at"])
@@ -663,7 +661,6 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
     assert minimal["mask"] is None
     assert minimal["status"] == "active"
     assert minimal["archived_at"] is None
-    assert minimal["include_in_net_worth"] is True
     assert minimal["notes"] is None
     assert minimal["holdings"] == []
     min_commit = _assert_new_commit(client, prev_head)
@@ -685,7 +682,6 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
             "name": f"  {prefix}-Brokerage  ",
             "institution_name": "  Vanguard  ",
             "mask": "  9876  ",
-            "include_in_net_worth": False,
             "notes": "  Taxable account  ",
             "reason": "  Open brokerage with 3 initial holdings  ",
             "initial_holdings": [
@@ -717,7 +713,6 @@ def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
     assert full["name"] == f"{prefix}-Brokerage"
     assert full["institution_name"] == "Vanguard"
     assert full["mask"] == "9876"
-    assert full["include_in_net_worth"] is False
     assert full["notes"] == "Taxable account"
     assert len(full["holdings"]) == 3
 
@@ -847,7 +842,6 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
         name=_next_tag("LifecycleAcct"),
         institution_name="First Bank",
         mask="4321",
-        include_in_net_worth=True,
         notes="Initial notes",
     )
     acct_id = account["id"]
@@ -856,19 +850,18 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
     prev_head = _head_commit_id(client)
     patch_resp = client.patch(
         f"/api/accounts/{acct_id}",
-        json={"include_in_net_worth": False, "reason": "Exclude from net worth"},
+        json={"mask": "8765", "reason": "Card number changed"},
     )
     assert patch_resp.status_code == 200
     updated = patch_resp.json()
     _assert_account_shape(updated)
     assert updated["name"] == account["name"]
     assert updated["institution_name"] == "First Bank"
-    assert updated["mask"] == "4321"
+    assert updated["mask"] == "8765"
     assert updated["notes"] == "Initial notes"
-    assert updated["include_in_net_worth"] is False
     assert updated["created_at"] == account["created_at"]
     commit = _assert_new_commit(
-        client, prev_head, expected_reason="Exclude from net worth"
+        client, prev_head, expected_reason="Card number changed"
     )
     assert _has_patch(commit, tables=ACCOUNT_TABLES, op="update", row_pk=acct_id)
 
@@ -900,7 +893,7 @@ def test_accounts_patch_archive_unarchive_and_delete_disallowed(
 
     # Explicit null on non-nullable fields -> 422.
     prev_head = _head_commit_id(client)
-    for field in ("name", "include_in_net_worth", "status"):
+    for field in ("name", "status"):
         bad_null = client.patch(f"/api/accounts/{acct_id}", json={field: None})
         assert bad_null.status_code == 422, f"Expected 422 for {field}=None"
     assert _head_commit_id(client) == prev_head
@@ -1132,6 +1125,99 @@ def test_accounts_validation_errors(client: httpx.Client) -> None:
         },
     )
     assert boundary_resp.status_code == 201
+
+
+def test_accounts_reject_removed_include_in_net_worth_and_change_nothing(
+    client: httpx.Client,
+) -> None:
+    account = _create_account(
+        client,
+        name=_next_tag("RemovedFieldAcct"),
+        institution_name="First Bank",
+        mask="1234",
+        notes="Untouched",
+    )
+    acct_url = f"/api/accounts/{account['id']}"
+    all_accounts_before = client.get(
+        "/api/accounts", params={"include_archived": "true"}
+    ).json()
+    prev_head = _head_commit_id(client)
+
+    create_body = {"name": _next_tag("RemovedFieldCreate"), "notes": "Otherwise valid"}
+    patch_body = {"name": _next_tag("RemovedFieldRename"), "notes": "Otherwise valid"}
+    for value in (True, False, None):
+        removed = {"include_in_net_worth": value}
+
+        create_resp = client.post("/api/accounts", json={**create_body, **removed})
+        assert create_resp.status_code == 422, (
+            f"Expected 422 for POST /api/accounts with {removed!r}, "
+            f"got {create_resp.status_code}"
+        )
+        for payload in (removed, {**patch_body, **removed}):
+            patch_resp = client.patch(acct_url, json=payload)
+            assert patch_resp.status_code == 422, (
+                f"Expected 422 for PATCH {acct_url} with {payload!r}, "
+                f"got {patch_resp.status_code}"
+            )
+
+        # Rejected requests create no account, change no field, and append no commit.
+        assert _head_commit_id(client) == prev_head
+        assert (
+            client.get("/api/accounts", params={"include_archived": "true"}).json()
+            == all_accounts_before
+        )
+        assert client.get(acct_url).json() == account
+
+    # The same bodies without the removed field are valid.
+    assert client.post("/api/accounts", json=create_body).status_code == 201
+    assert client.patch(acct_url, json=patch_body).status_code == 200
+
+
+def test_account_payloads_and_ledger_patches_omit_include_in_net_worth(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_tag("NoFlagAsset"))
+    prev_head = _head_commit_id(client)
+    create_resp = client.post(
+        "/api/accounts",
+        json={
+            "name": _next_tag("NoFlagAcct"),
+            "initial_holdings": [{"asset_id": asset["id"], "quantity": "1"}],
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    create_commit = _assert_new_commit(client, prev_head)
+
+    acct_url = f"/api/accounts/{created['id']}"
+    prev_head = _head_commit_id(client)
+    update_resp = client.patch(acct_url, json={"status": "archived"})
+    assert update_resp.status_code == 200
+    updated = update_resp.json()
+    update_commit = _assert_new_commit(client, prev_head)
+
+    get_resp = client.get(acct_url)
+    assert get_resp.status_code == 200
+    list_resp = client.get("/api/accounts", params={"include_archived": "true"})
+    assert list_resp.status_code == 200
+    listed = list_resp.json()
+    assert created["id"] in {a["id"] for a in listed}
+
+    for account in (created, updated, get_resp.json(), *listed):
+        assert "include_in_net_worth" not in account
+        _assert_account_shape(account)
+
+    # The column is gone from the recorded row history, not only from the API payloads.
+    for commit, op in ((create_commit, "insert"), (update_commit, "update")):
+        patch = next(
+            p
+            for p in commit["patches"]
+            if p["table_name"] in ACCOUNT_TABLES
+            and p["op"] == op
+            and str(p["row_pk"]) == str(created["id"])
+        )
+        assert "status" in patch["diff"]
+        assert "include_in_net_worth" not in patch["diff"]
 
 
 # ---------------------------------------------------------------------------

@@ -1350,7 +1350,6 @@ def _build_leaf_filter_clauses(
     valid_tag_ids: list[int],
     tag_match: TagMatchMode,
     transfer_status: TransferStatusFilter | None,
-    include_excluded: bool,
 ) -> list[ColumnElement[bool]]:
     clauses: list[ColumnElement[bool]] = []
     if category_id is not None:
@@ -1415,25 +1414,6 @@ def _build_leaf_filter_clauses(
         )
     elif transfer_status == "any_transfer":
         clauses.append(tx_cls.is_transfer.is_(True))
-
-    if not include_excluded:
-        cat_excl_alias = aliased(Category)
-        clauses.append(
-            and_(
-                tx_cls.is_transfer.is_(False),
-                or_(
-                    tx_cls.category_id.is_(None),
-                    ~exists(
-                        select(1)
-                        .where(
-                            cat_excl_alias.id == tx_cls.category_id,
-                            cat_excl_alias.exclude_from_totals.is_(True),
-                        )
-                        .correlate(tx_cls)
-                    ),
-                ),
-            )
-        )
 
     return clauses
 
@@ -1536,14 +1516,14 @@ def _compute_totals_by_asset(
     session: Session, stmt: Select[int, str, bool]
 ) -> list[AssetTotalsOut]:
     buckets: dict[int, list[int]] = {}
-    for asset_id_raw, amount_raw, is_excluded in session.execute(stmt):
+    for asset_id_raw, amount_raw, is_transfer in session.execute(stmt):
         asset_id = int(asset_id_raw)
         scaled = amount_to_scaled_int(str(amount_raw))
         bucket = buckets.get(asset_id)
         if bucket is None:
             bucket = [0, 0, 0, 0]
             buckets[asset_id] = bucket
-        if is_excluded:
+        if is_transfer:
             bucket[3] += scaled
         else:
             bucket[0] += scaled
@@ -1569,7 +1549,7 @@ def _compute_totals_by_asset(
             net=scaled_int_to_canonical_str(buckets[asset.id][0]),
             inflow=scaled_int_to_canonical_str(buckets[asset.id][1]),
             outflow=scaled_int_to_canonical_str(buckets[asset.id][2]),
-            excluded_net=scaled_int_to_canonical_str(buckets[asset.id][3]),
+            transfer_net=scaled_int_to_canonical_str(buckets[asset.id][3]),
         )
         for asset in assets
     ]
@@ -1594,7 +1574,6 @@ def list_transactions(
     reviewed: bool | None = None,
     is_split: bool | None = None,
     transfer_status: TransferStatusFilter | None = None,
-    include_excluded: bool = True,
     include_deleted: bool = False,
     q: str | None = None,
     sort: TransactionSort = "date_desc",
@@ -1705,7 +1684,6 @@ def list_transactions(
                 valid_tag_ids=valid_tag_ids,
                 tag_match=tag_match,
                 transfer_status=transfer_status,
-                include_excluded=include_excluded,
             )
         )
         if q_needle is not None:
@@ -1725,7 +1703,6 @@ def list_transactions(
             valid_tag_ids=valid_tag_ids,
             tag_match=tag_match,
             transfer_status=transfer_status,
-            include_excluded=include_excluded,
         )
         if q_needle is not None:
             direct_leaf_clauses.append(_matches_q(Transaction, q_needle))
@@ -1750,7 +1727,6 @@ def list_transactions(
                 valid_tag_ids=valid_tag_ids,
                 tag_match=tag_match,
                 transfer_status=transfer_status,
-                include_excluded=include_excluded,
             )
             if q_needle is not None:
                 child_leaf_clauses.append(
@@ -1775,23 +1751,15 @@ def list_transactions(
         return empty_out
 
     if view == "leaf":
-        leaf_cat = aliased(Category)
-        is_excluded_expr = or_(
-            Transaction.is_transfer.is_(True),
-            func.coalesce(leaf_cat.exclude_from_totals, False).is_(True),
-        )
-        leaf_totals_stmt = (
-            select(Transaction.asset_id, Transaction.amount, is_excluded_expr)
-            .outerjoin(leaf_cat, Transaction.category_id == leaf_cat.id)
-            .where(*clauses)
-        )
+        leaf_totals_stmt = select(
+            Transaction.asset_id, Transaction.amount, Transaction.is_transfer
+        ).where(*clauses)
         totals_by_asset = _compute_totals_by_asset(session, leaf_totals_stmt)
     else:
         regular_branch = select(
             Transaction.asset_id.label("asset_id"),
             Transaction.amount.label("amount"),
             Transaction.is_transfer.label("is_transfer"),
-            Transaction.category_id.label("category_id"),
         ).where(*clauses, Transaction.is_split_parent.is_(False))
 
         matched_parents_sq = (
@@ -1808,7 +1776,6 @@ def list_transactions(
                 child_tx.asset_id.label("asset_id"),
                 child_tx.amount.label("amount"),
                 child_tx.is_transfer.label("is_transfer"),
-                child_tx.category_id.label("category_id"),
             )
             .select_from(matched_parents_sq)
             .join(child_tx, child_tx.parent_transaction_id == matched_parents_sq.c.parent_id)
@@ -1826,19 +1793,15 @@ def list_transactions(
             )
         )
 
+        # A matched split parent contributes all of its children, except that transfer children
+        # stay out when transfers are filtered out entirely.
+        if transfer_status == "none":
+            child_branch = child_branch.where(child_tx.is_transfer.is_(False))
+
         top_leaves_sq = union_all(regular_branch, child_branch).subquery("top_leaves")
-        leaf_cat = aliased(Category)
-        is_excluded_expr = or_(
-            top_leaves_sq.c.is_transfer.is_(True),
-            func.coalesce(leaf_cat.exclude_from_totals, False).is_(True),
+        top_totals_stmt = select(
+            top_leaves_sq.c.asset_id, top_leaves_sq.c.amount, top_leaves_sq.c.is_transfer
         )
-        top_totals_stmt = (
-            select(top_leaves_sq.c.asset_id, top_leaves_sq.c.amount, is_excluded_expr)
-            .select_from(top_leaves_sq)
-            .outerjoin(leaf_cat, top_leaves_sq.c.category_id == leaf_cat.id)
-        )
-        if not include_excluded:
-            top_totals_stmt = top_totals_stmt.where(~is_excluded_expr)
         totals_by_asset = _compute_totals_by_asset(session, top_totals_stmt)
 
     if clean_offset >= total_count:

@@ -78,6 +78,10 @@ def _migrate(db_path: Path, step: Callable[[Config, str], None], revision: str) 
     step(cfg, revision)
 
 
+def _upgrade(db_path: Path) -> None:
+    _migrate(db_path, command.upgrade, REV_0005)
+
+
 def _upgrade_head(db_path: Path) -> None:
     _migrate(db_path, command.upgrade, "head")
 
@@ -655,7 +659,7 @@ def test_0005_upgrades_populated_0004_preserves_history_and_enforces_triggers(
     finally:
         pre_engine.dispose()
 
-    _upgrade_head(db_path)
+    _upgrade(db_path)
 
     engine = build_engine(f"sqlite:///{db_path}")
     try:
@@ -865,7 +869,7 @@ def test_0005_empty_transactions_db_records_no_commit(tmp_path: Path) -> None:
     finally:
         engine.dispose()
 
-    _upgrade_head(db_path)
+    _upgrade(db_path)
 
     engine = build_engine(f"sqlite:///{db_path}")
     try:
@@ -890,7 +894,7 @@ def test_0005_upgrade_failure_at_any_write_rolls_back_and_retry_succeeds(
     work = tmp_path / "atomic_upgrade.db"
     _copy_db(populated_0004, work)
     with _watch_writes() as writes:
-        _upgrade_head(work)
+        _upgrade(work)
     start_dump = _dump(populated_0004)
     assert _dump(work) != start_dump
 
@@ -912,9 +916,9 @@ def test_0005_upgrade_failure_at_any_write_rolls_back_and_retry_succeeds(
     for position, statement in enumerate(writes, start=1):
         _copy_db(populated_0004, work)
         with _watch_writes(fail_at=position), pytest.raises(_InjectedFailure):
-            _upgrade_head(work)
+            _upgrade(work)
         assert _dump(work) == start_dump, f"write {position} left changes: {statement}"
-        _upgrade_head(work)
+        _upgrade(work)
         engine = build_engine(f"sqlite:///{work}")
         try:
             with engine.connect() as conn:
@@ -963,7 +967,7 @@ def test_0005_orphan_transaction_trips_fk_guard_and_rolls_back_atomically(
     with pytest.raises(
         RuntimeError, match="Foreign key violations after rebuilding transaction"
     ):
-        _upgrade_head(db_path)
+        _upgrade(db_path)
     assert _dump(db_path) == orphaned_dump
 
     engine = build_engine(f"sqlite:///{db_path}")
@@ -976,7 +980,7 @@ def test_0005_orphan_transaction_trips_fk_guard_and_rolls_back_atomically(
     finally:
         engine.dispose()
 
-    _upgrade_head(db_path)
+    _upgrade(db_path)
     engine = build_engine(f"sqlite:///{db_path}")
     try:
         with engine.connect() as conn:
@@ -1001,7 +1005,7 @@ def test_0005_downgrade_and_reupgrade_roundtrip(
 ) -> None:
     db_path = tmp_path / "roundtrip.db"
     _copy_db(populated_0004, db_path)
-    _upgrade_head(db_path)
+    _upgrade(db_path)
 
     # Add transactions using symbol=None and non-3-letter symbol assets to test currency fallback.
     engine = build_engine(f"sqlite:///{db_path}")
@@ -1086,7 +1090,7 @@ def test_0005_downgrade_and_reupgrade_roundtrip(
     finally:
         engine.dispose()
 
-    _upgrade_head(db_path)
+    _upgrade(db_path)
     engine = build_engine(f"sqlite:///{db_path}")
     try:
         with engine.connect() as conn:
@@ -1105,7 +1109,7 @@ def test_0005_downgrade_failure_at_any_write_rolls_back_and_retry_succeeds(
 ) -> None:
     head = tmp_path / "head.db"
     _copy_db(populated_0004, head)
-    _upgrade_head(head)
+    _upgrade(head)
     start_dump = _dump(head)
 
     work = tmp_path / "atomic_downgrade.db"
@@ -1140,7 +1144,7 @@ def test_0005_downgrade_rejects_out_of_int64_amount_atomically(
 ) -> None:
     db_path = tmp_path / "overflow_downgrade.db"
     _copy_db(populated_0004, db_path)
-    _upgrade_head(db_path)
+    _upgrade(db_path)
 
     engine = build_engine(f"sqlite:///{db_path}")
     try:
