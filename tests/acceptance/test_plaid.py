@@ -2800,9 +2800,7 @@ def test_sync_transactions_modified_and_removed_user_edits_reconciled_splits_tra
         usd = assets["USD"][0]
         eur = assets["EUR"][0]
 
-        grp = api.post(
-            "/api/category-groups", json={"name": "Plaid Test Exp", "kind": "expense"}
-        ).json()
+        grp = api.post("/api/category-groups", json={"name": "Plaid Test Exp"}).json()
         cat_food = api.post(
             "/api/categories", json={"group_id": grp["id"], "name": "Plaid Food"}
         ).json()
