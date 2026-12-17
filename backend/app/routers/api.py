@@ -8,8 +8,16 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ..schemas import HealthOut, LedgerCommitOut, SettingOut, SettingUpdateIn
 from ..services import system
+from ..services.errors import DomainError
 from .accounts import router as accounts_router
-from .deps import AppSettings, DbSession, get_app_settings, get_db
+from .asset_rates import router as asset_rates_router
+from .deps import (
+    AppSettings,
+    DbSession,
+    get_app_settings,
+    get_db,
+    raise_http_for_domain_error,
+)
 from .transactions import router as transactions_router
 
 __all__ = ["AppSettings", "DbSession", "get_app_settings", "get_db", "router"]
@@ -31,6 +39,8 @@ def list_settings(db: DbSession) -> list[SettingOut]:
 def put_setting(key: str, body: SettingUpdateIn, db: DbSession) -> SettingOut:
     try:
         return system.upsert_setting(db, key=key, value=body.value, reason=body.reason)
+    except DomainError as exc:
+        raise_http_for_domain_error(exc)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -45,4 +55,5 @@ def history_commits(
 
 
 router.include_router(accounts_router)
+router.include_router(asset_rates_router)
 router.include_router(transactions_router)

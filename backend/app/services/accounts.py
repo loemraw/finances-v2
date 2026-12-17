@@ -59,8 +59,6 @@ def _to_snapshot_out(snapshot: HoldingSnapshot) -> HoldingSnapshotOut:
         id=snapshot.id,
         holding_id=snapshot.holding_id,
         quantity=snapshot.quantity,
-        market_value_cents=snapshot.market_value_cents,
-        valuation_currency=snapshot.valuation_currency,
         as_of=snapshot.as_of,
         source=snapshot.source,
         note=snapshot.note,
@@ -75,8 +73,6 @@ def _to_holding_out(holding: Holding) -> HoldingOut:
         asset=_to_asset_out(holding.asset),
         source=holding.source,
         quantity=holding.quantity,
-        market_value_cents=holding.market_value_cents,
-        valuation_currency=holding.valuation_currency,
         as_of=holding.as_of,
         notes=holding.notes,
         created_at=holding.created_at,
@@ -100,6 +96,16 @@ def _to_account_out(account: Account) -> AccountOut:
         updated_at=account.updated_at,
         holdings=[_to_holding_out(h) for h in ordered_holdings],
     )
+
+
+def load_asset(session: Session, asset_id: int) -> Asset:
+    """Return the asset or raise NotFoundError (including for IDs outside int64)."""
+    if not _in_int64_range(asset_id):
+        raise NotFoundError(f"Asset {asset_id} not found")
+    asset = session.get(Asset, asset_id)
+    if asset is None:
+        raise NotFoundError(f"Asset {asset_id} not found")
+    return asset
 
 
 def _load_account(session: Session, account_id: int) -> Account:
@@ -151,26 +157,15 @@ def _recompute_holding_from_snapshots(session: Session, holding: Holding, *, now
     ).first()
     if latest is not None:
         next_quantity = latest.quantity
-        next_market_value_cents = latest.market_value_cents
-        next_valuation_currency = latest.valuation_currency
         next_as_of: str | None = latest.as_of
     else:
         next_quantity = "0"
-        next_market_value_cents = None
-        next_valuation_currency = None
         next_as_of = None
 
-    if (
-        holding.quantity == next_quantity
-        and holding.market_value_cents == next_market_value_cents
-        and holding.valuation_currency == next_valuation_currency
-        and holding.as_of == next_as_of
-    ):
+    if holding.quantity == next_quantity and holding.as_of == next_as_of:
         return
 
     holding.quantity = next_quantity
-    holding.market_value_cents = next_market_value_cents
-    holding.valuation_currency = next_valuation_currency
     holding.as_of = next_as_of
     holding.updated_at = now
 
@@ -212,22 +207,13 @@ def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user
 
 
 def get_asset(session: Session, asset_id: int) -> AssetOut:
-    if not _in_int64_range(asset_id):
-        raise NotFoundError(f"Asset {asset_id} not found")
-    asset = session.get(Asset, asset_id)
-    if asset is None:
-        raise NotFoundError(f"Asset {asset_id} not found")
-    return _to_asset_out(asset)
+    return _to_asset_out(load_asset(session, asset_id))
 
 
 def update_asset(
     session: Session, asset_id: int, payload: AssetUpdateIn, *, actor: str = "user"
 ) -> AssetOut:
-    if not _in_int64_range(asset_id):
-        raise NotFoundError(f"Asset {asset_id} not found")
-    asset = session.get(Asset, asset_id)
-    if asset is None:
-        raise NotFoundError(f"Asset {asset_id} not found")
+    asset = load_asset(session, asset_id)
 
     next_name = (
         payload.name
@@ -325,8 +311,6 @@ def create_account(
                 asset_id=item.asset_id,
                 source="manual",
                 quantity=item.quantity,
-                market_value_cents=item.market_value_cents,
-                valuation_currency=item.valuation_currency,
                 as_of=as_of,
                 notes=item.notes,
                 created_at=now,
@@ -338,8 +322,6 @@ def create_account(
             snapshot = HoldingSnapshot(
                 holding_id=holding.id,
                 quantity=item.quantity,
-                market_value_cents=item.market_value_cents,
-                valuation_currency=item.valuation_currency,
                 as_of=as_of,
                 source="manual",
                 note=item.note,
@@ -429,12 +411,7 @@ def add_holding(
     if account is None:
         raise NotFoundError(f"Account {account_id} not found")
     _require_active_account(account)
-
-    if not _in_int64_range(payload.asset_id):
-        raise NotFoundError(f"Asset {payload.asset_id} not found")
-    asset = session.get(Asset, payload.asset_id)
-    if asset is None:
-        raise NotFoundError(f"Asset {payload.asset_id} not found")
+    load_asset(session, payload.asset_id)
 
     dup = session.scalar(
         select(Holding.id)
@@ -462,8 +439,6 @@ def add_holding(
                 asset_id=payload.asset_id,
                 source="manual",
                 quantity=payload.quantity,
-                market_value_cents=payload.market_value_cents,
-                valuation_currency=payload.valuation_currency,
                 as_of=as_of,
                 notes=payload.notes,
                 created_at=now,
@@ -475,8 +450,6 @@ def add_holding(
             snapshot = HoldingSnapshot(
                 holding_id=holding.id,
                 quantity=payload.quantity,
-                market_value_cents=payload.market_value_cents,
-                valuation_currency=payload.valuation_currency,
                 as_of=as_of,
                 source="manual",
                 note=payload.note,
@@ -521,6 +494,22 @@ def update_holding(
     return _to_holding_out(holding)
 
 
+def normalize_history_window(
+    *, limit: int, start: str | None, end: str | None
+) -> tuple[str | None, str | None]:
+    """Validate a point-in-time history query and return its bounds as canonical UTC strings."""
+    if limit < 1 or limit > 500:
+        raise DomainValidationError("limit must be between 1 and 500")
+    try:
+        start_utc = normalize_utc_timestamp(start, field="start") if start is not None else None
+        end_utc = normalize_utc_timestamp(end, field="end") if end is not None else None
+    except ValueError as exc:
+        raise DomainValidationError(str(exc)) from exc
+    if start_utc is not None and end_utc is not None and start_utc > end_utc:
+        raise DomainValidationError("start must be less than or equal to end")
+    return start_utc, end_utc
+
+
 def list_holding_snapshots(
     session: Session,
     account_id: int,
@@ -530,17 +519,7 @@ def list_holding_snapshots(
     start: str | None = None,
     end: str | None = None,
 ) -> list[HoldingSnapshotOut]:
-    if limit < 1 or limit > 500:
-        raise DomainValidationError("limit must be between 1 and 500")
-    try:
-        start_utc = normalize_utc_timestamp(start, field="start") if start is not None else None
-        end_utc = normalize_utc_timestamp(end, field="end") if end is not None else None
-    except ValueError as exc:
-        raise DomainValidationError(str(exc)) from exc
-
-    if start_utc is not None and end_utc is not None and start_utc > end_utc:
-        raise DomainValidationError("start must be less than or equal to end")
-
+    start_utc, end_utc = normalize_history_window(limit=limit, start=start, end=end)
     _load_holding(session, account_id, holding_id)
 
     stmt = select(HoldingSnapshot).where(HoldingSnapshot.holding_id == holding_id)
@@ -580,8 +559,6 @@ def create_holding_snapshot(
         snapshot = HoldingSnapshot(
             holding_id=holding.id,
             quantity=payload.quantity,
-            market_value_cents=payload.market_value_cents,
-            valuation_currency=payload.valuation_currency,
             as_of=as_of,
             source="manual",
             note=payload.note,
