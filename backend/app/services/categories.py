@@ -38,7 +38,6 @@ def to_category_out(category: Category) -> CategoryOut:
         group_name=category.group.name,
         group_kind=cast(CategoryGroupKind, category.group.kind),
         name=category.name,
-        exclude_from_totals=category.exclude_from_totals,
         sort_order=category.sort_order,
         status=cast(EntityStatus, category.status),
         archived_at=category.archived_at,
@@ -317,7 +316,6 @@ def create_category(
             category = Category(
                 group_id=payload.group_id,
                 name=payload.name,
-                exclude_from_totals=payload.exclude_from_totals,
                 sort_order=payload.sort_order,
                 status="active",
                 archived_at=None,
@@ -358,14 +356,6 @@ def update_category(
         payload.name
         if "name" in payload.model_fields_set and payload.name is not None
         else category.name
-    )
-    next_exclude = (
-        payload.exclude_from_totals
-        if (
-            "exclude_from_totals" in payload.model_fields_set
-            and payload.exclude_from_totals is not None
-        )
-        else category.exclude_from_totals
     )
     next_sort_order = (
         payload.sort_order
@@ -410,7 +400,6 @@ def update_category(
     changed = (
         next_group_id != category.group_id
         or next_name != category.name
-        or next_exclude != category.exclude_from_totals
         or next_sort_order != category.sort_order
         or next_status != category.status
     )
@@ -427,7 +416,6 @@ def update_category(
             now = utc_now_iso()
             category.group_id = next_group_id
             category.name = next_name
-            category.exclude_from_totals = next_exclude
             category.sort_order = next_sort_order
             if next_status != category.status:
                 category.status = next_status

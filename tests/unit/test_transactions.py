@@ -54,6 +54,19 @@ _ = models.__all__
 ROOT = Path(__file__).resolve().parent.parent.parent
 BACKEND_DIR = ROOT / "backend"
 
+CATEGORY_OUT_KEYS = {
+    "id",
+    "group_id",
+    "group_name",
+    "group_kind",
+    "name",
+    "sort_order",
+    "status",
+    "archived_at",
+    "created_at",
+    "updated_at",
+}
+
 
 class SyncAsgiClient:
     """Synchronous wrapper around httpx.AsyncClient + ASGITransport."""
@@ -160,6 +173,15 @@ def _totals_map(body: dict[str, Any]) -> dict[int, dict[str, Any]]:
     return {entry["asset_id"]: entry for entry in body["totals_by_asset"]}
 
 
+def _extra_forbidden_fields(resp: httpx.Response) -> list[str]:
+    """Body fields a 422 response rejected as unknown (Pydantic extra="forbid")."""
+    return [
+        str(err["loc"][-1])
+        for err in resp.json()["detail"]
+        if err["type"] == "extra_forbidden"
+    ]
+
+
 def _create_account(client: SyncAsgiClient, name: str = "Checking") -> dict[str, Any]:
     resp = client.post("/api/accounts", json={"name": name})
     assert resp.status_code == 201, resp.text
@@ -187,17 +209,11 @@ def _create_category(
     group_id: int,
     name: str = "Groceries",
     *,
-    exclude_from_totals: bool = False,
     sort_order: int = 0,
 ) -> dict[str, Any]:
     resp = client.post(
         "/api/categories",
-        json={
-            "group_id": group_id,
-            "name": name,
-            "exclude_from_totals": exclude_from_totals,
-            "sort_order": sort_order,
-        },
+        json={"group_id": group_id, "name": name, "sort_order": sort_order},
     )
     assert resp.status_code == 201, resp.text
     result: dict[str, Any] = resp.json()
@@ -483,15 +499,41 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     # Create categories across groups (same name allowed across different groups).
     c1 = _create_category(api_client, g_first["id"], name="b-cat", sort_order=5)
     c2 = _create_category(api_client, g_first["id"], name="A-cat", sort_order=5)
-    c3 = _create_category(
-        api_client, g_b["id"], name="A-cat", exclude_from_totals=True, sort_order=0
-    )
+    c3 = _create_category(api_client, g_b["id"], name="A-cat", sort_order=0)
+    assert set(c1) == CATEGORY_OUT_KEYS
     assert (
         api_client.post(
             "/api/categories", json={"group_id": g_first["id"], "name": "a-CAT"}
         ).status_code
         == 409
     )
+
+    # exclude_from_totals is not a category field: POST and PATCH reject it (even alongside
+    # valid fields) and write nothing.
+    commits_before = _commit_count(api_client)
+    cats_before = api_client.get("/api/categories?include_archived=true").json()
+    for flag in (True, False, None):
+        create_resp = api_client.post(
+            "/api/categories",
+            json={
+                "group_id": g_first["id"],
+                "name": "Flagged",
+                "exclude_from_totals": flag,
+            },
+        )
+        assert create_resp.status_code == 422
+        assert _extra_forbidden_fields(create_resp) == ["exclude_from_totals"]
+        for flag_patch in (
+            {"exclude_from_totals": flag},
+            {"name": "Renamed", "exclude_from_totals": flag},
+        ):
+            patch_resp = api_client.patch(
+                f"/api/categories/{c1['id']}", json=flag_patch
+            )
+            assert patch_resp.status_code == 422
+            assert _extra_forbidden_fields(patch_resp) == ["exclude_from_totals"]
+    assert api_client.get("/api/categories?include_archived=true").json() == cats_before
+    assert _commit_count(api_client) == commits_before
     assert (
         api_client.post(
             "/api/categories", json={"group_id": 99999, "name": "X"}
@@ -1247,9 +1289,7 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
     g_exp = _create_group(api_client, "Expenses", "expense")
     c_sal = _create_category(api_client, g_inc["id"], "Salary")
     c_food = _create_category(api_client, g_exp["id"], "Food")
-    c_reimb = _create_category(
-        api_client, g_exp["id"], "Reimbursable", exclude_from_totals=True
-    )
+    c_reimb = _create_category(api_client, g_exp["id"], "Reimbursable")
     t_a = _create_tag(api_client, "tag-a")
     t_b = _create_tag(api_client, "tag-b")
 
@@ -1274,7 +1314,7 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
         payee="Mystery Shop",
         status="pending",
     )
-    # 3. Excluded-category outflow (-30 USD)
+    # 3. Reimbursable outflow (-30 USD)
     _create_tx(
         api_client,
         account_id=acct2["id"],
@@ -1284,7 +1324,7 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
         category_id=c_reimb["id"],
         tag_ids=[t_a["id"]],
     )
-    # 4. Split parent (-100 USD) -> -60 Food (included) + -40 Reimbursable (excluded)
+    # 4. Split parent (-100 USD) -> -60 Food + -40 Reimbursable
     split_parent = _create_tx(
         api_client,
         account_id=acct2["id"],
@@ -1309,16 +1349,16 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
             ]
         },
     )
-    # 5. All-excluded split parent (-50 USD) -> -30 Reimbursable + -20 unlinked transfer
-    all_excl_parent = _create_tx(
+    # 5. Split parent (-50 USD) -> -30 Reimbursable + -20 unlinked transfer
+    transfer_split_parent = _create_tx(
         api_client,
         account_id=acct2["id"],
         date="2026-12-05",
         amount="-50",
-        payee="AllExcluded",
+        payee="Part Transfer",
     )
     api_client.put(
-        f"/api/transactions/{all_excl_parent['id']}/splits",
+        f"/api/transactions/{transfer_split_parent['id']}/splits",
         json={
             "splits": [
                 {"amount": "-30", "category_id": c_reimb["id"]},
@@ -1376,7 +1416,7 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
         assert empty_resp.json()["total_count"] == 0
         assert empty_resp.json()["totals_by_asset"] == []
 
-    # Leaf view default (include_excluded=true), paginated limit=2: totals cover ALL matched leaves!
+    # Leaf view default (all transfer statuses), paginated limit=2: totals cover ALL matched leaves!
     leaf_all = api_client.get("/api/transactions?limit=2&offset=0").json()
     assert len(leaf_all["items"]) == 2
     assert leaf_all["total_count"] == 10  # 1+1+1+2+2+2+1 (no split parents)
@@ -1387,49 +1427,83 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
         usd["id"],
     ]
     by_asset = _totals_map(leaf_all)
-    # Included USD: +500, -20 (uncat), -60 (food split) => inflow=500, outflow=-80, net=420
-    # Excluded USD: -30, -40, -30, -20, -80, +80 => excluded_net=-120
-    assert by_asset[usd["id"]] == {
+    # Every non-transfer USD leaf counts, Reimbursable included:
+    # +500, -20, -30, -60, -40, -30 => inflow=500, outflow=-180, net=320
+    # Transfer USD leaves: -20 (split child), -80, +80 => transfer_net=-20
+    usd_all_totals = {
         "asset_id": usd["id"],
         "asset": usd,
-        "net": "420",
+        "net": "320",
         "inflow": "500",
-        "outflow": "-80",
-        "excluded_net": "-120",
+        "outflow": "-180",
+        "transfer_net": "-20",
     }
-    assert by_asset[eur["id"]] == {
+    eur_totals = {
         "asset_id": eur["id"],
         "asset": eur,
         "net": "-15",
         "inflow": "0",
         "outflow": "-15",
-        "excluded_net": "0",
+        "transfer_net": "0",
+    }
+    assert by_asset[usd["id"]] == usd_all_totals
+    assert by_asset[eur["id"]] == eur_totals
+
+    # include_excluded is not a filter; like any unknown query parameter it is ignored.
+    assert (
+        api_client.get("/api/transactions?include_excluded=false&limit=2").json()
+        == leaf_all
+    )
+
+    # Leaf view with transfer_status=none: transfers leave items, count, and totals.
+    leaf_no_transfers = api_client.get("/api/transactions?transfer_status=none").json()
+    assert leaf_no_transfers["total_count"] == 7
+    assert not any(item["is_transfer"] for item in leaf_no_transfers["items"])
+    assert _totals_map(leaf_no_transfers) == {
+        usd["id"]: {**usd_all_totals, "transfer_net": "0"},
+        eur["id"]: eur_totals,
     }
 
-    # Leaf view with include_excluded=false: excluded_net == "0"!
-    leaf_inc = api_client.get("/api/transactions?include_excluded=false").json()
-    assert leaf_inc["total_count"] == 4
-    leaf_inc_totals = _totals_map(leaf_inc)
-    assert leaf_inc_totals[usd["id"]]["excluded_net"] == "0"
-    assert leaf_inc_totals[usd["id"]]["net"] == "420"
+    # top_level view default: a matched split parent contributes all of its children.
+    top_all = api_client.get("/api/transactions?view=top_level").json()
+    assert top_all["total_count"] == 8
+    assert _totals_map(top_all) == {usd["id"]: usd_all_totals, eur["id"]: eur_totals}
 
-    # top_level view with include_excluded=false: drops excluded regular rows AND all_excl_parent,
-    # keeps split_parent (partial excluded) and computes totals excluding excluded children!
-    top_inc = api_client.get(
-        "/api/transactions?view=top_level&include_excluded=false"
+    # top_level view with transfer_status=none: drops the transfer rows, keeps both split parents
+    # (each has a non-transfer child), and leaves their transfer children out of the totals.
+    top_no_transfers = api_client.get(
+        "/api/transactions?view=top_level&transfer_status=none"
     ).json()
-    top_payees = [item["payee"] for item in top_inc["items"]]
-    assert "Target" in top_payees
-    assert "AllExcluded" not in top_payees
-    assert "Work Flight" not in top_payees
-    assert "Card Pay" not in top_payees
-    assert _totals_map(top_inc)[usd["id"]] == {
-        "asset_id": usd["id"],
-        "asset": usd,
-        "net": "420",
-        "inflow": "500",
-        "outflow": "-80",
-        "excluded_net": "0",
+    assert sorted(item["payee"] for item in top_no_transfers["items"]) == [
+        "Bistro",
+        "Employer 100%",
+        "Mystery Shop",
+        "Part Transfer",
+        "Target",
+        "Work Flight",
+    ]
+    assert _totals_map(top_no_transfers) == {
+        usd["id"]: {**usd_all_totals, "transfer_net": "0"},
+        eur["id"]: eur_totals,
+    }
+
+    # top_level view with transfer_status=unlinked: only the parent with an unlinked transfer child
+    # matches, and it still contributes ALL of its children (-30 Reimbursable, -20 transfer).
+    top_unlinked = api_client.get(
+        "/api/transactions?view=top_level&transfer_status=unlinked"
+    ).json()
+    assert [item["id"] for item in top_unlinked["items"]] == [
+        transfer_split_parent["id"]
+    ]
+    assert _totals_map(top_unlinked) == {
+        usd["id"]: {
+            "asset_id": usd["id"],
+            "asset": usd,
+            "net": "-30",
+            "inflow": "0",
+            "outflow": "-30",
+            "transfer_net": "-20",
+        }
     }
 
     # top_level search `q` matches child note AND escapes SQLite wildcards (% and _).
@@ -1876,11 +1950,10 @@ def test_seed_realistic_populates_all_transaction_scenarios_in_single_commit(
             assert len(commits) == 1
             assert commits[0].id == 1
 
-            # Category groups include both expense and income; >=1 excluded category.
+            # Category groups include both expense and income.
             groups = session.scalars(select(CategoryGroup)).all()
             assert {"expense", "income"}.issubset({g.kind for g in groups})
             cats = session.scalars(select(Category)).all()
-            assert any(c.exclude_from_totals for c in cats)
 
             # Transactions cover every required scenario.
             txs = session.scalars(select(Transaction)).all()
@@ -1929,10 +2002,10 @@ def test_seed_realistic_populates_all_transaction_scenarios_in_single_commit(
                 cp = txs_by_id[leg.transfer_transaction_id]
                 assert cp.transfer_transaction_id == leg.id
                 assert leg.amount == negate_amount(cp.amount)
-            # excluded-category tx
+            # Reimbursable is an ordinary category with a seeded transaction.
             assert any(
                 t.category_id is not None
-                and cats_by_id[t.category_id].exclude_from_totals
+                and cats_by_id[t.category_id].name == "Reimbursable"
                 for t in txs
             )
             # soft-deleted tx
@@ -2667,10 +2740,7 @@ def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
         usd = _setup_base_usd(client)
         acct = _create_account(client, "HighVolume")
         grp = _create_group(client, "Expenses", "expense")
-        cat_inc = _create_category(client, grp["id"], "Normal")
-        cat_exc = _create_category(
-            client, grp["id"], "Reimbursable", exclude_from_totals=True
-        )
+        category = _create_category(client, grp["id"], "Normal")
 
         # Insert 1,050 split parents + 2,100 children (past SQLite's classic 999 SQL variable limit).
         split_count = 1050
@@ -2708,7 +2778,7 @@ def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
                         asset_id=usd["id"],
                         amount="-6",
                         payee=p.payee,
-                        category_id=cat_inc["id"],
+                        category_id=category["id"],
                         status="cleared",
                         reviewed=True,
                         created_at=now,
@@ -2724,7 +2794,7 @@ def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
                         asset_id=usd["id"],
                         amount="-4",
                         payee=p.payee,
-                        category_id=cat_exc["id"],
+                        is_transfer=True,
                         status="cleared",
                         reviewed=True,
                         created_at=now,
@@ -2733,7 +2803,7 @@ def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
                 )
             session.add_all(children)
 
-        # Query view=top_level with include_excluded=true and include_excluded=false.
+        # Query view=top_level for all transfer statuses and with transfer_status=none.
         res_all = client.get("/api/transactions?view=top_level&limit=5&offset=0")
         assert res_all.status_code == 200
         body_all = res_all.json()
@@ -2745,22 +2815,22 @@ def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
             "net": str(-6 * split_count),
             "inflow": "0",
             "outflow": str(-6 * split_count),
-            "excluded_net": str(-4 * split_count),
+            "transfer_net": str(-4 * split_count),
         }
 
-        res_inc = client.get(
-            "/api/transactions?view=top_level&include_excluded=false&limit=5&offset=0"
+        res_no_transfers = client.get(
+            "/api/transactions?view=top_level&transfer_status=none&limit=5&offset=0"
         )
-        assert res_inc.status_code == 200
-        body_inc = res_inc.json()
-        assert body_inc["total_count"] == split_count
-        assert _totals_map(body_inc)[usd["id"]] == {
+        assert res_no_transfers.status_code == 200
+        body_no_transfers = res_no_transfers.json()
+        assert body_no_transfers["total_count"] == split_count
+        assert _totals_map(body_no_transfers)[usd["id"]] == {
             "asset_id": usd["id"],
             "asset": usd,
             "net": str(-6 * split_count),
             "inflow": "0",
             "outflow": str(-6 * split_count),
-            "excluded_net": "0",
+            "transfer_net": "0",
         }
 
 

@@ -62,9 +62,6 @@ class Category(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(80), nullable=False)
-    exclude_from_totals: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("0")
-    )
     sort_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

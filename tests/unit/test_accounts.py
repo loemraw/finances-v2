@@ -43,6 +43,19 @@ _ = models.__all__
 ROOT = Path(__file__).resolve().parent.parent.parent
 BACKEND_DIR = ROOT / "backend"
 
+ACCOUNT_OUT_KEYS = {
+    "id",
+    "name",
+    "source",
+    "institution_name",
+    "mask",
+    "status",
+    "archived_at",
+    "notes",
+    "created_at",
+    "updated_at",
+    "holdings",
+}
 HOLDING_OUT_KEYS = {
     "id",
     "account_id",
@@ -663,6 +676,15 @@ def test_assets_crud_validation_and_conflicts(api_client: SyncAsgiClient) -> Non
     assert cleared.json()["symbol"] is None
 
 
+def _extra_forbidden_fields(resp: httpx.Response) -> list[str]:
+    """Body fields a 422 response rejected as unknown (Pydantic extra="forbid")."""
+    return [
+        str(err["loc"][-1])
+        for err in resp.json()["detail"]
+        if err["type"] == "extra_forbidden"
+    ]
+
+
 def test_accounts_atomic_create_archive_and_no_delete(
     api_client: SyncAsgiClient,
 ) -> None:
@@ -718,19 +740,15 @@ def test_accounts_atomic_create_archive_and_no_delete(
         assert legacy_resp.status_code == 422
     assert api_client.get("/api/accounts").json() == []
 
-    # Strict bool check for include_in_net_worth.
-    assert (
-        api_client.post(
-            "/api/accounts", json={"name": "Bad Bool", "include_in_net_worth": None}
-        ).status_code
-        == 422
-    )
-    assert (
-        api_client.post(
-            "/api/accounts", json={"name": "Bad Bool", "include_in_net_worth": 1}
-        ).status_code
-        == 422
-    )
+    # include_in_net_worth is not an account field: any value is rejected and nothing is written.
+    for flag in (True, False, None):
+        flag_resp = api_client.post(
+            "/api/accounts", json={"name": "Flagged", "include_in_net_worth": flag}
+        )
+        assert flag_resp.status_code == 422
+        assert _extra_forbidden_fields(flag_resp) == ["include_in_net_worth"]
+    assert api_client.get("/api/accounts?include_archived=true").json() == []
+    assert api_client.get("/api/health").json()["commit_count"] == commits_before
 
     # Atomic multi-holding create in ONE ledger commit.
     created = api_client.post(
@@ -758,6 +776,7 @@ def test_accounts_atomic_create_archive_and_no_delete(
     )
     assert created.status_code == 201
     acct = created.json()
+    assert set(acct) == ACCOUNT_OUT_KEYS
     assert acct["status"] == "active"
     assert acct["archived_at"] is None
     assert acct["source"] == "manual"
@@ -826,11 +845,26 @@ def test_accounts_atomic_create_archive_and_no_delete(
     assert unarchived.json()["archived_at"] is None
 
     # Explicit nulls on non-nullable fields -> 422.
-    for bad_patch in ({"name": None}, {"include_in_net_worth": None}, {"status": None}):
+    for bad_patch in ({"name": None}, {"status": None}):
         assert (
             api_client.patch(f"/api/accounts/{acct['id']}", json=bad_patch).status_code
             == 422
         )
+
+    # PATCH with include_in_net_worth is rejected, even alongside valid fields, and changes nothing.
+    before_patch = api_client.get(f"/api/accounts/{acct['id']}").json()
+    commits_before_patch = api_client.get("/api/health").json()["commit_count"]
+    for flag_patch in (
+        {"include_in_net_worth": False},
+        {"include_in_net_worth": True},
+        {"include_in_net_worth": None},
+        {"name": "Renamed", "include_in_net_worth": False},
+    ):
+        flag_resp = api_client.patch(f"/api/accounts/{acct['id']}", json=flag_patch)
+        assert flag_resp.status_code == 422
+        assert _extra_forbidden_fields(flag_resp) == ["include_in_net_worth"]
+    assert api_client.get(f"/api/accounts/{acct['id']}").json() == before_patch
+    assert api_client.get("/api/health").json()["commit_count"] == commits_before_patch
 
 
 def test_holdings_and_snapshots_lifecycle_recomputation_and_guards(
