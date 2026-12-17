@@ -7,7 +7,12 @@ import httpx
 import pytest
 
 from .conftest import run_live_stack
-from .test_accounts import _assert_new_commit, _create_account, _create_asset, _head_commit_id
+from .test_accounts import (
+    _assert_new_commit,
+    _create_account,
+    _create_asset,
+    _head_commit_id,
+)
 from .test_asset_rates import _create_rate, _set_base_asset
 
 EVAL = "/api/funds/evaluation"
@@ -22,7 +27,9 @@ LATE = "2024-02-01T00:00:00Z"
 @pytest.fixture
 def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[httpx.Client]:
     with (
-        run_live_stack(tmp_path_factory, seed_profile="empty", log_filename="funds.log") as stack,
+        run_live_stack(
+            tmp_path_factory, seed_profile="empty", log_filename="funds.log"
+        ) as stack,
         httpx.Client(base_url=stack.app_url, timeout=10) as api,
     ):
         yield api
@@ -44,12 +51,15 @@ def _node(client: httpx.Client, path: str, name: str) -> int:
 
 def _account(client: httpx.Client, name: str, quantities: dict[int, str]) -> int:
     holdings = [
-        {"asset_id": key, "quantity": qty, "as_of": EARLY} for key, qty in quantities.items()
+        {"asset_id": key, "quantity": qty, "as_of": EARLY}
+        for key, qty in quantities.items()
     ]
     return int(_create_account(client, name=name, initial_holdings=holdings)["id"])
 
 
-def _rules(client: httpx.Client, path: str, *rules: dict[str, Any]) -> list[dict[str, Any]]:
+def _rules(
+    client: httpx.Client, path: str, *rules: dict[str, Any]
+) -> list[dict[str, Any]]:
     before = _head_commit_id(client)
     response = client.put(path, json={"rules": rules, "reason": "Route savings"})
     assert response.status_code == 200, response.text
@@ -131,7 +141,9 @@ def test_eligibility_and_archive_guards(client: httpx.Client) -> None:
     _set_base_asset(client, asset)
     for included in [False, True]:
         before = _head_commit_id(client)
-        changed = client.put(setting, json={"included": included, "reason": "Adjust scope"})
+        changed = client.put(
+            setting, json={"included": included, "reason": "Adjust scope"}
+        )
         assert changed.status_code == 200
         _assert_new_commit(client, before, expected_reason="Adjust scope")
         assert changed.json() == {**expected, "included": included}
@@ -235,7 +247,9 @@ def test_merge_waterfall_and_unallocated_sources(client: httpx.Client) -> None:
         ({"target_fund_id": savings}, split),
     ]:
         assert _by_id(_get(client, EDGES, **params)) == _by_id(expected)
-    priority = {edge["priority"]: edge for edge in claims if edge["rule_kind"] == "fixed"}
+    priority = {
+        edge["priority"]: edge for edge in claims if edge["rule_kind"] == "fixed"
+    }
     assert priority[1]["quantity"] == "11" and priority[2]["quantity"] == "9"
     graph = _get(client, EVAL)
     edges = _by_id(graph["edges"])
@@ -243,7 +257,8 @@ def test_merge_waterfall_and_unallocated_sources(client: httpx.Client) -> None:
     assert _basket(edges[short]) == {str(cash): "5"}
     assert edges[short]["shortfall_quantity"] == "4"
     assert any(
-        w["code"] == "fixed_claim_shortfall" and w["edge_id"] == short for w in graph["warnings"]
+        w["code"] == "fixed_claim_shortfall" and w["edge_id"] == short
+        for w in graph["warnings"]
     )
     pools = _by_id(graph["pools"])
     assert _basket(pools[merge]) == {str(cash): "16", str(debt): "-3"}
@@ -257,7 +272,9 @@ def test_merge_waterfall_and_unallocated_sources(client: httpx.Client) -> None:
     assert unallocated["is_valuation_complete"] is False
     assert set(unallocated["missing_rate_asset_ids"]) == {stock, debt}
     sources = unallocated["sources"]
-    assert [_basket(s) for s in sources if s.get("source_account_id") == one] == [{str(stock): "7"}]
+    assert [_basket(s) for s in sources if s.get("source_account_id") == one] == [
+        {str(stock): "7"}
+    ]
     assert [_basket(s) for s in sources if s.get("source_pool_id") == surplus] == [
         {str(debt): "-2.25"}
     ]
@@ -270,7 +287,12 @@ def test_percent_dust_and_remainder(client: httpx.Client) -> None:
     first, last = [_node(client, FUNDS, name) for name in ["First", "Last"]]
     path = f"/api/accounts/{acct}/allocation-rules"
     half = {"rule_kind": "percent", "percent": "50"}
-    _rules(client, path, {**half, "target_fund_id": first}, {**half, "target_fund_id": last})
+    _rules(
+        client,
+        path,
+        {**half, "target_fund_id": first},
+        {**half, "target_fund_id": last},
+    )
     graph = _get(client, EVAL, quote_asset_id=asset)
     funds = _by_id(graph["funds"])
     assert _basket(funds[first]) == {str(asset): tiny}
@@ -293,7 +315,8 @@ def test_historical_valuation_across_graph(client: httpx.Client) -> None:
     acct = _account(client, "Broker", {asset: "4"})
     holding = _get(client, f"/api/accounts/{acct}")["holdings"][0]["id"]
     response = client.post(
-        f"/api/accounts/{acct}/holdings/{holding}/snapshots", json={"quantity": "5", "as_of": LATE}
+        f"/api/accounts/{acct}/holdings/{holding}/snapshots",
+        json={"quantity": "5", "as_of": LATE},
     )
     assert response.status_code == 201, response.text
     _create_rate(client, asset, "3", quote_asset_id=base, as_of=EARLY)
