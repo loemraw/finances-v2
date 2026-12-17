@@ -96,10 +96,6 @@ def _upgrade(db_path: Path) -> None:
     _migrate(db_path, command.upgrade, REV_0006)
 
 
-def _upgrade_head(db_path: Path) -> None:
-    _migrate(db_path, command.upgrade, "head")
-
-
 def _downgrade(db_path: Path) -> None:
     _migrate(db_path, command.downgrade, REV_0005)
 
@@ -622,12 +618,24 @@ def test_fixture_is_a_genuine_0005_database_with_mixed_flags(
 # ---------------------------------------------------------------------------
 
 
-def _create_all_db(db_path: Path) -> Path:
+def _create_all_db(db_path: Path, *, historical: bool = False) -> Path:
+    metadata = Base.metadata
+    if historical:
+        # The populated 0005 -> 0006 path predates the incoming Funds account FKs.
+        metadata = MetaData()
+        for name, table in Base.metadata.tables.items():
+            if name not in {
+                "allocation_edge",
+                "allocation_pool",
+                "fund",
+                "fund_excluded_account",
+            }:
+                table.to_metadata(metadata)
     engine = build_engine(f"sqlite:///{db_path}")
     try:
         with engine.begin() as conn:
-            Base.metadata.create_all(conn)
-            install_ledger_triggers(conn, Base.metadata)
+            metadata.create_all(conn)
+            install_ledger_triggers(conn, metadata)
     finally:
         engine.dispose()
     return db_path
@@ -638,7 +646,7 @@ def test_fresh_database_already_in_0006_shape_is_left_alone(tmp_path: Path) -> N
     # must not rebuild anything.
     migrated = tmp_path / "fresh_alembic.db"
     with _watch_writes() as writes:
-        _upgrade_head(migrated)
+        _upgrade(migrated)
     created = _create_all_db(tmp_path / "fresh_create_all.db")
 
     assert not [w for w in writes if "_alembic_tmp_" in w or w.startswith("DROP INDEX")]
@@ -791,7 +799,7 @@ def test_0006_roundtrip_preserves_rows_schema_and_history(
             for table, flag in _FLAGS.items()
         },
     }
-    models_db = _create_all_db(tmp_path / "models.db")
+    models_db = _create_all_db(tmp_path / "models.db", historical=True)
     assert _rebuilt_tables(schema_0006) == _rebuilt_tables(_schema(models_db))
     definitions_0006 = _table_definitions(db_path)
     assert definitions_0006 == {
