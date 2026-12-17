@@ -414,22 +414,54 @@ def test_income_archived_category_and_archived_group_cannot_be_budgeted(
 
 
 def test_group_kind_change_blocked_until_last_target_removed(
-    client: httpx.Client,
+    client: httpx.Client, base: int
 ) -> None:
     group = _group(client, "Side business")
     _category(client, group, "Supplies")
     cat = _category(client, group, "Equipment")
+    account = _create(client, "accounts", name="Business checking")
+    _tx(client, account, "2020-05-01", "-25", cat)
     _put(client, "2044-01", cat, "0", "this_month")
     path = f"/api/category-groups/{group}"
     before = _head(client)
     assert client.patch(path, json={"kind": "income"}).status_code == 409
     assert _ok(client.get(path))["kind"] == "expense"
+    _assert_target(client, "2044-01", cat, _target("0", base, "this_month"))
     assert _head(client) == before
     assert (
         client.delete(f"/api/budgets/2044-01/categories/{cat}/override").status_code
         == 204
     )
     assert _ok(client.patch(path, json={"kind": "income"}))["kind"] == "income"
+
+
+@pytest.mark.parametrize(
+    ("month", "amount", "applies"),
+    [("2001-04", "0", "this_month"), ("2099-12", "120", "onward")],
+)
+def test_income_group_move_blocked_only_for_category_with_saved_target(
+    client: httpx.Client, base: int, month: str, amount: str, applies: str
+) -> None:
+    expenses = _group(client, f"Project costs {month}")
+    income = _group(client, f"Project revenue {month}", "income")
+    planned = _category(client, expenses, "Materials")
+    unplanned = _category(client, expenses, "Reimbursements")
+    account = _create(client, "accounts", name=f"Project account {month}")
+    _tx(client, account, "2020-06-01", "30", unplanned)
+    _put(client, month, planned, amount, applies)
+
+    # A sibling's target and the category's own transaction allow the move.
+    moved = _ok(client.patch(f"/api/categories/{unplanned}", json={"group_id": income}))
+    assert moved["group_id"] == income
+    assert moved["group_kind"] == "income"
+
+    path = f"/api/categories/{planned}"
+    before = _head(client)
+    assert client.patch(path, json={"group_id": income}).status_code == 409
+    assert _head(client) == before
+    assert _ok(client.get(path))["group_id"] == expenses
+    baseline = month if applies == "onward" else None
+    _assert_target(client, month, planned, _target(amount, base, applies, baseline))
 
 
 def test_bulk_request_order_single_commit_and_idempotence(
