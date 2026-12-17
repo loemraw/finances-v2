@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -92,6 +93,65 @@ def test_alembic_upgrade_downgrade_upgrade_roundtrip(tmp_path: Path) -> None:
     try:
         with engine.connect() as conn:
             assert verify_ledger_triggers(conn) == []
+    finally:
+        engine.dispose()
+
+
+_SNAPSHOT_PAIR_RE = re.compile(r"'(\w+)', (?:CASE WHEN )?(NEW|OLD)\.\"(\w+)\"")
+_DIFF_RE = re.compile(r'OLD\."(\w+)" IS NOT NEW\."(\w+)"')
+
+
+def _snapshot_pairs(sql: str) -> list[tuple[str, str]]:
+    """(row prefix, column) for each json_object entry; each key must name its own column."""
+    pairs: list[tuple[str, str]] = []
+    for key, prefix, column in _SNAPSHOT_PAIR_RE.findall(sql):
+        assert key == column, sql
+        pairs.append((prefix, column))
+    return pairs
+
+
+def test_triggers_capture_exactly_every_column_of_every_domain_table(
+    migrated_db: Path,
+) -> None:
+    """Independent of the trigger generator: compare installed triggers with PRAGMA table_info."""
+    engine = build_engine(f"sqlite:///{migrated_db}")
+    try:
+        with engine.connect() as conn:
+            tables = (
+                conn.execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' "
+                        "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            domain = [t for t in tables if t not in SYSTEM_TABLES]
+            assert set(domain) == set(Base.metadata.tables) - SYSTEM_TABLES
+            for table in domain:
+                columns = [
+                    row[1]
+                    for row in conn.execute(text(f'PRAGMA table_info("{table}")'))
+                ]
+                sql = dict(
+                    conn.execute(
+                        text(
+                            "SELECT name, sql FROM sqlite_master "
+                            "WHERE type = 'trigger' AND tbl_name = :table"
+                        ),
+                        {"table": table},
+                    ).all()
+                )
+                old = [("OLD", column) for column in columns]
+                new = [("NEW", column) for column in columns]
+                assert _snapshot_pairs(sql[f"trg_ledger_ins_{table}"]) == new, table
+                assert _snapshot_pairs(sql[f"trg_ledger_del_{table}"]) == old, table
+                update = sql[f"trg_ledger_upd_{table}"]
+                assert _snapshot_pairs(update) == old + new, table
+                assert [a for a, b in _DIFF_RE.findall(update) if a == b] == columns, (
+                    table
+                )
     finally:
         engine.dispose()
 

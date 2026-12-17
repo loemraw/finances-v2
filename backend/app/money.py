@@ -2,33 +2,13 @@
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation
 
 MAX_DECIMAL_RAW_LENGTH = 80
 MAX_DECIMAL_FRACTIONAL_DIGITS = 18
 MAX_DECIMAL_TOTAL_DIGITS = 38
 DECIMAL_SCALE: int = 10**MAX_DECIMAL_FRACTIONAL_DIGITS
 _POW10: tuple[int, ...] = tuple(int(10**i) for i in range(MAX_DECIMAL_FRACTIONAL_DIGITS + 1))
-
-
-def decimal_to_cents(raw: str | int | float | Decimal) -> int:
-    """Convert a decimal dollar string or number into signed integer cents."""
-    try:
-        dec = Decimal(str(raw).strip())
-    except InvalidOperation as exc:
-        raise ValueError(f"Invalid monetary amount: {raw!r}") from exc
-    if not dec.is_finite():
-        raise ValueError(f"Non-finite monetary amount: {raw!r}")
-    dec_tuple = dec.as_tuple()
-    exp = dec_tuple.exponent
-    if not isinstance(exp, int):  # pragma: no cover - guarded by dec.is_finite()
-        raise ValueError(f"Non-finite monetary amount: {raw!r}")
-    shifted_exp = exp + 2
-    scaled = Decimal((dec_tuple.sign, dec_tuple.digits, shifted_exp))
-    with localcontext() as ctx:
-        ctx.prec = max(48, len(dec_tuple.digits) + max(0, shifted_exp) + 4)
-        cents = scaled.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-    return int(cents)
 
 
 def cents_to_decimal_str(cents: int) -> str:
@@ -184,11 +164,6 @@ def scaled_int_to_canonical_str(value: int) -> str:
         return f"{sign}{whole}"
     frac_str = f"{frac:0{MAX_DECIMAL_FRACTIONAL_DIGITS}d}".rstrip("0")
     return f"{sign}{whole}.{frac_str}"
-
-
-def cents_to_canonical_amount(cents: int) -> str:
-    """Convert signed integer cents into an exact canonical decimal string."""
-    return scaled_int_to_canonical_str(cents * (DECIMAL_SCALE // 100))
 
 
 def amount_abs_sort_key(canonical: str) -> str:

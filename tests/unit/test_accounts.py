@@ -38,9 +38,6 @@ from sqlalchemy.orm import Session
 
 _ = models.__all__
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-BACKEND_DIR = ROOT / "backend"
-
 ASSET_OUT_KEYS = {
     "id",
     "name",
