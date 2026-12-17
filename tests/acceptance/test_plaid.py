@@ -3937,3 +3937,786 @@ def test_ledger_coverage_and_secret_redaction_across_all_surfaces(
 
         # Also double-check serialized commit patches never contain raw secrets or ciphertext.
         _assert_no_secrets_in_text(json.dumps(commits), secrets)
+
+
+# ---------------------------------------------------------------------------
+# 12. Investments: a null quantity is not a sale
+# ---------------------------------------------------------------------------
+
+
+def _holdings_by_id(acct: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    return {h["id"]: h for h in acct["holdings"]}
+
+
+def test_sync_null_quantity_keeps_existing_position_and_contributes_nothing(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with _plaid_env(
+        tmp_path_factory,
+        seed_profile="realistic",
+        log_filename="plaid-null-quantity.log",
+    ) as (_, api, fake):
+        tok = "access-sandbox-nullq"
+        fake.register_item(
+            public_token="pub-nullq",
+            access_token=tok,
+            external_item_id="item-nullq",
+            products=["investments"],
+            available_products=["investments"],
+            accounts=[
+                _plaid_account(
+                    "nq-brok",
+                    "Null Quantity Brokerage",
+                    plaid_type="investment",
+                    subtype="brokerage",
+                    current=50000.00,
+                    iso_currency_code="USD",
+                )
+            ],
+            securities=[
+                _plaid_security("sec-nq-aaa", name="Alpha Fund", ticker_symbol="NQAAA"),
+                _plaid_security(
+                    "sec-nq-bbb-1", name="Bravo Fund Lot 1", ticker_symbol="NQBBB"
+                ),
+                _plaid_security(
+                    "sec-nq-bbb-2", name="Bravo Fund Lot 2", ticker_symbol="NQBBB"
+                ),
+                _plaid_security(
+                    "sec-nq-ccc", name="Charlie Fund", ticker_symbol="NQCCC"
+                ),
+            ],
+            holdings=[
+                _plaid_holding(
+                    "nq-brok",
+                    "sec-nq-aaa",
+                    quantity=10.0,
+                    institution_price=50.00,
+                    institution_price_as_of="2026-12-14",
+                ),
+                _plaid_holding(
+                    "nq-brok",
+                    "sec-nq-bbb-1",
+                    quantity=4.0,
+                    institution_price=20.00,
+                    institution_price_as_of="2026-12-14",
+                ),
+                # Null quantity with a different, later price: contributes neither
+                # quantity nor a rate to the shared NQBBB holding.
+                _plaid_holding(
+                    "nq-brok",
+                    "sec-nq-bbb-2",
+                    quantity=None,
+                    institution_price=99.00,
+                    institution_price_as_of="2026-12-15",
+                ),
+                # The only entry for NQCCC has a null quantity: no holding at all.
+                _plaid_holding(
+                    "nq-brok",
+                    "sec-nq-ccc",
+                    quantity=None,
+                    institution_price=7.00,
+                    institution_price_as_of="2026-12-15",
+                ),
+            ],
+        )
+        fake.apply()
+
+        ex = _exchange(api, "pub-nullq", initial_sync=True)
+        item_id = ex["item"]["id"]
+        sync1 = ex["sync"]
+        assert sync1["status"] == "ok"
+        acct_id = ex["item"]["accounts"][0]["account_id"]
+
+        brok1 = _get_account(api, acct_id)
+        by_sym1 = {h["asset"]["symbol"]: h for h in brok1["holdings"]}
+        assert set(by_sym1) == {"NQAAA", "NQBBB"}
+        assert by_sym1["NQAAA"]["quantity"] == "10"
+        assert by_sym1["NQBBB"]["quantity"] == "4"
+        aaa = by_sym1["NQAAA"]
+        bbb = by_sym1["NQBBB"]
+
+        aaa_rates1 = api.get(f"/api/assets/{aaa['asset']['id']}/rates").json()
+        assert [r["rate"] for r in aaa_rates1] == ["50"]
+        bbb_rates1 = api.get(f"/api/assets/{bbb['asset']['id']}/rates").json()
+        assert [r["rate"] for r in bbb_rates1] == ["20"]
+        assert bbb_rates1[0]["as_of"] == "2026-12-14T23:59:59Z"
+        assert len(_get_snapshots(api, acct_id, aaa["id"])) == 1
+
+        # Sync 2: NQAAA's only entry now has a null quantity (and a new, later price).
+        # It is not a sale: the holding keeps "10", gets no snapshot, and no new rate.
+        fake.items[tok]["holdings"] = [
+            _plaid_holding(
+                "nq-brok",
+                "sec-nq-aaa",
+                quantity=None,
+                institution_price=75.00,
+                institution_price_as_of="2026-12-16",
+            ),
+            _plaid_holding(
+                "nq-brok",
+                "sec-nq-bbb-1",
+                quantity=4.0,
+                institution_price=20.00,
+                institution_price_as_of="2026-12-14",
+            ),
+            _plaid_holding(
+                "nq-brok",
+                "sec-nq-bbb-2",
+                quantity=None,
+                institution_price=99.00,
+                institution_price_as_of="2026-12-16",
+            ),
+        ]
+        fake.apply()
+
+        time.sleep(1.1)
+        sync2_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync2_resp.status_code == 200, sync2_resp.text
+        sync2 = sync2_resp.json()
+        _assert_sync_result_shape(sync2)
+        assert sync2["status"] == "ok"
+        assert sync2["holdings_updated"] == 0
+        assert sync2["snapshots_created"] == 0
+        assert sync2["rates_created"] == 0
+
+        brok2 = _get_account(api, acct_id)
+        assert set(_holdings_by_id(brok2)) == {aaa["id"], bbb["id"]}
+        aaa2 = _holdings_by_id(brok2)[aaa["id"]]
+        assert aaa2["quantity"] == "10"
+        assert aaa2["as_of"] == aaa["as_of"] == sync1["synced_at"]
+        aaa_snaps2 = _get_snapshots(api, acct_id, aaa["id"])
+        assert len(aaa_snaps2) == 1
+        assert aaa_snaps2[0]["quantity"] == "10"
+        assert _holdings_by_id(brok2)[bbb["id"]]["quantity"] == "4"
+        assert len(_get_snapshots(api, acct_id, bbb["id"])) == 1
+        assert [
+            r["rate"] for r in api.get(f"/api/assets/{aaa['asset']['id']}/rates").json()
+        ] == ["50"]
+        assert [
+            r["rate"] for r in api.get(f"/api/assets/{bbb['asset']['id']}/rates").json()
+        ] == ["20"]
+
+        # Sync 3: NQAAA reports a quantity again -> normal update resumes on the same holding.
+        fake.items[tok]["holdings"][0] = _plaid_holding(
+            "nq-brok",
+            "sec-nq-aaa",
+            quantity=12.0,
+            institution_price=50.00,
+            institution_price_as_of="2026-12-14",
+        )
+        fake.apply()
+
+        sync3 = api.post(f"/api/plaid/items/{item_id}/sync", json={}).json()
+        _assert_sync_result_shape(sync3)
+        assert sync3["status"] == "ok"
+        assert sync3["holdings_updated"] == 1
+        assert sync3["snapshots_created"] == 1
+        aaa3 = _holdings_by_id(_get_account(api, acct_id))[aaa["id"]]
+        assert aaa3["quantity"] == "12"
+        aaa_snaps3 = _get_snapshots(api, acct_id, aaa["id"])
+        assert [s["quantity"] for s in aaa_snaps3] == ["12", "10"]
+
+
+# ---------------------------------------------------------------------------
+# 13. Investments: fallback errors never touch an account with synced positions
+# ---------------------------------------------------------------------------
+
+
+def test_sync_investment_fallback_keeps_existing_positions_unchanged(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with _plaid_env(
+        tmp_path_factory,
+        seed_profile="realistic",
+        log_filename="plaid-fallback-positions.log",
+    ) as (_, api, fake):
+        seeded_usd = _get_assets_by_symbol(api)["USD"][0]
+
+        tok = "access-sandbox-fbpos"
+        fake.register_item(
+            public_token="pub-fbpos",
+            access_token=tok,
+            external_item_id="item-fbpos",
+            products=["investments"],
+            available_products=["investments"],
+            accounts=[
+                _plaid_account(
+                    "fbpos-brok",
+                    "Positions Brokerage",
+                    plaid_type="investment",
+                    subtype="brokerage",
+                    current=99999.00,
+                    iso_currency_code="USD",
+                )
+            ],
+            securities=[
+                _plaid_security(
+                    "sec-fbpos-cur-usd",
+                    name="U S Dollar",
+                    ticker_symbol="CUR:USD",
+                    plaid_type="cash",
+                    is_cash_equivalent=True,
+                ),
+                _plaid_security(
+                    "sec-fbpos-fund", name="Fallback Fund", ticker_symbol="FBPOS"
+                ),
+            ],
+            holdings=[
+                # USD cash position shares the asset a fallback balance would use.
+                _plaid_holding(
+                    "fbpos-brok",
+                    "sec-fbpos-cur-usd",
+                    quantity=100.0,
+                    institution_price=1.0,
+                    institution_price_as_of="2026-12-14",
+                ),
+                _plaid_holding(
+                    "fbpos-brok",
+                    "sec-fbpos-fund",
+                    quantity=10.0,
+                    institution_price=50.00,
+                    institution_price_as_of="2026-12-14",
+                ),
+            ],
+        )
+        fake.apply()
+
+        ex = _exchange(api, "pub-fbpos", initial_sync=True)
+        item_id = ex["item"]["id"]
+        assert ex["sync"]["status"] == "ok"
+        assert ex["sync"]["warnings"] == []
+        acct_id = ex["item"]["accounts"][0]["account_id"]
+
+        acct1 = _get_account(api, acct_id)
+        by_sym1 = {h["asset"]["symbol"]: h for h in acct1["holdings"]}
+        assert set(by_sym1) == {"USD", "FBPOS"}
+        assert by_sym1["USD"]["asset"]["id"] == seeded_usd["id"]
+        assert by_sym1["USD"]["quantity"] == "100"
+        assert by_sym1["FBPOS"]["quantity"] == "10"
+        fund_holding_id = by_sym1["FBPOS"]["id"]
+        holding_ids = set(_holdings_by_id(acct1))
+
+        for idx, err_code in enumerate(
+            ("PRODUCTS_NOT_SUPPORTED", "NO_INVESTMENT_ACCOUNTS", "PRODUCT_NOT_READY"),
+            start=1,
+        ):
+            before = _get_account(api, acct_id)
+            snap_counts_before = {
+                h["id"]: len(_get_snapshots(api, acct_id, h["id"]))
+                for h in before["holdings"]
+            }
+
+            # Fallback sync: a changed balance must not land on top of the positions.
+            fake.items[tok]["accounts"][0]["balances"]["current"] = 90000.00 + idx
+            fake.items[tok]["endpoint_errors"] = {
+                "/investments/holdings/get": _plaid_error(
+                    err_code,
+                    error_type="ITEM_ERROR",
+                    error_message=f"Fallback test: {err_code}",
+                )
+            }
+            fake.apply()
+
+            time.sleep(1.1)
+            fb_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+            assert fb_resp.status_code == 200, (err_code, fb_resp.text)
+            fb_sync = fb_resp.json()
+            _assert_sync_result_shape(fb_sync)
+            assert fb_sync["status"] == "ok", err_code
+            assert len(fb_sync["warnings"]) >= 1, err_code
+            assert fb_sync["holdings_updated"] == 0, err_code
+            assert fb_sync["snapshots_created"] == 0, err_code
+            assert fb_sync["rates_created"] == 0, err_code
+
+            item_state = api.get(f"/api/plaid/items/{item_id}").json()
+            assert item_state["status"] == "active"
+            assert item_state["error_code"] is None
+
+            after = _get_account(api, acct_id)
+            assert _holdings_by_id(after) == _holdings_by_id(before), err_code
+            assert set(_holdings_by_id(after)) == holding_ids
+            for holding_id, count in snap_counts_before.items():
+                assert len(_get_snapshots(api, acct_id, holding_id)) == count, err_code
+
+            # Next successful holdings sync carries on normally.
+            fake.items[tok]["endpoint_errors"] = {}
+            fake.items[tok]["holdings"][1]["quantity"] = 10.0 + idx
+            fake.apply()
+
+            ok_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+            assert ok_resp.status_code == 200, (err_code, ok_resp.text)
+            ok_sync = ok_resp.json()
+            _assert_sync_result_shape(ok_sync)
+            assert ok_sync["status"] == "ok", err_code
+            assert ok_sync["warnings"] == [], err_code
+            assert ok_sync["holdings_updated"] == 1, err_code
+            assert ok_sync["snapshots_created"] == 1, err_code
+
+            resumed = _get_account(api, acct_id)
+            assert set(_holdings_by_id(resumed)) == holding_ids
+            resumed_by_sym = {h["asset"]["symbol"]: h for h in resumed["holdings"]}
+            assert resumed_by_sym["USD"]["quantity"] == "100"
+            assert resumed_by_sym["FBPOS"]["quantity"] == str(10 + idx)
+            assert resumed_by_sym["FBPOS"]["as_of"] == ok_sync["synced_at"]
+            fund_snaps = _get_snapshots(api, acct_id, fund_holding_id)
+            assert len(fund_snaps) == snap_counts_before[fund_holding_id] + 1
+            assert fund_snaps[0]["quantity"] == str(10 + idx)
+
+
+# ---------------------------------------------------------------------------
+# 14. Currency loss never downgrades an already-mapped real asset
+# ---------------------------------------------------------------------------
+
+
+def test_sync_lost_currency_keeps_real_asset_with_warning(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with _plaid_env(
+        tmp_path_factory,
+        seed_profile="realistic",
+        log_filename="plaid-currency-loss.log",
+    ) as (_, api, fake):
+        seeded = _get_assets_by_symbol(api)
+        seeded_usd = seeded["USD"][0]
+        seeded_eur = seeded["EUR"][0]
+
+        # --- Balances ---
+        bal_tok = "access-sandbox-keep-bal"
+        fake.register_item(
+            public_token="pub-keep-bal",
+            access_token=bal_tok,
+            external_item_id="item-keep-bal",
+            products=["transactions"],
+            available_products=["balance"],
+            accounts=[
+                _plaid_account(
+                    "keep-null",
+                    "Keep Checking",
+                    current=100.00,
+                    iso_currency_code="USD",
+                ),
+                _plaid_account(
+                    "keep-bad",
+                    "Keep Euro Card",
+                    plaid_type="credit",
+                    subtype="credit card",
+                    current=40.00,
+                    iso_currency_code="EUR",
+                ),
+            ],
+        )
+        fake.apply()
+
+        bal_ex = _exchange(api, "pub-keep-bal", initial_sync=True)
+        bal_item_id = bal_ex["item"]["id"]
+        assert bal_ex["sync"]["status"] == "ok"
+        assert bal_ex["sync"]["warnings"] == []
+        bal_accts = {
+            a["external_account_id"]: a["account_id"]
+            for a in bal_ex["item"]["accounts"]
+        }
+        null_acct1 = _get_account(api, bal_accts["keep-null"])
+        bad_acct1 = _get_account(api, bal_accts["keep-bad"])
+        assert len(null_acct1["holdings"]) == 1
+        assert null_acct1["holdings"][0]["asset"]["id"] == seeded_usd["id"]
+        assert null_acct1["holdings"][0]["quantity"] == "100"
+        assert len(bad_acct1["holdings"]) == 1
+        assert bad_acct1["holdings"][0]["asset"]["id"] == seeded_eur["id"]
+        assert bad_acct1["holdings"][0]["quantity"] == "-40"
+        null_h_id = null_acct1["holdings"][0]["id"]
+        bad_h_id = bad_acct1["holdings"][0]["id"]
+
+        # Balance sync 2: keep-null stops reporting any currency.
+        for acct in fake.items[bal_tok]["accounts"]:
+            if acct["account_id"] == "keep-null":
+                acct["balances"]["iso_currency_code"] = None
+                acct["balances"]["unofficial_currency_code"] = None
+                acct["balances"]["current"] = 150.00
+        fake.apply()
+
+        bal_sync2 = api.post(f"/api/plaid/items/{bal_item_id}/sync", json={}).json()
+        _assert_sync_result_shape(bal_sync2)
+        assert bal_sync2["status"] == "ok"
+        assert len(bal_sync2["warnings"]) >= 1
+        null_acct2 = _get_account(api, null_acct1["id"])
+        assert len(null_acct2["holdings"]) == 1
+        assert null_acct2["holdings"][0]["id"] == null_h_id
+        assert null_acct2["holdings"][0]["asset"]["id"] == seeded_usd["id"]
+        assert null_acct2["holdings"][0]["asset"]["is_unknown"] is False
+        assert null_acct2["holdings"][0]["quantity"] == "150"
+        assert len(_get_snapshots(api, null_acct1["id"], null_h_id)) == 2
+
+        # Balance sync 3: keep-null reports USD again, keep-bad switches to an
+        # un-normalizable currency code.
+        for acct in fake.items[bal_tok]["accounts"]:
+            if acct["account_id"] == "keep-null":
+                acct["balances"]["iso_currency_code"] = "USD"
+            elif acct["account_id"] == "keep-bad":
+                acct["balances"]["iso_currency_code"] = None
+                acct["balances"]["unofficial_currency_code"] = "BAD CODE"
+                acct["balances"]["current"] = 60.00
+        fake.apply()
+
+        bal_sync3 = api.post(f"/api/plaid/items/{bal_item_id}/sync", json={}).json()
+        _assert_sync_result_shape(bal_sync3)
+        assert bal_sync3["status"] == "ok"
+        assert len(bal_sync3["warnings"]) >= 1
+        bad_acct3 = _get_account(api, bad_acct1["id"])
+        assert len(bad_acct3["holdings"]) == 1
+        assert bad_acct3["holdings"][0]["id"] == bad_h_id
+        assert bad_acct3["holdings"][0]["asset"]["id"] == seeded_eur["id"]
+        assert bad_acct3["holdings"][0]["asset"]["is_unknown"] is False
+        assert bad_acct3["holdings"][0]["quantity"] == "-60"
+        null_acct3 = _get_account(api, null_acct1["id"])
+        assert [h["id"] for h in null_acct3["holdings"]] == [null_h_id]
+        assert null_acct3["holdings"][0]["asset"]["id"] == seeded_usd["id"]
+        assert null_acct3["holdings"][0]["quantity"] == "150"
+
+        # --- Cash securities ---
+        sec_tok = "access-sandbox-keep-sec"
+        fake.register_item(
+            public_token="pub-keep-sec",
+            access_token=sec_tok,
+            external_item_id="item-keep-sec",
+            products=["investments"],
+            available_products=["investments"],
+            accounts=[
+                _plaid_account(
+                    "keep-inv",
+                    "Keep Brokerage",
+                    plaid_type="investment",
+                    subtype="brokerage",
+                    current=5000.00,
+                    iso_currency_code="USD",
+                )
+            ],
+            securities=[
+                _plaid_security(
+                    "sec-keep-eur",
+                    name="Euro Sweep",
+                    ticker_symbol=None,
+                    plaid_type="cash",
+                    is_cash_equivalent=True,
+                    iso_currency_code="EUR",
+                ),
+                _plaid_security(
+                    "sec-keep-usd",
+                    name="Dollar Sweep",
+                    ticker_symbol=None,
+                    plaid_type="cash",
+                    is_cash_equivalent=True,
+                    iso_currency_code="USD",
+                ),
+            ],
+            holdings=[
+                _plaid_holding(
+                    "keep-inv", "sec-keep-eur", quantity=500.0, iso_currency_code="EUR"
+                ),
+                _plaid_holding(
+                    "keep-inv", "sec-keep-usd", quantity=200.0, iso_currency_code="USD"
+                ),
+            ],
+        )
+        fake.apply()
+
+        sec_ex = _exchange(api, "pub-keep-sec", initial_sync=True)
+        sec_item_id = sec_ex["item"]["id"]
+        assert sec_ex["sync"]["status"] == "ok"
+        assert sec_ex["sync"]["warnings"] == []
+        inv_id = sec_ex["item"]["accounts"][0]["account_id"]
+        inv1 = _get_account(api, inv_id)
+        inv1_by_sym = {h["asset"]["symbol"]: h for h in inv1["holdings"]}
+        assert set(inv1_by_sym) == {"EUR", "USD"}
+        assert inv1_by_sym["EUR"]["asset"]["id"] == seeded_eur["id"]
+        assert inv1_by_sym["EUR"]["quantity"] == "500"
+        assert inv1_by_sym["USD"]["asset"]["id"] == seeded_usd["id"]
+        assert inv1_by_sym["USD"]["quantity"] == "200"
+        eur_h_id = inv1_by_sym["EUR"]["id"]
+        usd_h_id = inv1_by_sym["USD"]["id"]
+
+        # Securities sync 2: the euro sweep stops reporting any currency.
+        for sec in fake.items[sec_tok]["securities"]:
+            if sec["security_id"] == "sec-keep-eur":
+                sec["iso_currency_code"] = None
+                sec["unofficial_currency_code"] = None
+        fake.items[sec_tok]["holdings"][0] = _plaid_holding(
+            "keep-inv",
+            "sec-keep-eur",
+            quantity=600.0,
+            iso_currency_code=None,
+            unofficial_currency_code=None,
+        )
+        fake.apply()
+
+        sec_sync2 = api.post(f"/api/plaid/items/{sec_item_id}/sync", json={}).json()
+        _assert_sync_result_shape(sec_sync2)
+        assert sec_sync2["status"] == "ok"
+        assert len(sec_sync2["warnings"]) >= 1
+        inv2 = _get_account(api, inv_id)
+        assert set(_holdings_by_id(inv2)) == {eur_h_id, usd_h_id}
+        eur2 = _holdings_by_id(inv2)[eur_h_id]
+        assert eur2["asset"]["id"] == seeded_eur["id"]
+        assert eur2["asset"]["is_unknown"] is False
+        assert eur2["quantity"] == "600"
+        assert _holdings_by_id(inv2)[usd_h_id]["quantity"] == "200"
+
+        # Securities sync 3: the euro sweep reports EUR again, the dollar sweep
+        # switches to an un-normalizable currency code.
+        for sec in fake.items[sec_tok]["securities"]:
+            if sec["security_id"] == "sec-keep-eur":
+                sec["iso_currency_code"] = "EUR"
+            elif sec["security_id"] == "sec-keep-usd":
+                sec["iso_currency_code"] = None
+                sec["unofficial_currency_code"] = "BAD CODE"
+        fake.items[sec_tok]["holdings"] = [
+            _plaid_holding(
+                "keep-inv", "sec-keep-eur", quantity=600.0, iso_currency_code="EUR"
+            ),
+            _plaid_holding(
+                "keep-inv",
+                "sec-keep-usd",
+                quantity=250.0,
+                iso_currency_code=None,
+                unofficial_currency_code="BAD CODE",
+            ),
+        ]
+        fake.apply()
+
+        sec_sync3 = api.post(f"/api/plaid/items/{sec_item_id}/sync", json={}).json()
+        _assert_sync_result_shape(sec_sync3)
+        assert sec_sync3["status"] == "ok"
+        assert len(sec_sync3["warnings"]) >= 1
+        inv3 = _get_account(api, inv_id)
+        assert set(_holdings_by_id(inv3)) == {eur_h_id, usd_h_id}
+        usd3 = _holdings_by_id(inv3)[usd_h_id]
+        assert usd3["asset"]["id"] == seeded_usd["id"]
+        assert usd3["asset"]["is_unknown"] is False
+        assert usd3["quantity"] == "250"
+        assert _holdings_by_id(inv3)[eur_h_id]["quantity"] == "600"
+
+
+# ---------------------------------------------------------------------------
+# 15. A Plaid link that moves to another holding closes the old Plaid holding
+# ---------------------------------------------------------------------------
+
+
+def _assert_closed_by_plaid(
+    api: httpx.Client,
+    account_id: int,
+    holding: dict[str, Any],
+    *,
+    synced_at: str,
+    prior_snapshots: int,
+) -> None:
+    assert holding["source"] == "plaid"
+    assert holding["quantity"] == "0"
+    assert holding["as_of"] == synced_at
+    snaps = _get_snapshots(api, account_id, holding["id"])
+    assert len(snaps) == prior_snapshots + 1
+    assert snaps[0]["quantity"] == "0"
+    assert snaps[0]["source"] == "plaid"
+    assert snaps[0]["note"] == "Position closed in Plaid sync"
+    assert snaps[0]["as_of"] == synced_at
+
+
+def test_sync_moved_plaid_link_closes_old_plaid_holding(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with _plaid_env(
+        tmp_path_factory,
+        seed_profile="realistic",
+        log_filename="plaid-moved-link.log",
+    ) as (_, api, fake):
+        seeded = _get_assets_by_symbol(api)
+        seeded_usd = seeded["USD"][0]
+        seeded_eur = seeded["EUR"][0]
+
+        tok = "access-sandbox-move"
+        fake.register_item(
+            public_token="pub-move",
+            access_token=tok,
+            external_item_id="item-move",
+            products=["transactions", "investments"],
+            available_products=["investments", "balance"],
+            accounts=[
+                # Balance switches from one real currency to another.
+                _plaid_account(
+                    "mv-real",
+                    "Move Real Currency",
+                    current=100.00,
+                    iso_currency_code="USD",
+                ),
+                # Balance starts as Unknown Currency; the user later adds a manual
+                # EUR holding, then Plaid starts reporting EUR.
+                _plaid_account(
+                    "mv-unk",
+                    "Move Unknown Currency",
+                    current=50.00,
+                    iso_currency_code=None,
+                    unofficial_currency_code=None,
+                ),
+                # Unknown cash security later resolves to an asset already held
+                # by another security on the same account.
+                _plaid_account(
+                    "mv-inv",
+                    "Move Brokerage",
+                    plaid_type="investment",
+                    subtype="brokerage",
+                    current=9999.00,
+                    iso_currency_code="USD",
+                ),
+            ],
+            securities=[
+                _plaid_security(
+                    "sec-mv-cur-usd",
+                    name="U S Dollar",
+                    ticker_symbol="CUR:USD",
+                    plaid_type="cash",
+                    is_cash_equivalent=True,
+                    iso_currency_code="USD",
+                ),
+                _plaid_security(
+                    "sec-mv-sweep",
+                    name="Mystery Sweep",
+                    ticker_symbol=None,
+                    plaid_type="cash",
+                    is_cash_equivalent=True,
+                    iso_currency_code=None,
+                    unofficial_currency_code=None,
+                ),
+            ],
+            holdings=[
+                _plaid_holding(
+                    "mv-inv", "sec-mv-cur-usd", quantity=100.0, iso_currency_code="USD"
+                ),
+                _plaid_holding(
+                    "mv-inv",
+                    "sec-mv-sweep",
+                    quantity=50.0,
+                    iso_currency_code=None,
+                    unofficial_currency_code=None,
+                ),
+            ],
+        )
+        fake.apply()
+
+        ex = _exchange(api, "pub-move", initial_sync=True)
+        item_id = ex["item"]["id"]
+        assert ex["sync"]["status"] == "ok"
+        accts = {
+            a["external_account_id"]: a["account_id"] for a in ex["item"]["accounts"]
+        }
+
+        real1 = _get_account(api, accts["mv-real"])
+        assert len(real1["holdings"]) == 1
+        old_real = real1["holdings"][0]
+        assert old_real["asset"]["id"] == seeded_usd["id"]
+        assert old_real["quantity"] == "100"
+
+        unk1 = _get_account(api, accts["mv-unk"])
+        assert len(unk1["holdings"]) == 1
+        old_unk = unk1["holdings"][0]
+        assert old_unk["asset"]["is_unknown"] is True
+        assert old_unk["quantity"] == "50"
+
+        inv1 = _get_account(api, accts["mv-inv"])
+        assert len(inv1["holdings"]) == 2
+        inv_usd = next(h for h in inv1["holdings"] if h["asset"]["symbol"] == "USD")
+        old_sweep = next(h for h in inv1["holdings"] if h["asset"]["is_unknown"])
+        assert inv_usd["quantity"] == "100"
+        assert old_sweep["quantity"] == "50"
+
+        manual_eur_resp = api.post(
+            f"/api/accounts/{unk1['id']}/holdings",
+            json={
+                "asset_id": seeded_eur["id"],
+                "quantity": "10",
+                "as_of": "2026-12-01T00:00:00Z",
+            },
+        )
+        assert manual_eur_resp.status_code == 201, manual_eur_resp.text
+        manual_eur_id = manual_eur_resp.json()["id"]
+
+        # Sync 2: every link moves to a different holding.
+        for acct in fake.items[tok]["accounts"]:
+            if acct["account_id"] == "mv-real":
+                acct["balances"]["iso_currency_code"] = "EUR"
+                acct["balances"]["current"] = 90.00
+            elif acct["account_id"] == "mv-unk":
+                acct["balances"]["iso_currency_code"] = "EUR"
+                acct["balances"]["current"] = 75.00
+        for sec in fake.items[tok]["securities"]:
+            if sec["security_id"] == "sec-mv-sweep":
+                sec["iso_currency_code"] = "USD"
+        fake.items[tok]["holdings"][1] = _plaid_holding(
+            "mv-inv", "sec-mv-sweep", quantity=50.0, iso_currency_code="USD"
+        )
+        fake.apply()
+
+        time.sleep(1.1)
+        sync2_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync2_resp.status_code == 200, sync2_resp.text
+        sync2 = sync2_resp.json()
+        _assert_sync_result_shape(sync2)
+        assert sync2["status"] == "ok"
+        synced_at = sync2["synced_at"]
+
+        # Real -> real: a new EUR Plaid holding, and the old USD holding is closed.
+        real2 = _get_account(api, real1["id"])
+        assert len(real2["holdings"]) == 2
+        real2_by_id = _holdings_by_id(real2)
+        _assert_closed_by_plaid(
+            api,
+            real1["id"],
+            real2_by_id[old_real["id"]],
+            synced_at=synced_at,
+            prior_snapshots=1,
+        )
+        new_real = next(h for h in real2["holdings"] if h["id"] != old_real["id"])
+        assert new_real["asset"]["id"] == seeded_eur["id"]
+        assert new_real["source"] == "plaid"
+        assert new_real["quantity"] == "90"
+        new_real_snaps = _get_snapshots(api, real1["id"], new_real["id"])
+        assert [s["quantity"] for s in new_real_snaps] == ["90"]
+
+        # Unknown -> existing manual EUR holding: the Unknown holding is closed.
+        unk2 = _get_account(api, unk1["id"])
+        assert set(_holdings_by_id(unk2)) == {old_unk["id"], manual_eur_id}
+        unk2_by_id = _holdings_by_id(unk2)
+        assert unk2_by_id[manual_eur_id]["asset"]["id"] == seeded_eur["id"]
+        assert unk2_by_id[manual_eur_id]["quantity"] == "75"
+        assert unk2_by_id[old_unk["id"]]["asset"]["id"] == old_unk["asset"]["id"]
+        _assert_closed_by_plaid(
+            api,
+            unk1["id"],
+            unk2_by_id[old_unk["id"]],
+            synced_at=synced_at,
+            prior_snapshots=1,
+        )
+
+        # Unknown cash security -> USD already held: quantities sum, old holding closed.
+        inv2 = _get_account(api, inv1["id"])
+        assert set(_holdings_by_id(inv2)) == {inv_usd["id"], old_sweep["id"]}
+        inv2_by_id = _holdings_by_id(inv2)
+        assert inv2_by_id[inv_usd["id"]]["asset"]["id"] == seeded_usd["id"]
+        assert inv2_by_id[inv_usd["id"]]["quantity"] == "150"
+        _assert_closed_by_plaid(
+            api,
+            inv1["id"],
+            inv2_by_id[old_sweep["id"]],
+            synced_at=synced_at,
+            prior_snapshots=1,
+        )
+
+        # A further unchanged sync does not close anything twice.
+        sync3 = api.post(f"/api/plaid/items/{item_id}/sync", json={}).json()
+        _assert_sync_result_shape(sync3)
+        assert sync3["status"] == "ok"
+        assert sync3["holdings_updated"] == 0
+        assert sync3["snapshots_created"] == 0
+        for account_id, holding_id in (
+            (real1["id"], old_real["id"]),
+            (unk1["id"], old_unk["id"]),
+            (inv1["id"], old_sweep["id"]),
+        ):
+            assert len(_get_snapshots(api, account_id, holding_id)) == 2
