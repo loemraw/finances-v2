@@ -7,12 +7,15 @@ from pathlib import Path
 import pytest
 from app import schemas as s
 from app.db import Base, build_engine, build_session_factory
-from app.ledger import install_ledger_triggers, ledger_commit
+from app.ledger import LedgerPatch, install_ledger_triggers, ledger_commit
 from app.models import (
     Account,
     AllocationEdge,
+    AllocationPool,
     Asset,
     AssetRate,
+    Fund,
+    FundExcludedAccount,
     Holding,
     HoldingSnapshot,
 )
@@ -22,7 +25,8 @@ from app.services.errors import ConflictError, DomainValidationError, NotFoundEr
 from app.services.fund_evaluation import evaluate, partition
 from app.services.system import get_health
 from pydantic import ValidationError
-from sqlalchemy import Connection, event
+from sqlalchemy import Connection, event, inspect, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 EARLY = "2025-01-01T00:00:00Z"
@@ -70,6 +74,101 @@ def db(tmp_path: Path) -> Iterator[Session]:
 
 def rules(*items: dict[str, object]) -> s.AllocationRulesIn:
     return s.AllocationRulesIn.model_validate({"rules": items})
+
+
+def test_untracked_writes_to_allocation_tables_are_rejected(db: Session) -> None:
+    untracked = [
+        f"INSERT INTO fund (name, created_at, updated_at) VALUES ('F', '{EARLY}', '{EARLY}')",
+        (
+            "INSERT INTO allocation_pool (name, created_at, updated_at) "
+            f"VALUES ('P', '{EARLY}', '{EARLY}')"
+        ),
+        f"INSERT INTO fund_excluded_account (account_id, created_at) VALUES (1, '{EARLY}')",
+        (
+            "INSERT INTO allocation_edge "
+            "(source_account_id, target_fund_id, rule_kind, created_at, updated_at) "
+            f"VALUES (1, 1, 'remainder', '{EARLY}', '{EARLY}')"
+        ),
+    ]
+    for stmt in untracked:
+        with pytest.raises(IntegrityError, match="requires an active ledger_commit"):
+            db.execute(text(stmt))
+        db.rollback()
+
+    # Tracked writes succeed and are captured on every allocation table.
+    now = {"created_at": EARLY, "updated_at": EARLY}
+    with ledger_commit(db, actor="test", reason="Populate graph"):
+        fund = Fund(name="Reserve", **now)
+        pool = AllocationPool(name="Hub", **now)
+        db.add_all([fund, pool])
+        db.flush()
+        db.add(FundExcludedAccount(account_id=1, created_at=EARLY))
+        db.add(
+            AllocationEdge(
+                source_pool_id=pool.id,
+                target_fund_id=fund.id,
+                rule_kind="remainder",
+                **now,
+            )
+        )
+    patched = set(db.scalars(select(LedgerPatch.table_name)).all())
+    assert {
+        "fund",
+        "allocation_pool",
+        "fund_excluded_account",
+        "allocation_edge",
+    } <= patched
+
+
+def test_allocation_schema_foreign_keys_checks_and_partial_indexes(db: Session) -> None:
+    insp = inspect(db.get_bind())
+    assert {
+        (fk["name"], fk["referred_table"])
+        for fk in insp.get_foreign_keys("allocation_edge")
+    } == {
+        ("fk_allocation_edge_source_account_id", "account"),
+        ("fk_allocation_edge_source_pool_id", "allocation_pool"),
+        ("fk_allocation_edge_target_pool_id", "allocation_pool"),
+        ("fk_allocation_edge_target_fund_id", "fund"),
+        ("fk_allocation_edge_asset_id", "asset"),
+    }
+    assert {fk["name"] for fk in insp.get_foreign_keys("fund_excluded_account")} == {
+        "fk_fund_excluded_account_account_id"
+    }
+    assert {c["name"] for c in insp.get_check_constraints("allocation_edge")} == {
+        "ck_allocation_edge_single_source",
+        "ck_allocation_edge_single_target",
+        "ck_allocation_edge_no_self_loop",
+        "ck_allocation_edge_note",
+        "ck_allocation_edge_rule",
+    }
+    for table in ("fund", "allocation_pool"):
+        assert {c["name"] for c in insp.get_check_constraints(table)} == {
+            f"ck_{table}_status",
+            f"ck_{table}_notes",
+        }
+    index_names = {
+        row[0]
+        for row in db.execute(
+            text(
+                "SELECT name FROM sqlite_master WHERE type = 'index' "
+                "AND tbl_name IN ('fund', 'allocation_pool', 'allocation_edge')"
+            )
+        )
+    }
+    assert {
+        "uq_fund_name_lower",
+        "uq_allocation_pool_name_lower",
+        "ix_allocation_edge_source_account_id",
+        "ix_allocation_edge_source_pool_id",
+        "ix_allocation_edge_target_pool_id",
+        "ix_allocation_edge_target_fund_id",
+        *(
+            f"uq_allocation_edge_{source}_{kind}"
+            for source in ("source_account_id", "source_pool_id")
+            for kind in ("asset", "fixed", "remainder")
+        ),
+    } == index_names
 
 
 def test_merge_waterfall_and_split(db: Session) -> None:

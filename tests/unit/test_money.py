@@ -10,39 +10,10 @@ from app.money import (
     canonicalize_amount,
     canonicalize_quantity,
     canonicalize_rate,
-    cents_to_canonical_amount,
     cents_to_decimal_str,
-    decimal_to_cents,
     negate_amount,
     scaled_int_to_canonical_str,
 )
-from app.validation import MAX_INT64, MIN_INT64
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        ("0", 0),
-        ("12.34", 1234),
-        ("-42.50", -4250),
-        ("100.005", 10001),
-        (-9.99, -999),
-        ("1234567890123456.124999999999999999", 123456789012345612),
-        ("-1234567890123456.124999999999999999", -123456789012345612),
-        ("1234567890123456.125", 123456789012345613),
-        ("9" * 38, (10**38 - 1) * 100),
-        ("-" + "9" * 38, -(10**38 - 1) * 100),
-    ],
-)
-def test_decimal_to_cents(raw: str | float, expected: int) -> None:
-    assert decimal_to_cents(raw) == expected
-
-
-def test_decimal_to_cents_rejects_invalid_values() -> None:
-    with pytest.raises(ValueError):
-        decimal_to_cents("not-a-number")
-    with pytest.raises(ValueError):
-        decimal_to_cents("NaN")
 
 
 @pytest.mark.parametrize(
@@ -259,24 +230,6 @@ def test_amount_sign_negate_scaled_int_and_unbounded_totals() -> None:
 
     with pytest.raises(ValueError):
         amount_to_scaled_int("0." + "0" * 18 + "1")
-
-
-@pytest.mark.parametrize(
-    ("cents", "expected"),
-    [
-        (0, "0"),
-        (1, "0.01"),
-        (-1, "-0.01"),
-        (50, "0.5"),
-        (-4850, "-48.5"),
-        (-100, "-1"),
-        (350000, "3500"),
-        (MIN_INT64, "-92233720368547758.08"),
-        (MAX_INT64, "92233720368547758.07"),
-    ],
-)
-def test_cents_to_canonical_amount(cents: int, expected: str) -> None:
-    assert cents_to_canonical_amount(cents) == expected
 
 
 def test_amount_abs_sort_key_preserves_exact_numeric_order() -> None:

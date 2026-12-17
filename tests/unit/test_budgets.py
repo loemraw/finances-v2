@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from decimal import localcontext
@@ -14,8 +15,10 @@ from app.models import (
     Account,
     Asset,
     BudgetAmount,
+    BudgetExcludedAccount,
     Category,
     CategoryGroup,
+    LedgerPatch,
     Transaction,
 )
 from app.schemas import (
@@ -43,7 +46,8 @@ from app.services import (
 )
 from app.services.errors import ConflictError, DomainValidationError, NotFoundError
 from pydantic import ValidationError
-from sqlalchemy import event, select
+from sqlalchemy import event, inspect, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 MONTH = "2028-02"
@@ -103,6 +107,87 @@ def february(usd: Session, monkeypatch: pytest.MonkeyPatch) -> Session:
     """A session whose category edits happen in MONTH."""
     monkeypatch.setattr(categories, "utc_now_iso", lambda: "2028-02-29T23:59:59Z")
     return usd
+
+
+def test_budget_schema_indexes_foreign_keys_and_checks(db: Session) -> None:
+    insp = inspect(db.get_bind())
+    assert {
+        (fk["name"], fk["referred_table"])
+        for fk in insp.get_foreign_keys("budget_amount")
+    } == {
+        ("fk_budget_amount_category_id", "category"),
+        ("fk_budget_amount_asset_id", "asset"),
+    }
+    assert [
+        (fk["name"], fk["referred_table"])
+        for fk in insp.get_foreign_keys("budget_excluded_account")
+    ] == [("fk_budget_excluded_account_account_id", "account")]
+    assert {
+        (index["name"], tuple(index["column_names"]), bool(index["unique"]))
+        for index in insp.get_indexes("budget_amount")
+    } == {
+        ("ix_budget_amount_cat_month", ("category_id", "month"), False),
+        ("ix_budget_amount_asset_id", ("asset_id",), False),
+    }
+    assert [
+        (unique["name"], unique["column_names"])
+        for unique in insp.get_unique_constraints("budget_amount")
+    ] == [("uq_budget_amount_cat_month_applies", ["category_id", "month", "applies"])]
+    assert {check["name"] for check in insp.get_check_constraints("budget_amount")} == {
+        "ck_budget_amount_month_fmt",
+        "ck_budget_amount_applies",
+        "ck_budget_amount_asset_with_amount",
+    }
+
+
+def test_budget_tables_enforce_the_ledger_and_their_constraints(db: Session) -> None:
+    target = {
+        "category_id": FOOD,
+        "month": MONTH,
+        "applies": "onward",
+        "amount": "123.4",
+        **STAMPS,
+    }
+    for row in (
+        BudgetExcludedAccount(account_id=1, created_at=NOW),
+        BudgetAmount(asset_id=USD, **target),
+    ):
+        db.add(row)
+        with pytest.raises(IntegrityError, match="requires an active ledger_commit"):
+            db.flush()
+        db.rollback()
+
+    with ledger_commit(db, actor="test", reason="Budget rows") as commit_id:
+        db.add(BudgetAmount(asset_id=USD, **target))
+        db.add(BudgetExcludedAccount(account_id=1, created_at=NOW))
+    patches = db.scalars(select(LedgerPatch).where(LedgerPatch.commit_id == commit_id))
+    assert {p.table_name: json.loads(p.after_json or "") for p in patches} == {
+        "budget_amount": {"id": 1, "asset_id": USD, **target},
+        "budget_excluded_account": {"account_id": 1, "created_at": NOW},
+    }
+
+    for changes, expected_error in (
+        ({}, "UNIQUE"),
+        ({"month": "2026-1"}, "ck_budget_amount_month_fmt"),
+        ({"applies": "past"}, "ck_budget_amount_applies"),
+        ({"applies": "this_month", "amount": None}, "asset_with_amount"),
+        ({"applies": "this_month", "asset_id": None}, "asset_with_amount"),
+        ({"applies": "this_month", "category_id": 999}, "FOREIGN KEY"),
+        ({"applies": "this_month", "asset_id": 999}, "FOREIGN KEY"),
+    ):
+        with (
+            pytest.raises(IntegrityError, match=expected_error),
+            ledger_commit(db, actor="test", reason="Rejected row"),
+        ):
+            db.add(BudgetAmount(**(target | {"asset_id": EUR} | changes)))
+
+    # Null in both columns is a valid row: the category is not budgeted.
+    with ledger_commit(db, actor="test", reason="Not budgeted"):
+        db.add(
+            BudgetAmount(
+                **(target | {"month": "2028-03", "amount": None}), asset_id=None
+            )
+        )
 
 
 def _onward(
