@@ -17,7 +17,15 @@ from .conftest import LiveStack, run_live_stack
 
 ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
-ASSET_KEYS = {"id", "name", "symbol", "notes", "created_at", "updated_at"}
+ASSET_KEYS = {
+    "id",
+    "name",
+    "symbol",
+    "is_unknown",
+    "notes",
+    "created_at",
+    "updated_at",
+}
 ACCOUNT_KEYS = {
     "id",
     "name",
@@ -95,6 +103,7 @@ def _assert_asset_shape(data: dict[str, Any]) -> None:
     assert isinstance(data["id"], int)
     assert isinstance(data["name"], str) and data["name"] != ""
     assert data["symbol"] is None or isinstance(data["symbol"], str)
+    assert isinstance(data["is_unknown"], bool)
     assert data["notes"] is None or isinstance(data["notes"], str)
     _assert_utc_timestamp(data["created_at"])
     _assert_utc_timestamp(data["updated_at"])

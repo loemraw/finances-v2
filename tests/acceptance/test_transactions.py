@@ -21,7 +21,15 @@ ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INT64_MIN = -(2**63)
 INT64_MAX = 2**63 - 1
 
-ASSET_KEYS = {"id", "name", "symbol", "notes", "created_at", "updated_at"}
+ASSET_KEYS = {
+    "id",
+    "name",
+    "symbol",
+    "is_unknown",
+    "notes",
+    "created_at",
+    "updated_at",
+}
 
 CATEGORY_KEYS = {
     "id",
@@ -180,6 +188,7 @@ def _assert_asset_shape(data: dict[str, Any]) -> None:
     assert _is_strict_int(data["id"])
     assert isinstance(data["name"], str) and data["name"] != ""
     assert data["symbol"] is None or isinstance(data["symbol"], str)
+    assert isinstance(data["is_unknown"], bool)
     assert data["notes"] is None or isinstance(data["notes"], str)
     _assert_utc_timestamp(data["created_at"])
     _assert_utc_timestamp(data["updated_at"])
