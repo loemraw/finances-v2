@@ -26,6 +26,7 @@ from app.schemas import (
     BudgetTargetFields,
     BudgetTargetIn,
     BudgetTargetsIn,
+    CategoryCreateIn,
     CategoryGroupUpdateIn,
     CategoryUpdateIn,
     MonthlyBudgetOut,
@@ -387,7 +388,6 @@ def test_an_archived_categorys_override_can_be_reverted(february: Session) -> No
 
 def test_invalid_entry_leaves_all_targets_and_history_intact(usd: Session) -> None:
     categories.update_category(usd, FUEL, ARCHIVE)
-    categories.update_category_group(usd, 4, ARCHIVE_GROUP)
     _set(usd, "2028-03", RENT, _onward("-200"))
     before = _head(usd)
     for key, item, error in [
@@ -396,7 +396,6 @@ def test_invalid_entry_leaves_all_targets_and_history_intact(usd: Session) -> No
         (FOOD, _onward("-20", UNKNOWN), DomainValidationError),
         (FUEL, _once("-20"), ConflictError),
         (FUEL, _once(None), ConflictError),
-        (FLIGHTS, _once("-20"), ConflictError),
         (404, _once("-20"), NotFoundError),
         (2**64, _once("-20"), NotFoundError),
     ]:
@@ -413,6 +412,7 @@ def test_moving_a_category_keeps_its_targets(usd: Session) -> None:
     moved = categories.update_category(usd, RENT, CategoryUpdateIn(group_id=2))
     assert moved.group_name == "Work"
     assert _stored(usd, RENT) == [(MONTH, "onward", "-500")]
+    categories.update_category(usd, FLIGHTS, ARCHIVE)
     categories.update_category_group(usd, 4, ARCHIVE_GROUP)
     with pytest.raises(ConflictError):
         categories.update_category(usd, RENT, CategoryUpdateIn(group_id=4))
@@ -548,44 +548,39 @@ def test_archiving_in_december_stops_in_january(
     assert _stored(usd, RENT)[-1] == ("2029-01", "onward", None)
 
 
-def test_archiving_a_group_stops_each_category_in_one_commit(february: Session) -> None:
-    budgets.set_targets(
-        february,
-        "2028-01",
-        {RENT: _onward("-5"), FOOD: _onward("-6"), PAY: _onward("7")},
-        reason="Plan",
-    )
-    with ledger_commit(february, actor="test", reason="Activity"):
-        _tx(february, "-1", FOOD)
+def test_a_group_with_an_active_category_cannot_be_archived(february: Session) -> None:
+    _set(february, MONTH, RENT, _onward("-5"))
+    categories.update_category(february, FOOD, ARCHIVE)
     before = _head(february)
-    categories.update_category_group(february, 1, ARCHIVE_GROUP)
-
-    head = system.list_ledger_commits(february)[0]
-    assert head.parent_id == before
-    assert {p.table_name for p in head.patches} == {"category_group", "budget_amount"}
-    assert _stored(february, RENT)[-1] == (MONTH, "onward", None)
-    assert _stored(february, FOOD)[-1] == ("2028-03", "onward", None)
-    assert _stored(february, PAY) == [("2028-01", "onward", "7")]
-
-    categories.update_category_group(
-        february, 1, CategoryGroupUpdateIn(status="active")
-    )
-    assert _resolved(february, "2028-03") == (None, "onward", MONTH)
-    assert _resolved(february, "2028-03", FOOD) == (None, "onward", "2028-03")
+    with pytest.raises(ConflictError, match="active categories"):
+        categories.update_category_group(
+            february, 1, CategoryGroupUpdateIn(name="Old", status="archived")
+        )
+    assert _head(february) == before
+    group = categories.get_category_group(february, 1)
+    assert (group.name, group.status, group.archived_at) == ("Home", "active", None)
+    assert _stored(february, RENT) == [(MONTH, "onward", "-5")]
 
 
-def test_archiving_a_group_includes_its_archived_categories(february: Session) -> None:
+def test_archiving_a_group_never_changes_a_budget(february: Session) -> None:
     _set(february, MONTH, RENT, _onward("-5"))
     with ledger_commit(february, actor="test", reason="Activity"):
         tx = _tx(february, "-1", RENT)
-    categories.update_category(february, RENT, ARCHIVE)
-    assert _resolved(february, MONTH)[0] == "-5"
+    for category in (RENT, FOOD):
+        categories.update_category(february, category, ARCHIVE)
+    stored = _stored(february, RENT)
+    assert stored == [(MONTH, "onward", "-5"), ("2028-03", "onward", None)]
 
-    # Without that activity, the group's archiving stops the category a month earlier.
+    # The stop month was set when the category was archived, even if its activity goes away.
     with ledger_commit(february, actor="test", reason="Delete activity"):
         tx.deleted_at = NOW
     categories.update_category_group(february, 1, ARCHIVE_GROUP)
-    assert _stored(february, RENT) == []
+    commit = system.list_ledger_commits(february)[0]
+    assert [patch.table_name for patch in commit.patches] == ["category_group"]
+    assert _stored(february, RENT) == stored
+
+    categories.update_category_group(february, 1, ARCHIVE_GROUP)
+    assert _head(february) == commit.id
 
 
 # ---------------------------------------------------------------------------
@@ -612,28 +607,53 @@ def test_archiving_clears_targets_set_meanwhile(february: Session) -> None:
         categories.update_category(february, RENT, ARCHIVE)
     assert _stored(february, RENT) == []
 
-    def move_in_with_target(other: Session) -> None:
-        categories.update_category(other, PAY, CategoryUpdateIn(group_id=4))
-        _set(other, "2028-04", PAY, _onward("5"))
 
-    with _during_next_write(february, move_in_with_target):
-        categories.update_category_group(february, 4, ARCHIVE_GROUP)
-    assert _stored(february, PAY) == []
-
-
-def test_category_edits_recheck_state_changed_meanwhile(february: Session) -> None:
-    _set(february, MONTH, RENT, _onward("-5"))
-    move = CategoryUpdateIn(group_id=4)
-    with (
-        _during_next_write(
-            february,
-            lambda other: categories.update_category_group(other, 4, ARCHIVE_GROUP),
+@pytest.mark.parametrize("group_archived_first", [True, False])
+@pytest.mark.parametrize(
+    "add_active_category",
+    [
+        pytest.param(
+            lambda db: categories.create_category(
+                db, CategoryCreateIn(group_id=4, name="Hotels")
+            ),
+            id="created",
         ),
-        pytest.raises(ConflictError),
-    ):
-        categories.update_category(february, RENT, move)
-    assert categories.get_category(february, RENT).group_id == 1
+        pytest.param(
+            lambda db: categories.update_category(
+                db, RENT, CategoryUpdateIn(group_id=4)
+            ),
+            id="moved in",
+        ),
+        pytest.param(
+            lambda db: categories.update_category(
+                db, FLIGHTS, CategoryUpdateIn(status="active")
+            ),
+            id="reactivated",
+        ),
+    ],
+)
+def test_an_archived_group_never_gains_an_active_category_meanwhile(
+    february: Session,
+    add_active_category: Callable[[Session], object],
+    group_archived_first: bool,
+) -> None:
+    def archive_group(db: Session) -> None:
+        categories.update_category_group(db, 4, ARCHIVE_GROUP)
 
+    categories.update_category(february, FLIGHTS, ARCHIVE)
+    first, second = add_active_category, archive_group
+    if group_archived_first:
+        first, second = second, first
+    with _during_next_write(february, first), pytest.raises(ConflictError):
+        second(february)
+
+    group = categories.get_category_group(february, 4)
+    active = [c.id for c in group.categories if c.status == "active"]
+    assert group.status == ("archived" if group_archived_first else "active")
+    assert len(active) == (0 if group_archived_first else 1)
+
+
+def test_group_rename_rejects_a_name_taken_meanwhile(february: Session) -> None:
     rename = CategoryGroupUpdateIn(name="Bills")
     with (
         _during_next_write(
@@ -767,9 +787,9 @@ def test_archived_categories_have_rows_only_with_a_target_or_activity(
         _tx(february, "9", FUEL)
         _tx(february, "-2", FLIGHTS)
         _tx(february, "-3", FUEL, day="2028-03-02")
-    categories.update_category_group(february, 1, ARCHIVE_GROUP)
-    for category in (FUEL, FLIGHTS, PAY):
+    for category in (RENT, FOOD, FUEL, FLIGHTS, PAY):
         categories.update_category(february, category, ARCHIVE)
+    categories.update_category_group(february, 1, ARCHIVE_GROUP)
 
     def rows(month: str) -> dict[int, tuple[str | None, str]]:
         report = budget_report.get_monthly_budget(february, month)

@@ -552,19 +552,33 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     assert [g["id"] for g in groups] == [g_first["id"], g_a["id"], g_b["id"]]
     assert [c["id"] for c in groups[0]["categories"]] == [c2["id"], c1["id"]]
 
-    # Archive c1 and g_b; verify include_archived filtering.
+    # A group with an active category can't be archived -> 409, zero commits.
+    commits_before = _commit_count(api_client)
     assert (
         api_client.patch(
-            f"/api/categories/{c1['id']}", json={"status": "archived"}
+            f"/api/category-groups/{g_b['id']}", json={"status": "archived"}
         ).status_code
-        == 200
+        == 409
     )
+    assert _commit_count(api_client) == commits_before
+
+    # Archive c1, c3 and then g_b; verify include_archived filtering.
+    for path in (
+        f"/api/categories/{c1['id']}",
+        f"/api/categories/{c3['id']}",
+        f"/api/category-groups/{g_b['id']}",
+    ):
+        assert api_client.patch(path, json={"status": "archived"}).status_code == 200
+
+    # Archiving an archived group again creates 0 commits.
+    commits_before = _commit_count(api_client)
     assert (
         api_client.patch(
             f"/api/category-groups/{g_b['id']}", json={"status": "archived"}
         ).status_code
         == 200
     )
+    assert _commit_count(api_client) == commits_before
 
     active_groups = api_client.get("/api/category-groups").json()
     assert [g["id"] for g in active_groups] == [g_first["id"], g_a["id"]]
@@ -578,7 +592,7 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     single_g = api_client.get(f"/api/category-groups/{g_first['id']}").json()
     assert [c["id"] for c in single_g["categories"]] == [c2["id"], c1["id"]]
 
-    # GET /api/categories omits archived categories AND categories in archived groups.
+    # GET /api/categories omits archived categories.
     active_cats = api_client.get("/api/categories").json()
     assert [c["id"] for c in active_cats] == [c2["id"]]
     all_cats = api_client.get("/api/categories?include_archived=true").json()
@@ -597,12 +611,6 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
             f"/api/categories/{c2['id']}", json={"group_id": g_b["id"]}
         ).status_code
         == 409
-    )
-    assert (
-        api_client.patch(
-            f"/api/categories/{c3['id']}", json={"status": "archived"}
-        ).status_code
-        == 200
     )
     assert (
         api_client.patch(

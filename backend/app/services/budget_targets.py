@@ -74,47 +74,44 @@ def resolve_targets(
     return targets
 
 
-def stop_targets(session: Session, category_ids: Collection[int], *, now: str) -> None:
-    """Clear archived categories' targets from their stop month on, inside a ledger_commit.
+def stop_targets(session: Session, category_id: int, *, now: str) -> None:
+    """Clear an archived category's targets from its stop month on, inside a ledger_commit.
 
     The stop month is the current one, or the next if the current one has counted transactions.
     """
     this_month = now[:7]
-    in_use = set(
-        session.scalars(
-            select(Transaction.category_id).where(
-                Transaction.category_id.in_(category_ids), *counted_in(this_month)
-            )
+    in_use = session.scalar(
+        select(Transaction.id)
+        .where(Transaction.category_id == category_id, *counted_in(this_month))
+        .limit(1)
+    )
+    stop = this_month if in_use is None else _next_month(this_month)
+    rows = session.execute(
+        select(BudgetAmount.month, BudgetAmount.applies, BudgetAmount.amount)
+        .where(BudgetAmount.category_id == category_id)
+        .order_by(BudgetAmount.month)
+    ).all()
+    baselines = {row.month: row.amount for row in rows if row.applies == "onward"}
+    earlier = [amount for month, amount in baselines.items() if month < stop]
+    carries_over = bool(earlier) and earlier[-1] is not None
+    still_budgeted = (carries_over and stop not in baselines) or any(
+        row.amount is not None for row in rows if row.month >= stop
+    )
+    if not still_budgeted:
+        return
+
+    session.execute(
+        delete(BudgetAmount).where(
+            BudgetAmount.category_id == category_id, BudgetAmount.month >= stop
         )
     )
-    for category_id in category_ids:
-        stop = _next_month(this_month) if category_id in in_use else this_month
-        rows = session.execute(
-            select(BudgetAmount.month, BudgetAmount.applies, BudgetAmount.amount)
-            .where(BudgetAmount.category_id == category_id)
-            .order_by(BudgetAmount.month)
-        ).all()
-        baselines = {row.month: row.amount for row in rows if row.applies == "onward"}
-        earlier = [amount for month, amount in baselines.items() if month < stop]
-        carries_over = bool(earlier) and earlier[-1] is not None
-        still_budgeted = (carries_over and stop not in baselines) or any(
-            row.amount is not None for row in rows if row.month >= stop
-        )
-        if not still_budgeted:
-            continue
-
-        session.execute(
-            delete(BudgetAmount).where(
-                BudgetAmount.category_id == category_id, BudgetAmount.month >= stop
+    if carries_over:
+        session.add(
+            BudgetAmount(
+                category_id=category_id,
+                month=stop,
+                applies="onward",
+                created_at=now,
+                updated_at=now,
             )
         )
-        if carries_over:
-            session.add(
-                BudgetAmount(
-                    category_id=category_id,
-                    month=stop,
-                    applies="onward",
-                    created_at=now,
-                    updated_at=now,
-                )
-            )

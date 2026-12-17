@@ -218,6 +218,8 @@ def _category_group_changes(
         )
         if dup is not None:
             raise ConflictError(f"Category group {changes['name']!r} already exists")
+    if changes.get("status") == "archived" and any(c.status == "active" for c in group.categories):
+        raise ConflictError(f"Category group {group_id} has active categories")
     return group, changes
 
 
@@ -236,12 +238,9 @@ def update_category_group(
             reason=payload.reason,
             metadata={"entity": "category_group", "category_group_id": group_id},
         ):
-            # Categories may have been added, or the name taken, since the check above.
+            # Active categories may have been added, or the name taken, since the check above.
             group, changes = _category_group_changes(session, group_id, payload)
-            now = utc_now_iso()
-            _apply_changes(group, changes, now=now)
-            if changes.get("status") == "archived":
-                stop_targets(session, sorted(c.id for c in group.categories), now=now)
+            _apply_changes(group, changes, now=utc_now_iso())
 
     return to_category_group_out(
         _load_category_group(session, group_id), include_archived_categories=True
@@ -283,16 +282,20 @@ def list_categories(
     return [to_category_out(cat) for cat in rows]
 
 
+def _require_active_group(session: Session, group_id: int) -> None:
+    if not in_int64_range(group_id):
+        raise NotFoundError(f"Category group {group_id} not found")
+    group = session.get(CategoryGroup, group_id, populate_existing=True)
+    if group is None:
+        raise NotFoundError(f"Category group {group_id} not found")
+    if group.status != "active":
+        raise ConflictError(f"Category group {group_id} is archived")
+
+
 def create_category(
     session: Session, payload: CategoryCreateIn, *, actor: str = "user"
 ) -> CategoryOut:
-    if not in_int64_range(payload.group_id):
-        raise NotFoundError(f"Category group {payload.group_id} not found")
-    group = session.get(CategoryGroup, payload.group_id)
-    if group is None:
-        raise NotFoundError(f"Category group {payload.group_id} not found")
-    if group.status != "active":
-        raise ConflictError(f"Category group {group.id} is archived")
+    _require_active_group(session, payload.group_id)
 
     dup = session.scalar(
         select(Category.id)
@@ -313,6 +316,8 @@ def create_category(
             reason=payload.reason,
             metadata={"entity": "category", "group_id": payload.group_id},
         ):
+            # The group may have been archived since the check above.
+            _require_active_group(session, payload.group_id)
             category = Category(
                 group_id=payload.group_id,
                 name=payload.name,
@@ -390,7 +395,7 @@ def update_category(
             now = utc_now_iso()
             _apply_changes(category, changes, now=now)
             if changes.get("status") == "archived":
-                stop_targets(session, [category_id], now=now)
+                stop_targets(session, category_id, now=now)
 
     return to_category_out(load_category(session, category_id))
 

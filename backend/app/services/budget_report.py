@@ -114,8 +114,11 @@ def _read_month(session: Session, month: str, quote_asset_id: int | None) -> Mon
         actual_amounts = []
         for category in categories:
             target = targets[category.id]
-            active = category.status == "active" and category.group.status == "active"
-            if not active and target.target_amount is None and category.id not in actuals:
+            if (
+                category.status == "archived"
+                and target.target_amount is None
+                and category.id not in actuals
+            ):
                 continue
             plan, total = plans[category.id], actuals[category.id]
             planned, actual = plan.rounded(), total.rounded()
