@@ -298,7 +298,6 @@ class AccountOut(BaseModel):
     mask: str | None
     status: AccountStatus
     archived_at: str | None
-    include_in_net_worth: bool
     notes: str | None
     created_at: str
     updated_at: str
@@ -311,7 +310,6 @@ class AccountCreateIn(BaseModel):
     name: NameStr
     institution_name: OptionalInstitutionStr = None
     mask: OptionalMaskStr = None
-    include_in_net_worth: StrictBool = True
     notes: OptionalNotesStr = None
     initial_holdings: list[InitialHoldingIn] = Field(default_factory=list)
     reason: ReasonStr = "Create manual account"
@@ -332,7 +330,6 @@ class AccountUpdateIn(BaseModel):
     name: NameStr | None = None
     institution_name: OptionalInstitutionStr = None
     mask: OptionalMaskStr = None
-    include_in_net_worth: StrictBool | None = None
     notes: OptionalNotesStr = None
     status: AccountStatus | None = None
     reason: ReasonStr = "Update account"
@@ -341,8 +338,6 @@ class AccountUpdateIn(BaseModel):
     def _reject_null_non_nullable(self) -> AccountUpdateIn:
         if "name" in self.model_fields_set and self.name is None:
             raise ValueError("name cannot be null")
-        if "include_in_net_worth" in self.model_fields_set and self.include_in_net_worth is None:
-            raise ValueError("include_in_net_worth cannot be null")
         if "status" in self.model_fields_set and self.status is None:
             raise ValueError("status cannot be null")
         return self
@@ -354,7 +349,6 @@ class CategoryOut(BaseModel):
     group_name: str
     group_kind: CategoryGroupKind
     name: str
-    exclude_from_totals: bool
     sort_order: int
     status: EntityStatus
     archived_at: str | None
@@ -405,7 +399,6 @@ class CategoryCreateIn(BaseModel):
 
     group_id: StrictInt
     name: CategoryNameStr
-    exclude_from_totals: StrictBool = False
     sort_order: Int64 = 0
     reason: ReasonStr = "Create category"
 
@@ -415,14 +408,13 @@ class CategoryUpdateIn(BaseModel):
 
     group_id: StrictInt | None = None
     name: CategoryNameStr | None = None
-    exclude_from_totals: StrictBool | None = None
     sort_order: Int64 | None = None
     status: EntityStatus | None = None
     reason: ReasonStr = "Update category"
 
     @model_validator(mode="after")
     def _reject_null_non_nullable(self) -> CategoryUpdateIn:
-        for field_name in ("group_id", "name", "exclude_from_totals", "sort_order", "status"):
+        for field_name in ("group_id", "name", "sort_order", "status"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null")
         return self
@@ -505,7 +497,7 @@ class AssetTotalsOut(BaseModel):
     net: str
     inflow: str
     outflow: str
-    excluded_net: str
+    transfer_net: str
 
 
 class TransactionListOut(BaseModel):
