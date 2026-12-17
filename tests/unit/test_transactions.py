@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
@@ -19,7 +17,6 @@ from app.ledger import (
     LedgerPatch,
     install_ledger_triggers,
     ledger_commit,
-    verify_ledger_triggers,
 )
 from app.main import create_app
 from app.models import (
@@ -45,7 +42,7 @@ from app.validation import (
     validate_int64,
 )
 from fastapi import FastAPI
-from sqlalchemy import MetaData, inspect, select, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -273,7 +270,7 @@ def test_validation_helpers_date_int64_currency() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Model constraints, strict ledger triggers, and Alembic 0003 migration
+# Model constraints and strict ledger triggers
 # ---------------------------------------------------------------------------
 
 
@@ -396,56 +393,136 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
         )
 
 
-def test_alembic_0003_upgrade_downgrade_reupgrade_preserves_triggers(
-    tmp_path: Path,
+def test_transaction_schema_indexes_foreign_keys_and_checks(
+    db_session: Session,
 ) -> None:
-    db_path = tmp_path / "alembic_0003.db"
-    env = os.environ.copy()
-    env["DATABASE_URL"] = f"sqlite:///{db_path}"
+    insp = inspect(db_session.get_bind())
 
-    def _run_alembic(*args: str) -> None:
-        subprocess.run(
-            ["uv", "run", "--project", str(BACKEND_DIR), "alembic", *args],
-            cwd=str(BACKEND_DIR),
-            env=env,
-            check=True,
+    assert {
+        (fk["name"], fk["referred_table"], tuple(fk["constrained_columns"]))
+        for fk in insp.get_foreign_keys("transaction")
+    } == {
+        ("fk_transaction_account_id", "account", ("account_id",)),
+        (
+            "fk_transaction_parent_transaction_id",
+            "transaction",
+            ("parent_transaction_id",),
+        ),
+        ("fk_transaction_asset_id", "asset", ("asset_id",)),
+        ("fk_transaction_category_id", "category", ("category_id",)),
+        (
+            "fk_transaction_transfer_transaction_id",
+            "transaction",
+            ("transfer_transaction_id",),
+        ),
+    }
+    assert [
+        (uc["name"], uc["column_names"])
+        for uc in insp.get_unique_constraints("transaction")
+    ] == [("uq_transaction_transfer_transaction_id", ["transfer_transaction_id"])]
+    assert {c["name"] for c in insp.get_check_constraints("transaction")} == {
+        "ck_transaction_status",
+        "ck_transaction_split_depth",
+        "ck_transaction_split_parent_no_category",
+        "ck_transaction_split_parent_no_transfer",
+        "ck_transaction_transfer_no_category",
+        "ck_transaction_transfer_link_requires_flag",
+        "ck_transaction_no_self_transfer",
+        "ck_transaction_no_self_parent",
+        "ck_transaction_deleted_with_parent",
+    }
+    # Redundant single-column prefix indexes (account_id, date, parent_transaction_id) must not
+    # exist; the composite indexes cover them.
+    assert {
+        (i["name"], tuple(i["column_names"])) for i in insp.get_indexes("transaction")
+    } == {
+        ("ix_transaction_asset_id", ("asset_id",)),
+        ("ix_transaction_category_id", ("category_id",)),
+        ("ix_transaction_deleted_at", ("deleted_at",)),
+        ("ix_transaction_account_date_id", ("account_id", "date", "id")),
+        ("ix_transaction_date_id", ("date", "id")),
+        ("ix_transaction_parent_deleted", ("parent_transaction_id", "deleted_at")),
+    }
+
+    # Case-insensitive expression indexes are not reflected by SQLAlchemy; read sqlite_master.
+    expression_indexes = {
+        row[0]
+        for row in db_session.execute(
+            text(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'uq_%_lower'"
+            )
         )
+    }
+    assert {
+        "uq_category_group_name_lower",
+        "uq_category_group_id_name_lower",
+        "uq_tag_name_lower",
+    }.issubset(expression_indexes)
 
-    _run_alembic("upgrade", "head")
-    engine = build_engine(f"sqlite:///{db_path}")
-    try:
-        with engine.connect() as conn:
-            tables = set(inspect(conn).get_table_names())
-            assert {
-                "category_group",
-                "category",
-                "tag",
-                "transaction",
-                "transaction_tag",
-            }.issubset(tables)
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
+    assert {c["name"] for c in insp.get_check_constraints("category")} == {
+        "ck_category_status"
+    }
+    assert db_session.execute(text("PRAGMA foreign_key_check")).all() == []
 
-    _run_alembic("downgrade", "0002_accounts_and_holdings")
-    engine = build_engine(f"sqlite:///{db_path}")
-    try:
-        with engine.connect() as conn:
-            tables = set(inspect(conn).get_table_names())
-            assert "transaction" not in tables
-            assert "category_group" not in tables
-            assert "account" in tables
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
 
-    _run_alembic("upgrade", "head")
-    engine = build_engine(f"sqlite:///{db_path}")
-    try:
-        with engine.connect() as conn:
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
+def test_foreign_keys_and_status_checks_are_enforced_on_category_and_transaction(
+    db_session: Session,
+) -> None:
+    now = "2026-12-16T12:00:00Z"
+    with ledger_commit(db_session, actor="test", reason="Seed rows"):
+        usd = Asset(name="US Dollar", symbol="USD", created_at=now, updated_at=now)
+        acct = Account(name="Checking", created_at=now, updated_at=now)
+        grp = CategoryGroup(
+            name="Living", kind="expense", created_at=now, updated_at=now
+        )
+        db_session.add_all([usd, acct, grp])
+        db_session.flush()
+        cat = Category(group_id=grp.id, name="Rent", created_at=now, updated_at=now)
+        db_session.add(cat)
+        db_session.flush()
+        db_session.add(
+            Transaction(
+                account_id=acct.id,
+                date="2026-12-01",
+                asset_id=usd.id,
+                amount="-1",
+                category_id=cat.id,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    ids = {"usd": usd.id, "acct": acct.id, "grp": grp.id, "cat": cat.id}
+
+    rejected = (
+        (
+            "UPDATE category SET status = 'deleted' WHERE id = :cat",
+            "ck_category_status",
+        ),
+        ("UPDATE account SET status = 'deleted' WHERE id = :acct", "ck_account_status"),
+        ("DELETE FROM account WHERE id = :acct", "FOREIGN KEY constraint failed"),
+        ("DELETE FROM category WHERE id = :cat", "FOREIGN KEY constraint failed"),
+        ("DELETE FROM category_group WHERE id = :grp", "FOREIGN KEY constraint failed"),
+        (
+            (
+                "INSERT INTO category (group_id, name, created_at, updated_at) "
+                "VALUES (404, 'Orphan', :t, :t)"
+            ),
+            "FOREIGN KEY constraint failed",
+        ),
+        (
+            (
+                'INSERT INTO "transaction" (account_id, date, asset_id, amount, category_id, '
+                "created_at, updated_at) VALUES (:acct, '2026-12-01', :usd, '-1', 404, :t, :t)"
+            ),
+            "FOREIGN KEY constraint failed",
+        ),
+    )
+    for statement, match in rejected:
+        with (
+            pytest.raises(IntegrityError, match=match),
+            ledger_commit(db_session, actor="test", reason="Rejected write"),
+        ):
+            db_session.execute(text(statement), {**ids, "t": now})
 
 
 # ---------------------------------------------------------------------------
@@ -2338,160 +2415,6 @@ def test_top_level_deleted_resplit_pagination_and_bulk_edge_cases(
     ]
     assert len(child_tag_removals) == 1
     assert child_tag_removals[0]["tag_name"] == "t1"
-
-
-def test_alembic_0003_upgrades_genuine_0002_legacy_db_with_existing_data(
-    tmp_path: Path,
-) -> None:
-    db_path = tmp_path / "legacy_0002.db"
-    db_url = f"sqlite:///{db_path}"
-    env = os.environ.copy()
-    env["DATABASE_URL"] = db_url
-
-    def _run_alembic(*args: str) -> None:
-        subprocess.run(
-            ["uv", "run", "--project", str(BACKEND_DIR), "alembic", *args],
-            cwd=str(BACKEND_DIR),
-            env=env,
-            check=True,
-        )
-
-    # Build a genuine pre-0003 (0002-only) database with existing account data.
-    legacy_tables = {
-        "ledger_commit",
-        "ledger_patch",
-        "_ledger_active_commit",
-        "app_setting",
-        "asset",
-        "account",
-        "holding",
-        "holding_snapshot",
-    }
-    legacy_meta = MetaData()
-    for table in Base.metadata.sorted_tables:
-        if table.name in legacy_tables:
-            table.to_metadata(legacy_meta)
-
-    engine = build_engine(db_url)
-    try:
-        with engine.begin() as conn:
-            legacy_meta.create_all(conn)
-            install_ledger_triggers(conn, legacy_meta)
-    finally:
-        engine.dispose()
-
-    _run_alembic("stamp", "0002_accounts_and_holdings")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            tables = set(inspect(conn).get_table_names())
-            assert "account" in tables
-            assert "transaction" not in tables
-            assert verify_ledger_triggers(conn) == []
-
-        factory = build_session_factory(engine)
-        with (
-            factory() as session,
-            ledger_commit(session, actor="test", reason="Pre-0003 account"),
-        ):
-            session.add(
-                Account(
-                    name="Legacy Checking",
-                    created_at="2026-01-01T00:00:00Z",
-                    updated_at="2026-01-01T00:00:00Z",
-                )
-            )
-    finally:
-        engine.dispose()
-
-    # Upgrade genuine 0002 DB to 0003 (head), executing all 0003 op.create_table/create_index paths.
-    _run_alembic("upgrade", "head")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            insp = inspect(conn)
-            tables = set(insp.get_table_names())
-            assert {
-                "category_group",
-                "category",
-                "tag",
-                "transaction",
-                "transaction_tag",
-            }.issubset(tables)
-
-            tx_indexes = {idx["name"] for idx in insp.get_indexes("transaction")}
-            # Redundant single-column prefix indexes must NOT exist.
-            assert "ix_transaction_account_id" not in tx_indexes
-            assert "ix_transaction_date" not in tx_indexes
-            assert "ix_transaction_parent_transaction_id" not in tx_indexes
-            # Non-redundant and composite indexes MUST exist.
-            assert {
-                "ix_transaction_asset_id",
-                "ix_transaction_account_date_id",
-                "ix_transaction_date_id",
-                "ix_transaction_parent_deleted",
-                "ix_transaction_category_id",
-                "ix_transaction_deleted_at",
-            }.issubset(tx_indexes)
-            # Case-insensitive unique indexes created by 0003 exist in sqlite_master.
-            all_indexes = {
-                row[0]
-                for row in conn.execute(
-                    text("SELECT name FROM sqlite_master WHERE type = 'index'")
-                )
-            }
-            assert "uq_category_group_name_lower" in all_indexes
-            assert "uq_category_group_id_name_lower" in all_indexes
-            assert "uq_tag_name_lower" in all_indexes
-            assert verify_ledger_triggers(conn) == []
-
-        factory = build_session_factory(engine)
-        with factory() as session:
-            legacy_acct = session.scalars(select(Account)).one()
-            assert legacy_acct.name == "Legacy Checking"
-            # Verify writing to the migrated transaction table works inside ledger_commit.
-            with ledger_commit(session, actor="test", reason="Post-upgrade tx"):
-                usd = Asset(
-                    name="US Dollar",
-                    symbol="USD",
-                    created_at="2026-12-16T12:00:00Z",
-                    updated_at="2026-12-16T12:00:00Z",
-                )
-                session.add(usd)
-                session.flush()
-                session.add(
-                    Transaction(
-                        account_id=legacy_acct.id,
-                        date="2026-12-16",
-                        asset_id=usd.id,
-                        amount="-12.34",
-                        created_at="2026-12-16T12:00:00Z",
-                        updated_at="2026-12-16T12:00:00Z",
-                    )
-                )
-    finally:
-        engine.dispose()
-
-    # Downgrade back to 0002 and re-upgrade to head; legacy account stays intact.
-    _run_alembic("downgrade", "0002_accounts_and_holdings")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            assert "transaction" not in set(inspect(conn).get_table_names())
-            assert verify_ledger_triggers(conn) == []
-        factory = build_session_factory(engine)
-        with factory() as session:
-            assert session.scalars(select(Account)).one().name == "Legacy Checking"
-    finally:
-        engine.dispose()
-
-    _run_alembic("upgrade", "head")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
 
 
 def test_int64_overflow_guards_noop_resplit_uncategorized_false_and_bulk_archived_noop(

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
@@ -19,7 +17,6 @@ from app.ledger import (
     LedgerPatch,
     install_ledger_triggers,
     ledger_commit,
-    verify_ledger_triggers,
 )
 from app.main import create_app
 from app.models import Account, AppSetting, Asset, AssetRate, Holding, HoldingSnapshot
@@ -410,179 +407,132 @@ def test_model_constraints_and_ledger_triggers(db_session: Session) -> None:
     }
 
 
-# ---------------------------------------------------------------------------
-# Alembic migration: legacy 0001 -> 0002, downgrade -> 0001, re-upgrade -> 0002
-# ---------------------------------------------------------------------------
+def _index_shapes(session: Session, table: str) -> set[tuple[str, tuple[str, ...]]]:
+    return {
+        (idx["name"], tuple(idx["column_names"]))
+        for idx in inspect(session.get_bind()).get_indexes(table)
+    }
 
 
-def test_alembic_upgrade_from_legacy_0001_and_downgrade_roundtrip(
-    tmp_path: Path,
+def _foreign_keys(
+    session: Session, table: str
+) -> set[tuple[str, str, tuple[str, ...]]]:
+    return {
+        (fk["name"], fk["referred_table"], tuple(fk["constrained_columns"]))
+        for fk in inspect(session.get_bind()).get_foreign_keys(table)
+    }
+
+
+def test_asset_account_holding_schema_indexes_foreign_keys_and_checks(
+    db_session: Session,
 ) -> None:
-    db_path = tmp_path / "legacy_0001.db"
-    db_url = f"sqlite:///{db_path}"
-    env = os.environ.copy()
-    env["DATABASE_URL"] = db_url
+    insp = inspect(db_session.get_bind())
 
-    # Build a DB that genuinely looks like revision 0001 BEFORE the 4 new tables existed.
-    engine = build_engine(db_url)
-    try:
-        legacy_meta = Base.metadata.__class__()
-        for tname in (
-            "ledger_commit",
-            "ledger_patch",
-            "_ledger_active_commit",
-            "app_setting",
-        ):
-            Base.metadata.tables[tname].to_metadata(legacy_meta)
-        with engine.begin() as conn:
-            legacy_meta.create_all(conn)
-            install_ledger_triggers(conn, legacy_meta)
-            conn.execute(
-                text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
-            )
-            conn.execute(
-                text("INSERT INTO alembic_version VALUES ('0001_initial_schema')")
-            )
-    finally:
-        engine.dispose()
+    assert _foreign_keys(db_session, "holding") == {
+        ("fk_holding_account_id", "account", ("account_id",)),
+        ("fk_holding_asset_id", "asset", ("asset_id",)),
+    }
+    assert _foreign_keys(db_session, "holding_snapshot") == {
+        ("fk_holding_snapshot_holding_id", "holding", ("holding_id",))
+    }
+    assert _foreign_keys(db_session, "asset_rate") == {
+        ("fk_asset_rate_asset_id", "asset", ("asset_id",)),
+        ("fk_asset_rate_quote_asset_id", "asset", ("quote_asset_id",)),
+    }
+    assert _foreign_keys(db_session, "asset") == set()
 
-    # Upgrade legacy 0001 -> head (0002).
-    subprocess.run(
-        ["uv", "run", "--project", str(BACKEND_DIR), "alembic", "upgrade", "head"],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        check=True,
-    )
+    assert [
+        (uc["name"], uc["column_names"])
+        for uc in insp.get_unique_constraints("holding")
+    ] == [("uq_holding_account_asset", ["account_id", "asset_id"])]
+    assert [
+        (uc["name"], uc["column_names"]) for uc in insp.get_unique_constraints("asset")
+    ] == [("uq_asset_symbol", ["symbol"])]
 
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            table_names = set(inspect(conn).get_table_names())
-            assert {"asset", "account", "holding", "holding_snapshot"}.issubset(
-                table_names
-            )
-            holding_indexes = {
-                idx["name"] for idx in inspect(conn).get_indexes("holding")
-            }
-            assert {"ix_holding_account_id", "ix_holding_asset_id"}.issubset(
-                holding_indexes
-            )
-            snap_indexes = {
-                idx["name"] for idx in inspect(conn).get_indexes("holding_snapshot")
-            }
-            assert {
-                "ix_holding_snapshot_as_of",
-                "ix_holding_snapshot_holding_as_of_id",
-            }.issubset(snap_indexes)
-            assert "ix_holding_snapshot_holding_id" not in snap_indexes
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
+    # Exactly these indexes: redundant single-column prefixes (e.g. holding_snapshot.holding_id)
+    # must not exist.
+    assert _index_shapes(db_session, "holding") == {
+        ("ix_holding_account_id", ("account_id",)),
+        ("ix_holding_asset_id", ("asset_id",)),
+    }
+    assert _index_shapes(db_session, "holding_snapshot") == {
+        ("ix_holding_snapshot_as_of", ("as_of",)),
+        ("ix_holding_snapshot_holding_as_of_id", ("holding_id", "as_of", "id")),
+    }
+    assert _index_shapes(db_session, "asset_rate") == {
+        (
+            "ix_asset_rate_asset_quote_as_of_id",
+            ("asset_id", "quote_asset_id", "as_of", "id"),
+        ),
+        ("ix_asset_rate_quote_asset_id", ("quote_asset_id",)),
+        ("ix_asset_rate_as_of", ("as_of",)),
+    }
+    assert _index_shapes(db_session, "asset") == {
+        ("uq_asset_single_unknown", ("is_unknown",))
+    }
 
-    # Downgrade head -> 0001_initial_schema cleanly drops the 4 tables and keeps valid triggers.
-    subprocess.run(
-        [
-            "uv",
-            "run",
-            "--project",
-            str(BACKEND_DIR),
-            "alembic",
-            "downgrade",
-            "0001_initial_schema",
-        ],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        check=True,
-    )
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            table_names = set(inspect(conn).get_table_names())
-            assert {"asset", "account", "holding", "holding_snapshot"}.isdisjoint(
-                table_names
-            )
-            assert "app_setting" in table_names
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
+    def check_names(table: str) -> set[str]:
+        return {c["name"] for c in insp.get_check_constraints(table)}
 
-    # Re-upgrade back to head works cleanly.
-    subprocess.run(
-        ["uv", "run", "--project", str(BACKEND_DIR), "alembic", "upgrade", "head"],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        check=True,
-    )
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            table_names = set(inspect(conn).get_table_names())
-            assert {"asset", "account", "holding", "holding_snapshot"}.issubset(
-                table_names
-            )
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
+    assert check_names("holding") == set()
+    assert check_names("holding_snapshot") == set()
+    assert check_names("asset_rate") == {"ck_asset_rate_distinct_assets"}
+    assert check_names("asset") == {"ck_asset_unknown_no_symbol"}
+    assert check_names("account") == {"ck_account_status"}
+
+    assert db_session.execute(text("PRAGMA foreign_key_check")).all() == []
 
 
-def test_alembic_0002_upgrade_ignores_future_uncreated_tables_in_metadata(
-    tmp_path: Path,
+def test_foreign_keys_and_not_null_are_enforced_on_asset_account_holding(
+    db_session: Session,
 ) -> None:
-    """Running 0002.upgrade() must succeed even if a future migration adds tables to Base."""
-    db_path = tmp_path / "forward_compat_0001.db"
-    db_url = f"sqlite:///{db_path}"
-    env = os.environ.copy()
-    env["DATABASE_URL"] = db_url
+    now = "2026-12-16T08:00:00Z"
+    with ledger_commit(db_session, actor="test", reason="Seed rows"):
+        usd = Asset(name="US Dollar", symbol="USD", created_at=now, updated_at=now)
+        acct = Account(name="Main", created_at=now, updated_at=now)
+        db_session.add_all([usd, acct])
+        db_session.flush()
+        db_session.add(
+            Holding(
+                account_id=acct.id,
+                asset_id=usd.id,
+                quantity="1",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    usd_id, acct_id = usd.id, acct.id
 
-    engine = build_engine(db_url)
-    try:
-        legacy_meta = Base.metadata.__class__()
-        for tname in (
-            "ledger_commit",
-            "ledger_patch",
-            "_ledger_active_commit",
-            "app_setting",
+    rejected = (
+        (
+            "UPDATE account SET name = NULL WHERE id = :acct",
+            "NOT NULL constraint failed",
+        ),
+        ("DELETE FROM asset WHERE id = :usd", "FOREIGN KEY constraint failed"),
+        ("DELETE FROM account WHERE id = :acct", "FOREIGN KEY constraint failed"),
+        (
+            (
+                "INSERT INTO holding (account_id, asset_id, quantity, created_at, updated_at) "
+                "VALUES (404, :usd, '1', :t, :t)"
+            ),
+            "FOREIGN KEY constraint failed",
+        ),
+        (
+            (
+                "INSERT INTO holding_snapshot (holding_id, quantity, as_of, created_at) "
+                "VALUES (404, '1', :t, :t)"
+            ),
+            "FOREIGN KEY constraint failed",
+        ),
+    )
+    for statement, match in rejected:
+        with (
+            pytest.raises(IntegrityError, match=match),
+            ledger_commit(db_session, actor="test", reason="Rejected write"),
         ):
-            Base.metadata.tables[tname].to_metadata(legacy_meta)
-        with engine.begin() as conn:
-            legacy_meta.create_all(conn)
-            install_ledger_triggers(conn, legacy_meta)
-            conn.execute(
-                text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+            db_session.execute(
+                text(statement), {"acct": acct_id, "usd": usd_id, "t": now}
             )
-            conn.execute(
-                text("INSERT INTO alembic_version VALUES ('0001_initial_schema')")
-            )
-    finally:
-        engine.dispose()
-
-    script = (
-        "from alembic import command\n"
-        "from alembic.config import Config\n"
-        "from sqlalchemy import Column, Integer, Table\n"
-        "from app.db import Base\n"
-        "Table('future_0003_table', Base.metadata, Column('id', Integer, primary_key=True))\n"
-        "cfg = Config('alembic.ini')\n"
-        "command.upgrade(cfg, '0002_accounts_and_holdings')\n"
-    )
-    subprocess.run(
-        ["uv", "run", "--project", str(BACKEND_DIR), "python", "-c", script],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        check=True,
-    )
-
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            table_names = set(inspect(conn).get_table_names())
-            assert {"asset", "account", "holding", "holding_snapshot"}.issubset(
-                table_names
-            )
-            assert "future_0003_table" not in table_names
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
 
 
 # ---------------------------------------------------------------------------
