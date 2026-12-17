@@ -1,4 +1,4 @@
-"""HTTP endpoints for monthly expense budgets and account inclusion."""
+"""HTTP endpoints for monthly budgets, their targets, and account inclusion."""
 
 from __future__ import annotations
 

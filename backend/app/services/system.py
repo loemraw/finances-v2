@@ -58,9 +58,9 @@ def _canonical_setting_value(session: Session, key: str, value: str) -> str:
 
 
 def find_base_asset_id(session: Session) -> int | None:
-    """Return the base asset if configured, including for optional conversion paths."""
-    setting = session.get(AppSetting, BASE_ASSET_ID_KEY)
-    return _parse_base_asset_id(setting.value) if setting is not None else None
+    """Return the stored base reporting asset ID, or None when unset."""
+    value = session.scalar(select(AppSetting.value).where(AppSetting.key == BASE_ASSET_ID_KEY))
+    return _parse_base_asset_id(value) if value is not None else None
 
 
 def get_base_asset_id(session: Session, *, explicit_field: str = "quote_asset_id") -> int:

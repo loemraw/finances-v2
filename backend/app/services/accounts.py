@@ -197,19 +197,6 @@ def ensure_unknown_asset(
     return to_asset_out(asset), True
 
 
-def require_assets(session: Session, requested_asset_ids: list[int]) -> None:
-    if requested_asset_ids:
-        for asset_id in requested_asset_ids:
-            if not _in_int64_range(asset_id):
-                raise NotFoundError(f"Asset {asset_id} not found")
-        existing_asset_ids = set(
-            session.scalars(select(Asset.id).where(Asset.id.in_(requested_asset_ids))).all()
-        )
-        for asset_id in requested_asset_ids:
-            if asset_id not in existing_asset_ids:
-                raise NotFoundError(f"Asset {asset_id} not found")
-
-
 def load_account(session: Session, account_id: int) -> Account:
     if not _in_int64_range(account_id):
         raise NotFoundError(f"Account {account_id} not found")
@@ -384,7 +371,16 @@ def create_account(
     if len(set(requested_asset_ids)) != len(requested_asset_ids):
         raise DomainValidationError("Duplicate asset_id in initial_holdings")
 
-    require_assets(session, requested_asset_ids)
+    if requested_asset_ids:
+        for asset_id in requested_asset_ids:
+            if not _in_int64_range(asset_id):
+                raise NotFoundError(f"Asset {asset_id} not found")
+        existing_asset_ids = set(
+            session.scalars(select(Asset.id).where(Asset.id.in_(requested_asset_ids))).all()
+        )
+        for asset_id in requested_asset_ids:
+            if asset_id not in existing_asset_ids:
+                raise NotFoundError(f"Asset {asset_id} not found")
 
     now = utc_now_iso()
     with ledger_commit(

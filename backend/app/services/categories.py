@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from ..ledger import ledger_commit, serialized_ledger_write
-from ..models import BudgetAmount, Category, CategoryGroup, Tag
+from ..ledger import ledger_commit
+from ..models import Category, CategoryGroup, Tag
 from ..schemas import (
     CategoryCreateIn,
     CategoryGroupCreateIn,
-    CategoryGroupKind,
     CategoryGroupOut,
     CategoryGroupUpdateIn,
     CategoryOut,
@@ -24,6 +23,7 @@ from ..schemas import (
     TagUpdateIn,
 )
 from ..validation import in_int64_range, utc_now_iso
+from .budget_targets import stop_targets
 from .errors import ConflictError, NotFoundError
 
 
@@ -36,7 +36,6 @@ def to_category_out(category: Category) -> CategoryOut:
         id=category.id,
         group_id=category.group_id,
         group_name=category.group.name,
-        group_kind=cast(CategoryGroupKind, category.group.kind),
         name=category.name,
         sort_order=category.sort_order,
         status=cast(EntityStatus, category.status),
@@ -58,7 +57,6 @@ def to_category_group_out(
     return CategoryGroupOut(
         id=group.id,
         name=group.name,
-        kind=cast(CategoryGroupKind, group.kind),
         sort_order=group.sort_order,
         status=cast(EntityStatus, group.status),
         archived_at=group.archived_at,
@@ -128,12 +126,6 @@ def require_active_category(category: Category) -> None:
         raise ConflictError(f"Category group {category.group_id} is archived")
 
 
-def _require_no_budget_targets(session: Session, category_ids: list[int]) -> None:
-    targets = select(BudgetAmount.id).where(BudgetAmount.category_id.in_(category_ids))
-    if session.scalar(targets.exists().select()):
-        raise ConflictError("Categories with budget targets cannot become income categories")
-
-
 def list_category_groups(
     session: Session, *, include_archived: bool = False
 ) -> list[CategoryGroupOut]:
@@ -176,7 +168,6 @@ def create_category_group(
         ):
             group = CategoryGroup(
                 name=payload.name,
-                kind=payload.kind,
                 sort_order=payload.sort_order,
                 status="active",
                 archived_at=None,
@@ -201,7 +192,35 @@ def get_category_group(session: Session, group_id: int) -> CategoryGroupOut:
     )
 
 
-@serialized_ledger_write
+def _apply_changes(node: Category | CategoryGroup, changes: dict[str, Any], *, now: str) -> None:
+    for field, value in changes.items():
+        setattr(node, field, value)
+    if "status" in changes:
+        node.archived_at = now if node.status == "archived" else None
+    node.updated_at = now
+
+
+def _category_group_changes(
+    session: Session, group_id: int, payload: CategoryGroupUpdateIn
+) -> tuple[CategoryGroup, dict[str, Any]]:
+    """Validate payload against the stored group; return the group and the fields that differ."""
+    group = _load_category_group(session, group_id)
+    requested = payload.model_dump(exclude_unset=True, exclude={"reason"})
+    changes = {field: v for field, v in requested.items() if v != getattr(group, field)}
+    if "name" in changes:
+        dup = session.scalar(
+            select(CategoryGroup.id)
+            .where(
+                func.lower(CategoryGroup.name) == func.lower(changes["name"]),
+                CategoryGroup.id != group_id,
+            )
+            .limit(1)
+        )
+        if dup is not None:
+            raise ConflictError(f"Category group {changes['name']!r} already exists")
+    return group, changes
+
+
 def update_category_group(
     session: Session,
     group_id: int,
@@ -209,72 +228,20 @@ def update_category_group(
     *,
     actor: str = "user",
 ) -> CategoryGroupOut:
-    group = _load_category_group(session, group_id)
-
-    next_name = (
-        payload.name
-        if "name" in payload.model_fields_set and payload.name is not None
-        else group.name
-    )
-    next_kind = (
-        payload.kind
-        if "kind" in payload.model_fields_set and payload.kind is not None
-        else group.kind
-    )
-    next_sort_order = (
-        payload.sort_order
-        if "sort_order" in payload.model_fields_set and payload.sort_order is not None
-        else group.sort_order
-    )
-    next_status = (
-        payload.status
-        if "status" in payload.model_fields_set and payload.status is not None
-        else group.status
-    )
-
-    if group.kind == "expense" and next_kind == "income":
-        _require_no_budget_targets(session, [category.id for category in group.categories])
-
-    if next_name != group.name:
-        dup = session.scalar(
-            select(CategoryGroup.id)
-            .where(
-                func.lower(CategoryGroup.name) == func.lower(next_name),
-                CategoryGroup.id != group_id,
-            )
-            .limit(1)
-        )
-        if dup is not None:
-            raise ConflictError(f"Category group {next_name!r} already exists")
-
-    changed = (
-        next_name != group.name
-        or next_kind != group.kind
-        or next_sort_order != group.sort_order
-        or next_status != group.status
-    )
-    if not changed:
-        return to_category_group_out(group, include_archived_categories=True)
-
-    try:
+    _, changes = _category_group_changes(session, group_id, payload)
+    if changes:
         with ledger_commit(
             session,
             actor=actor,
             reason=payload.reason,
             metadata={"entity": "category_group", "category_group_id": group_id},
         ):
+            # Categories may have been added, or the name taken, since the check above.
+            group, changes = _category_group_changes(session, group_id, payload)
             now = utc_now_iso()
-            group.name = next_name
-            group.kind = next_kind
-            group.sort_order = next_sort_order
-            if next_status != group.status:
-                group.status = next_status
-                group.archived_at = now if next_status == "archived" else None
-            group.updated_at = now
-    except IntegrityError as exc:
-        if _is_unique_violation(exc):
-            raise ConflictError(f"Category group {next_name!r} already exists") from exc
-        raise
+            _apply_changes(group, changes, now=now)
+            if changes.get("status") == "archived":
+                stop_targets(session, sorted(c.id for c in group.categories), now=now)
 
     return to_category_group_out(
         _load_category_group(session, group_id), include_archived_categories=True
@@ -371,7 +338,38 @@ def get_category(session: Session, category_id: int) -> CategoryOut:
     return to_category_out(load_category(session, category_id))
 
 
-@serialized_ledger_write
+def _category_changes(
+    session: Session, category_id: int, payload: CategoryUpdateIn
+) -> tuple[Category, dict[str, Any]]:
+    """Validate payload against the stored category; return it and the fields that differ."""
+    category = load_category(session, category_id)
+    requested = payload.model_dump(exclude_unset=True, exclude={"reason"})
+    changes = {field: v for field, v in requested.items() if v != getattr(category, field)}
+
+    group = category.group
+    if "group_id" in changes:
+        group = _load_category_group(session, changes["group_id"])
+        if group.status != "active":
+            raise ConflictError(f"Cannot move category into archived group {group.id}")
+    if changes.get("status") == "active" and group.status != "active":
+        raise ConflictError(f"Cannot activate category while its group {group.id} is archived")
+
+    if "group_id" in changes or "name" in changes:
+        next_name = changes.get("name", category.name)
+        dup = session.scalar(
+            select(Category.id)
+            .where(
+                Category.group_id == group.id,
+                func.lower(Category.name) == func.lower(next_name),
+                Category.id != category_id,
+            )
+            .limit(1)
+        )
+        if dup is not None:
+            raise ConflictError(f"Category {next_name!r} already exists in group {group.id}")
+    return category, changes
+
+
 def update_category(
     session: Session,
     category_id: int,
@@ -379,90 +377,20 @@ def update_category(
     *,
     actor: str = "user",
 ) -> CategoryOut:
-    category = load_category(session, category_id)
-
-    next_group_id = (
-        payload.group_id
-        if "group_id" in payload.model_fields_set and payload.group_id is not None
-        else category.group_id
-    )
-    next_name = (
-        payload.name
-        if "name" in payload.model_fields_set and payload.name is not None
-        else category.name
-    )
-    next_sort_order = (
-        payload.sort_order
-        if "sort_order" in payload.model_fields_set and payload.sort_order is not None
-        else category.sort_order
-    )
-    next_status = (
-        payload.status
-        if "status" in payload.model_fields_set and payload.status is not None
-        else category.status
-    )
-
-    if next_group_id != category.group_id:
-        if not in_int64_range(next_group_id):
-            raise NotFoundError(f"Category group {next_group_id} not found")
-        target_group = session.get(CategoryGroup, next_group_id)
-        if target_group is None:
-            raise NotFoundError(f"Category group {next_group_id} not found")
-        if target_group.status != "active":
-            raise ConflictError(f"Cannot move category into archived group {next_group_id}")
-        if category.group.kind == "expense" and target_group.kind == "income":
-            _require_no_budget_targets(session, [category_id])
-    else:
-        target_group = category.group
-
-    if next_status == "active" and category.status != "active" and target_group.status != "active":
-        raise ConflictError(
-            f"Cannot activate category while its group {target_group.id} is archived"
-        )
-
-    if next_group_id != category.group_id or next_name != category.name:
-        dup = session.scalar(
-            select(Category.id)
-            .where(
-                Category.group_id == next_group_id,
-                func.lower(Category.name) == func.lower(next_name),
-                Category.id != category_id,
-            )
-            .limit(1)
-        )
-        if dup is not None:
-            raise ConflictError(f"Category {next_name!r} already exists in group {next_group_id}")
-
-    changed = (
-        next_group_id != category.group_id
-        or next_name != category.name
-        or next_sort_order != category.sort_order
-        or next_status != category.status
-    )
-    if not changed:
-        return to_category_out(category)
-
-    try:
+    _, changes = _category_changes(session, category_id, payload)
+    if changes:
         with ledger_commit(
             session,
             actor=actor,
             reason=payload.reason,
             metadata={"entity": "category", "category_id": category_id},
         ):
+            # The category or its group may have been archived since the check above.
+            category, changes = _category_changes(session, category_id, payload)
             now = utc_now_iso()
-            category.group_id = next_group_id
-            category.name = next_name
-            category.sort_order = next_sort_order
-            if next_status != category.status:
-                category.status = next_status
-                category.archived_at = now if next_status == "archived" else None
-            category.updated_at = now
-    except IntegrityError as exc:
-        if _is_unique_violation(exc):
-            raise ConflictError(
-                f"Category {next_name!r} already exists in group {next_group_id}"
-            ) from exc
-        raise
+            _apply_changes(category, changes, now=now)
+            if changes.get("status") == "archived":
+                stop_targets(session, [category_id], now=now)
 
     return to_category_out(load_category(session, category_id))
 

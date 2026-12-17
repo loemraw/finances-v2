@@ -1135,9 +1135,9 @@ export interface components {
             included: boolean;
             /**
              * Reason
-             * @description Ledger reason. Defaults to "Update budget account inclusion".
+             * @default Update budget account inclusion
              */
-            reason?: string;
+            reason: string;
         };
         /** BudgetAccountSettingOut */
         BudgetAccountSettingOut: {
@@ -1150,12 +1150,16 @@ export interface components {
         };
         /** BudgetCategoryOut */
         BudgetCategoryOut: {
+            /** Actual */
+            actual: string;
             /** Baseline Effective From */
             baseline_effective_from: string | null;
             /** Category Id */
             category_id: number;
             /** Category Name */
             category_name: string;
+            /** Difference */
+            difference: string;
             /** Group Id */
             group_id: number;
             /** Group Name */
@@ -1166,47 +1170,49 @@ export interface components {
             missing_rate_asset_ids: number[];
             /** Planned */
             planned: string;
-            /** Remaining */
-            remaining: string;
-            /** Spent */
-            spent: string;
             /** Target Amount */
-            target_amount: string;
+            target_amount: string | null;
             /** Target Asset Id */
             target_asset_id: number | null;
             /**
              * Target Source
              * @enum {string}
              */
-            target_source: "onward" | "this_month" | "default_zero";
+            target_source: "this_month" | "onward" | "none";
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
         };
         /** BudgetSummaryOut */
         BudgetSummaryOut: {
-            /** Actual Expense */
-            actual_expense: string;
-            /** Actual Income */
-            actual_income: string;
-            /** Actual Income Categorized */
-            actual_income_categorized: string;
-            /** Actual Net Cash Flow */
-            actual_net_cash_flow: string;
+            /** Inflow */
+            inflow: string;
             /** Is Valuation Complete */
             is_valuation_complete: boolean;
             /** Missing Rate Asset Ids */
             missing_rate_asset_ids: number[];
-            /** Planned Expense */
-            planned_expense: string;
-            /** Remaining Expense */
-            remaining_expense: string;
+            /** Net */
+            net: string;
+            /** Outflow */
+            outflow: string;
+            /** Outflow Difference */
+            outflow_difference: string;
+            /** Planned Inflow */
+            planned_inflow: string;
+            /** Planned Net */
+            planned_net: string;
+            /** Planned Outflow */
+            planned_outflow: string;
             /** Uncategorized Inflow */
             uncategorized_inflow: string;
             /** Uncategorized Outflow */
             uncategorized_outflow: string;
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
         };
         /** BudgetTargetEntryIn */
         BudgetTargetEntryIn: {
             /** Amount */
-            amount: string;
+            amount: string | null;
             /**
              * Applies
              * @enum {string}
@@ -1218,14 +1224,14 @@ export interface components {
             category_id: number;
             /**
              * Clear Future
-             * @description Remove later targets for this category. Defaults to false.
+             * @default false
              */
-            clear_future?: boolean;
+            clear_future: boolean;
         };
         /** BudgetTargetIn */
         BudgetTargetIn: {
             /** Amount */
-            amount: string;
+            amount: string | null;
             /**
              * Applies
              * @enum {string}
@@ -1235,14 +1241,14 @@ export interface components {
             asset_id?: number | null;
             /**
              * Clear Future
-             * @description Remove later targets for this category. Defaults to false.
+             * @default false
              */
-            clear_future?: boolean;
+            clear_future: boolean;
             /**
              * Reason
-             * @description Ledger reason. Defaults to "Set budget target".
+             * @default Set budget target
              */
-            reason?: string;
+            reason: string;
         };
         /** BudgetTargetOut */
         BudgetTargetOut: {
@@ -1253,22 +1259,22 @@ export interface components {
             /** Month */
             month: string;
             /** Target Amount */
-            target_amount: string;
+            target_amount: string | null;
             /** Target Asset Id */
             target_asset_id: number | null;
             /**
              * Target Source
              * @enum {string}
              */
-            target_source: "onward" | "this_month" | "default_zero";
+            target_source: "this_month" | "onward" | "none";
         };
         /** BudgetTargetsIn */
         BudgetTargetsIn: {
             /**
              * Reason
-             * @description Ledger reason. Defaults to "Set budget targets".
+             * @default Set budget targets
              */
-            reason?: string;
+            reason: string;
             /** Targets */
             targets: components["schemas"]["BudgetTargetEntryIn"][];
         };
@@ -1323,11 +1329,6 @@ export interface components {
         };
         /** CategoryGroupCreateIn */
         CategoryGroupCreateIn: {
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "expense" | "income";
             /** Name */
             name: string;
             /**
@@ -1351,11 +1352,6 @@ export interface components {
             created_at: string;
             /** Id */
             id: number;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "expense" | "income";
             /** Name */
             name: string;
             /** Sort Order */
@@ -1370,8 +1366,6 @@ export interface components {
         };
         /** CategoryGroupUpdateIn */
         CategoryGroupUpdateIn: {
-            /** Kind */
-            kind?: ("expense" | "income") | null;
             /** Name */
             name?: string | null;
             /**
@@ -1392,11 +1386,6 @@ export interface components {
             created_at: string;
             /** Group Id */
             group_id: number;
-            /**
-             * Group Kind
-             * @enum {string}
-             */
-            group_kind: "expense" | "income";
             /** Group Name */
             group_name: string;
             /** Id */

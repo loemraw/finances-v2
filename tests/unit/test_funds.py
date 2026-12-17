@@ -17,8 +17,9 @@ from app.models import (
     HoldingSnapshot,
 )
 from app.services import accounts, funds
+from app.services.asset_rates import resolve_rate
 from app.services.errors import ConflictError, DomainValidationError, NotFoundError
-from app.services.fund_evaluation import evaluate, partition, resolve_rate
+from app.services.fund_evaluation import evaluate, partition
 from app.services.system import get_health
 from pydantic import ValidationError
 from sqlalchemy import Connection, event

@@ -58,7 +58,6 @@ CATEGORY_OUT_KEYS = {
     "id",
     "group_id",
     "group_name",
-    "group_kind",
     "name",
     "sort_order",
     "status",
@@ -192,12 +191,11 @@ def _create_account(client: SyncAsgiClient, name: str = "Checking") -> dict[str,
 def _create_group(
     client: SyncAsgiClient,
     name: str = "Essentials",
-    kind: str = "expense",
     sort_order: int = 0,
 ) -> dict[str, Any]:
     resp = client.post(
         "/api/category-groups",
-        json={"name": name, "kind": kind, "sort_order": sort_order},
+        json={"name": name, "sort_order": sort_order},
     )
     assert resp.status_code == 201, resp.text
     result: dict[str, Any] = resp.json()
@@ -285,8 +283,8 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
     # Untracked direct writes must be rejected by BEFORE INSERT triggers.
     for stmt in (
         (
-            "INSERT INTO category_group (name, kind, created_at, updated_at) "
-            f"VALUES ('Untracked', 'expense', '{now}', '{now}')"
+            "INSERT INTO category_group (name, created_at, updated_at) "
+            f"VALUES ('Untracked', '{now}', '{now}')"
         ),
         f"INSERT INTO tag (name, created_at, updated_at) VALUES ('untracked', '{now}', '{now}')",
     ):
@@ -298,9 +296,7 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
     with ledger_commit(db_session, actor="test", reason="Create baseline rows"):
         usd = Asset(name="US Dollar", symbol="USD", created_at=now, updated_at=now)
         acct = Account(name="Checking", created_at=now, updated_at=now)
-        grp = CategoryGroup(
-            name="Living", kind="expense", created_at=now, updated_at=now
-        )
+        grp = CategoryGroup(name="Living", created_at=now, updated_at=now)
         tag = Tag(name="Bills", created_at=now, updated_at=now)
         db_session.add_all([usd, acct, grp, tag])
         db_session.flush()
@@ -346,9 +342,7 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
         pytest.raises(IntegrityError),
         ledger_commit(db_session, actor="test", reason="Dup group"),
     ):
-        db_session.add(
-            CategoryGroup(name="living", kind="expense", created_at=now, updated_at=now)
-        )
+        db_session.add(CategoryGroup(name="living", created_at=now, updated_at=now))
     with (
         pytest.raises(IntegrityError),
         ledger_commit(db_session, actor="test", reason="Dup cat"),
@@ -456,16 +450,14 @@ def test_alembic_0003_upgrade_downgrade_reupgrade_preserves_triggers(
 def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     api_client: SyncAsgiClient,
 ) -> None:
-    g_b = _create_group(api_client, name="Beta", kind="expense", sort_order=10)
-    g_a = _create_group(api_client, name="alpha", kind="income", sort_order=10)
-    g_first = _create_group(api_client, name="Zebra", kind="expense", sort_order=1)
+    g_b = _create_group(api_client, name="Beta", sort_order=10)
+    g_a = _create_group(api_client, name="alpha", sort_order=10)
+    g_first = _create_group(api_client, name="Zebra", sort_order=1)
 
     # Duplicate case-insensitive name -> 409, zero commits.
     commits_before = _commit_count(api_client)
     assert (
-        api_client.post(
-            "/api/category-groups", json={"name": "ALPHA", "kind": "expense"}
-        ).status_code
+        api_client.post("/api/category-groups", json={"name": "ALPHA"}).status_code
         == 409
     )
     assert _commit_count(api_client) == commits_before
@@ -485,7 +477,6 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     # Explicit null on non-nullable fields -> 422.
     for bad_field in (
         {"name": None},
-        {"kind": None},
         {"sort_order": None},
         {"status": None},
     ):
@@ -495,6 +486,21 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
             ).status_code
             == 422
         )
+
+    # kind is not a group field: POST and PATCH reject it and write nothing.
+    commits_before = _commit_count(api_client)
+    for kind_resp in (
+        api_client.post(
+            "/api/category-groups", json={"name": "Typed", "kind": "expense"}
+        ),
+        api_client.patch(
+            f"/api/category-groups/{g_a['id']}", json={"name": "Typed", "kind": None}
+        ),
+    ):
+        assert kind_resp.status_code == 422
+        assert _extra_forbidden_fields(kind_resp) == ["kind"]
+    assert _commit_count(api_client) == commits_before
+    assert "kind" not in api_client.get("/api/category-groups").json()[0]
 
     # Create categories across groups (same name allowed across different groups).
     c1 = _create_category(api_client, g_first["id"], name="b-cat", sort_order=5)
@@ -668,7 +674,7 @@ def test_transactions_crud_transfers_patch_and_decoupling(
     ).json()
     acct2 = _create_account(api_client, "Card")
     acct3 = _create_account(api_client, "Savings")
-    grp = _create_group(api_client, "Living", "expense")
+    grp = _create_group(api_client, "Living")
     cat = _create_category(api_client, grp["id"], "Food")
     tag1 = _create_tag(api_client, "dining")
     tag2 = _create_tag(api_client, "work")
@@ -907,7 +913,7 @@ def test_splits_resplits_same_second_delete_restore_and_unsplit(
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Card")
     acct3 = _create_account(api_client, "Savings")
-    grp = _create_group(api_client, "General", "expense")
+    grp = _create_group(api_client, "General")
     c_food = _create_category(api_client, grp["id"], "Food")
     c_home = _create_category(api_client, grp["id"], "Home")
     t1 = _create_tag(api_client, "shared")
@@ -1285,8 +1291,8 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
     eur = _create_asset(api_client, "Euro", "EUR")
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Card")
-    g_inc = _create_group(api_client, "Income", "income")
-    g_exp = _create_group(api_client, "Expenses", "expense")
+    g_inc = _create_group(api_client, "Income")
+    g_exp = _create_group(api_client, "Expenses")
     c_sal = _create_category(api_client, g_inc["id"], "Salary")
     c_food = _create_category(api_client, g_exp["id"], "Food")
     c_reimb = _create_category(api_client, g_exp["id"], "Reimbursable")
@@ -1551,7 +1557,7 @@ def test_bulk_mutations_atomicity_all_actions_and_noop(
     _setup_base_usd(api_client)
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Card")
-    grp = _create_group(api_client, "Exp", "expense")
+    grp = _create_group(api_client, "Exp")
     cat = _create_category(api_client, grp["id"], "Food")
     t1 = _create_tag(api_client, "bulk-tag")
 
@@ -1724,7 +1730,7 @@ def test_transaction_history_union_shape_split_children_sibling_exclusion_and_fa
         eur = _create_asset(client, "Euro", "EUR")
         acct1 = _create_account(client, "Checking")
         acct2 = _create_account(client, "Card")
-        grp = _create_group(client, "FoodGrp", "expense")
+        grp = _create_group(client, "FoodGrp")
         cat = _create_category(client, grp["id"], "Dining")
         tag = _create_tag(client, "receipt")
 
@@ -1950,9 +1956,8 @@ def test_seed_realistic_populates_all_transaction_scenarios_in_single_commit(
             assert len(commits) == 1
             assert commits[0].id == 1
 
-            # Category groups include both expense and income.
             groups = session.scalars(select(CategoryGroup)).all()
-            assert {"expense", "income"}.issubset({g.kind for g in groups})
+            assert {"Income", "Essentials"}.issubset({g.name for g in groups})
             cats = session.scalars(select(Category)).all()
 
             # Transactions cover every required scenario.
@@ -2149,7 +2154,7 @@ def test_top_level_deleted_resplit_pagination_and_bulk_edge_cases(
 ) -> None:
     usd = _setup_base_usd(api_client)
     acct = _create_account(api_client, "Checking")
-    grp = _create_group(api_client, "Grp", "expense")
+    grp = _create_group(api_client, "Grp")
     c1 = _create_category(api_client, grp["id"], "Cat1")
     c2 = _create_category(api_client, grp["id"], "Cat2")
     c3 = _create_category(api_client, grp["id"], "Cat3")
@@ -2500,7 +2505,7 @@ def test_int64_overflow_guards_noop_resplit_uncategorized_false_and_bulk_archive
     _setup_base_usd(api_client)
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Savings")
-    grp = _create_group(api_client, "Living", "expense")
+    grp = _create_group(api_client, "Living")
     cat = _create_category(api_client, grp["id"], "Food")
     tag = _create_tag(api_client, "essential")
 
@@ -2739,7 +2744,7 @@ def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
     with SyncAsgiClient(app) as client:
         usd = _setup_base_usd(client)
         acct = _create_account(client, "HighVolume")
-        grp = _create_group(client, "Expenses", "expense")
+        grp = _create_group(client, "Expenses")
         category = _create_category(client, grp["id"], "Normal")
 
         # Insert 1,050 split parents + 2,100 children (past SQLite's classic 999 SQL variable limit).

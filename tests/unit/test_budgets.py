@@ -1,9 +1,9 @@
-"""Monthly budget validation, target ownership, ledger history and valuation."""
+"""Monthly budget targets, archiving, ledger history, netting and valuation."""
 
 from __future__ import annotations
 
-import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from decimal import localcontext
 from pathlib import Path
 
@@ -22,18 +22,22 @@ from app.schemas import (
     AccountUpdateIn,
     AssetRateCreateIn,
     BudgetAccountSettingIn,
+    BudgetCategoryOut,
     BudgetTargetFields,
     BudgetTargetIn,
     BudgetTargetsIn,
     CategoryGroupUpdateIn,
     CategoryUpdateIn,
+    MonthlyBudgetOut,
 )
 from app.services import (
     accounts,
     asset_rates,
     budget_report,
+    budget_targets,
     budgets,
     categories,
+    funds,
     system,
 )
 from app.services.errors import ConflictError, DomainValidationError, NotFoundError
@@ -44,6 +48,11 @@ from sqlalchemy.orm import Session
 MONTH = "2028-02"
 NOW = "2028-02-01T12:00:00Z"
 STAMPS = {"created_at": NOW, "updated_at": NOW}
+USD, EUR, ETH, CAD, JPY, UNKNOWN = range(1, 7)
+RENT, FOOD, PAY, FUEL, FLIGHTS = range(1, 6)
+TINY = "0.000000000000000001"
+ARCHIVE = CategoryUpdateIn(status="archived")
+ARCHIVE_GROUP = CategoryGroupUpdateIn(status="archived")
 
 
 @pytest.fixture()
@@ -57,23 +66,24 @@ def db(tmp_path: Path) -> Iterator[Session]:
             with ledger_commit(session, actor="test", reason="Setup"):
                 for i, name in enumerate(["USD", "EUR", "ETH", "CAD", "JPY"], 1):
                     session.add(Asset(id=i, name=name, **STAMPS))
+                session.add(Asset(id=UNKNOWN, name="?", is_unknown=True, **STAMPS))
                 session.add_all(
                     [
                         Account(id=1, name="Cash", **STAMPS),
                         Account(id=2, name="Card", **STAMPS),
-                        CategoryGroup(id=1, name="Home", kind="expense", **STAMPS),
-                        CategoryGroup(id=2, name="Work", kind="income", **STAMPS),
-                        CategoryGroup(id=3, name="auto", kind="expense", **STAMPS),
-                        CategoryGroup(id=4, name="Travel", kind="expense", **STAMPS),
+                        CategoryGroup(id=1, name="Home", **STAMPS),
+                        CategoryGroup(id=2, name="Work", **STAMPS),
+                        CategoryGroup(id=3, name="auto", **STAMPS),
+                        CategoryGroup(id=4, name="Travel", **STAMPS),
                     ]
                 )
                 session.flush()
                 for i, group, name in [
-                    (1, 1, "Rent"),
-                    (2, 1, "food"),
-                    (3, 2, "Pay"),
-                    (4, 3, "Fuel"),
-                    (5, 4, "Flights"),
+                    (RENT, 1, "Rent"),
+                    (FOOD, 1, "food"),
+                    (PAY, 2, "Pay"),
+                    (FUEL, 3, "Fuel"),
+                    (FLIGHTS, 4, "Flights"),
                 ]:
                     session.add(Category(id=i, group_id=group, name=name, **STAMPS))
             yield session
@@ -83,20 +93,31 @@ def db(tmp_path: Path) -> Iterator[Session]:
 
 @pytest.fixture()
 def usd(db: Session) -> Session:
-    system.upsert_setting(db, key="base_asset_id", value="1")
+    system.upsert_setting(db, key="base_asset_id", value=str(USD))
     return db
 
 
-def _baseline(
-    amount: str, asset_id: int | None = None, *, clear: bool = False
+@pytest.fixture()
+def february(usd: Session, monkeypatch: pytest.MonkeyPatch) -> Session:
+    """A session whose category edits happen in MONTH."""
+    monkeypatch.setattr(categories, "utc_now_iso", lambda: "2028-02-29T23:59:59Z")
+    return usd
+
+
+def _onward(
+    amount: str | None, asset_id: int | None = None, *, clear: bool = False
 ) -> BudgetTargetFields:
     return BudgetTargetFields(
         applies="onward", amount=amount, asset_id=asset_id, clear_future=clear
     )
 
 
-def _once(amount: str) -> BudgetTargetFields:
-    return BudgetTargetFields(applies="this_month", amount=amount)
+def _once(amount: str | None, asset_id: int | None = None) -> BudgetTargetFields:
+    return BudgetTargetFields(applies="this_month", amount=amount, asset_id=asset_id)
+
+
+def _set(db: Session, month: str, category: int, target: BudgetTargetFields) -> None:
+    budgets.set_targets(db, month, {category: target}, reason="Set")
 
 
 def _tx(
@@ -105,7 +126,7 @@ def _tx(
     category: int | None,
     *,
     day: str = "2028-02-01",
-    asset: int = 1,
+    asset: int = USD,
     account: int = 1,
     **fields: object,
 ) -> Transaction:
@@ -122,10 +143,66 @@ def _tx(
     return tx
 
 
-def _rate(db: Session, asset_id: int, quote: int, value: str, at: str) -> None:
+def _rate(db: Session, asset_id: int, quote: int, value: str, at: str = NOW) -> None:
     asset_rates.create_asset_rate(
         db, asset_id, AssetRateCreateIn(quote_asset_id=quote, rate=value, as_of=at)
     )
+
+
+def _head(db: Session) -> int | None:
+    return system.get_health(db, version="test").head_commit_id
+
+
+def _stored(db: Session, category: int) -> list[tuple[str, str, str | None]]:
+    return [
+        tuple(row)
+        for row in db.execute(
+            select(BudgetAmount.month, BudgetAmount.applies, BudgetAmount.amount)
+            .where(BudgetAmount.category_id == category)
+            .order_by(BudgetAmount.month, BudgetAmount.applies)
+        )
+    ]
+
+
+def _resolved(
+    db: Session, month: str, category: int = RENT
+) -> tuple[str | None, str, str | None]:
+    target = budget_targets.resolve_targets(db, month, [category])[category]
+    assert (target.target_amount is None) == (target.target_asset_id is None)
+    return target.target_amount, target.target_source, target.baseline_effective_from
+
+
+def _row(report: MonthlyBudgetOut, category: int) -> BudgetCategoryOut:
+    return next(row for row in report.categories if row.category_id == category)
+
+
+def _amounts(report: MonthlyBudgetOut, category: int) -> tuple[str, str, str]:
+    row = _row(report, category)
+    return row.planned, row.actual, row.difference
+
+
+@contextmanager
+def _during_next_write(db: Session, action: Callable[[Session], object]) -> Iterator:
+    """Let another session commit between a write's first check and its ledger commit."""
+    engine = db.get_bind()
+    pending = [action]
+
+    def interleave(conn: object, cursor: object, sql: str, *args: object) -> None:
+        if pending and sql.startswith("INSERT INTO ledger_commit"):
+            with build_session_factory(engine)() as other:
+                pending.pop()(other)
+
+    event.listen(engine, "before_cursor_execute", interleave)
+    try:
+        yield
+    finally:
+        event.remove(engine, "before_cursor_execute", interleave)
+    assert not pending
+
+
+# ---------------------------------------------------------------------------
+# Request validation
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -148,360 +225,768 @@ def test_invalid_month(month: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "amount", [1, False, None, "-0", "-0.01", "1e-19", "9" * 39, "Inf", "1_000", "NaN"]
+    "amount", [1, -5.5, False, "", "1e-19", "9" * 39, "Inf", "1_000", "NaN"]
 )
 def test_invalid_amount(amount: object) -> None:
     with pytest.raises(ValidationError):
         BudgetTargetIn.model_validate({"amount": amount, "applies": "onward"})
 
 
-def test_validate_inputs_before_writes() -> None:
-    valid = {"amount": " +0500.000 ", "applies": "onward"}
-    assert BudgetTargetIn.model_validate(valid).amount == "500"
+def test_request_bodies() -> None:
+    def parse(**fields: object) -> BudgetTargetIn:
+        return BudgetTargetIn.model_validate({"applies": "onward", **fields})
+
+    assert parse(amount=" -0500.000 ").amount == "-500"
+    assert parse(amount="+5e3").amount == "5000"
+    assert parse(amount="-0").amount == "0"
+    assert parse(amount=None).amount is None
+    assert parse(amount=None, asset_id=None).asset_id is None
+    assert parse(amount="1", asset_id=None).asset_id is None
+    default = parse(amount="1")
+    assert default.reason == "Set budget target" and default.clear_future is False
+    assert default.asset_id is None
+
     for invalid in [
-        {"applies": "this_month", "clear_future": True},
-        {"applies": "forever"},
-        {"asset_id": True},
-        {"clear_future": 1},
-        {"clear_future": None},
-        {"reason": None},
-        {"reason": " "},
-        {"income": "20"},
+        {},
+        {"amount": None, "asset_id": 1},
+        {"amount": "1", "applies": "this_month", "clear_future": True},
+        {"amount": "1", "applies": "forever"},
+        {"amount": "1", "asset_id": True},
+        {"amount": "1", "clear_future": 1},
+        {"amount": "1", "clear_future": None},
+        {"amount": "1", "reason": None},
+        {"amount": "1", "reason": " "},
+        {"amount": "1", "reason": "x" * 201},
+        {"amount": "1", "income": "20"},
     ]:
         with pytest.raises(ValidationError):
-            BudgetTargetIn.model_validate(valid | invalid)
-    entry = {"category_id": 1, **valid}
+            parse(**invalid)
+
+    entry = {"category_id": 1, "amount": "1", "applies": "onward"}
+    many = BudgetTargetsIn.model_validate({"targets": [entry]})
+    assert many.reason == "Set budget targets"
     for targets in ([], [entry, entry], [entry | {"category_id": False}]):
         with pytest.raises(ValidationError):
             BudgetTargetsIn.model_validate({"targets": targets})
-    with pytest.raises(ValidationError):
-        BudgetAccountSettingIn.model_validate({"included": 0})
 
-
-def test_budget_request_defaults_are_optional_and_non_nullable() -> None:
-    target = {"amount": "1", "applies": "onward"}
-    bulk = {"targets": [target | {"category_id": 1}]}
     setting = BudgetAccountSettingIn.model_validate({"included": True})
-    single = BudgetTargetIn.model_validate(target)
-    many = BudgetTargetsIn.model_validate(bulk)
     assert setting.reason == "Update budget account inclusion"
-    assert single.reason == "Set budget target" and not single.clear_future
-    assert many.reason == "Set budget targets" and not many.targets[0].clear_future
-    with pytest.raises(ValidationError):
-        BudgetAccountSettingIn.model_validate({"included": True, "reason": None})
-    with pytest.raises(ValidationError):
-        BudgetTargetsIn.model_validate(bulk | {"reason": None})
+    for body in ({"included": 0}, {"included": True, "reason": None}, {}):
+        with pytest.raises(ValidationError):
+            BudgetAccountSettingIn.model_validate(body)
 
 
-def test_no_base_and_bounds(db: Session) -> None:
-    with pytest.raises(DomainValidationError):
-        budget_report.get_monthly_budget(db, MONTH)
-    with pytest.raises(DomainValidationError):
-        budgets.set_targets(db, MONTH, {1: _baseline("1")}, reason="Invalid")
-    with pytest.raises(NotFoundError):
-        budget_report.get_monthly_budget(db, MONTH, quote_asset_id=2**64)
-    budgets.set_targets(db, "1900-01", {1: _baseline("10", 2)}, reason="Early")
-    _rate(db, 2, 1, "1.5", "1900-01-31T23:59:59Z")
-    with ledger_commit(db, actor="test", reason="December"):
-        _tx(db, "-4", 1, day="9999-12-31")
-    month = budget_report.get_monthly_budget(db, "9999-12", quote_asset_id=1)
-    assert month.summary.planned_expense == "15"
-    assert month.summary.remaining_expense == "11"
-    assert month.categories[2].baseline_effective_from == "1900-01"
+# ---------------------------------------------------------------------------
+# Target resolution and writes
+# ---------------------------------------------------------------------------
 
 
-def test_baseline_override_asset_replacement_and_bulk_clear(usd: Session) -> None:
+def test_resolution_prefers_override_then_latest_baseline(usd: Session) -> None:
+    _set(usd, "2028-01", RENT, _onward("-500"))
+    _set(usd, "2028-03", RENT, _once("-900", EUR))
+    _set(usd, "2028-04", RENT, _onward("0"))
+    _set(usd, "2028-05", RENT, _once(None))
+    _set(usd, "2028-06", RENT, _onward(None))
+    _set(usd, "2028-07", RENT, _once("20"))
+
+    assert {m: _resolved(usd, f"2028-{m:02d}") for m in range(1, 9)} == {
+        1: ("-500", "onward", "2028-01"),
+        2: ("-500", "onward", "2028-01"),
+        3: ("-900", "this_month", "2028-01"),
+        4: ("0", "onward", "2028-04"),
+        5: (None, "this_month", "2028-04"),
+        6: (None, "onward", "2028-06"),
+        7: ("20", "this_month", "2028-06"),
+        8: (None, "onward", "2028-06"),
+    }
+    assert _resolved(usd, "2027-12") == (None, "none", None)
+    assert _resolved(usd, "2028-07", FOOD) == (None, "none", None)
+
+
+def test_bulk_write_order_history_and_clear_future(usd: Session) -> None:
     initial = budgets.set_targets(
-        usd, MONTH, {2: _once("100"), 1: _baseline(".5e2")}, reason="First"
+        usd, MONTH, {FOOD: _once("-100"), RENT: _onward("-.5e2")}, reason="First"
     )
-    assert [row.category_id for row in initial] == [2, 1]
+    assert [row.category_id for row in initial] == [FOOD, RENT]
     assert initial[0].baseline_effective_from is None
-    assert initial[1].target_amount == "50"
+    assert initial[1].target_amount == "-50" and initial[1].target_asset_id == USD
     first = system.list_ledger_commits(usd)[0]
     assert first.reason == "First" and first.patch_count == 2
-    budgets.set_targets(usd, MONTH, {1: _baseline("50.0")}, reason="No change")
-    assert system.list_ledger_commits(usd)[0] == first
+    _set(usd, MONTH, RENT, _onward("-50.0"))
+    assert _head(usd) == first.id
 
     budgets.set_targets(
-        usd, "2028-03", {1: _baseline("50"), 2: _baseline("42")}, reason="Later"
+        usd, "2028-03", {RENT: _onward("-50"), FOOD: _onward("-42")}, reason="Later"
     )
-    budgets.set_targets(usd, "2028-03", {1: _once("12000")}, reason="Override")
-    budgets.set_targets(usd, MONTH, {1: _baseline("70", 2)}, reason="Reprice")
-    assert system.list_ledger_commits(usd)[0].patches[0].op == "update"
-    march = budgets.resolve_targets(usd, "2028-03", {1})[1]
-    assert march.target_source == "this_month" and march.target_amount == "12000"
-    assert march.baseline_effective_from == "2028-03"
-    assert budgets.resolve_targets(usd, "2028-04", {1})[1].target_amount == "50"
-    assert budgets.resolve_targets(usd, "2028-01", {1})[1].target_asset_id is None
-    budgets.set_targets(usd, MONTH, {1: _once("22")}, reason="One-time")
+    _set(usd, "2028-03", RENT, _once("-12000"))
 
-    budgets.set_targets(usd, MONTH, {1: _baseline("70", 2, clear=True)}, reason="Reset")
+    # Writing another asset replaces the row, and later rows stay.
+    _set(usd, MONTH, RENT, _onward("-70", EUR))
+    assert [p.op for p in system.list_ledger_commits(usd)[0].patches] == ["update"]
+    assert _resolved(usd, "2028-03") == ("-12000", "this_month", "2028-03")
+    assert _resolved(usd, "2028-04") == ("-50", "onward", "2028-03")
+
+    # An onward write replaces this month's override; clear_future also drops later rows.
+    _set(usd, MONTH, RENT, _once("-22"))
+    _set(usd, MONTH, RENT, _onward("-70", EUR, clear=True))
     reset = system.list_ledger_commits(usd)[0]
-    assert reset.reason == "Reset"
     assert [patch.op for patch in reset.patches] == ["delete"] * 3
-    april = budgets.resolve_targets(usd, "2028-04", {1, 2})
-    assert (april[1].target_asset_id, april[1].target_amount) == (2, "70")
-    assert april[2].target_amount == "42"
+    assert _stored(usd, RENT) == [(MONTH, "onward", "-70")]
+    assert _resolved(usd, "2028-04", FOOD)[0] == "-42"
+    _set(usd, MONTH, RENT, _onward("-70", EUR, clear=True))
+    assert _head(usd) == reset.id
+
+
+def test_not_budgeted_is_saved_like_any_target_and_differs_from_zero(
+    db: Session,
+) -> None:
+    # Null needs no base asset; zero does.
+    [saved] = budgets.set_targets(db, MONTH, {RENT: _onward(None)}, reason="Never")
+    assert (saved.target_amount, saved.target_asset_id) == (None, None)
+    assert saved.target_source == "onward" and saved.baseline_effective_from == MONTH
+    head = _head(db)
+    _set(db, MONTH, RENT, _onward(None))
+    assert _head(db) == head
+    with pytest.raises(DomainValidationError, match="base_asset_id"):
+        _set(db, MONTH, RENT, _onward("0"))
+    assert _head(db) == head
+
+    _set(db, MONTH, RENT, _onward("0", EUR))
+    assert _resolved(db, MONTH) == ("0", "onward", MONTH)
+    _set(db, MONTH, RENT, _onward(None))
+    row = db.scalars(select(BudgetAmount)).one()
+    assert (row.amount, row.asset_id) == (None, None)
+
+
+def test_override_reversion(usd: Session) -> None:
+    _set(usd, MONTH, RENT, _onward("-50"))
     budgets.set_targets(
-        usd, MONTH, {1: _baseline("70", 2, clear=True)}, reason="Still reset"
+        usd, MONTH, {RENT: _once("0"), FOOD: _once("-8")}, reason="Overrides"
     )
-    assert system.list_ledger_commits(usd)[0] == reset
+    for category in (RENT, FOOD):
+        budgets.delete_override(usd, MONTH, category, reason="Revert")
+    head = _head(usd)
+    for category in (RENT, 404, 2**64):
+        budgets.delete_override(usd, MONTH, category, reason="Repeat")
+    for reason in (" ", "x" * 201):
+        with pytest.raises(DomainValidationError):
+            budgets.delete_override(usd, MONTH, RENT, reason=reason)
+    assert _head(usd) == head
+    assert _resolved(usd, MONTH) == ("-50", "onward", MONTH)
+    assert _resolved(usd, MONTH, FOOD) == (None, "none", None)
 
 
-def test_override_reversion_and_defaults(usd: Session) -> None:
-    budgets.set_targets(usd, MONTH, {1: _baseline("50")}, reason="Base")
-    budgets.set_targets(usd, MONTH, {1: _once("0"), 2: _once("8")}, reason="Overrides")
-    budgets.delete_override(usd, MONTH, 1, reason="Revert")
-    budgets.delete_override(usd, MONTH, 2, reason="Reset")
-    head = system.list_ledger_commits(usd)[0]
-    budgets.delete_override(usd, MONTH, 1, reason="Repeat")
-    assert system.list_ledger_commits(usd)[0] == head
-    targets = budgets.resolve_targets(usd, MONTH, {1, 2})
-    assert targets[1].target_amount == "50"
-    assert targets[1].baseline_effective_from == MONTH
-    assert targets[2].target_source == "default_zero"
-    assert targets[2].target_amount == "0" and targets[2].target_asset_id is None
+def test_an_archived_categorys_override_can_be_reverted(february: Session) -> None:
+    _set(february, "2028-01", RENT, _onward("-50"))
+    _set(february, "2028-01", RENT, _once("-90"))
+    categories.update_category(february, RENT, ARCHIVE)
+    budgets.delete_override(february, "2028-01", RENT, reason=f" {'x' * 200} ")
+    assert _resolved(february, "2028-01") == ("-50", "onward", "2028-01")
+    assert system.list_ledger_commits(february)[0].reason == "x" * 200
 
 
 def test_invalid_entry_leaves_all_targets_and_history_intact(usd: Session) -> None:
-    categories.update_category(usd, 4, CategoryUpdateIn(status="archived"))
-    categories.update_category_group(usd, 4, CategoryGroupUpdateIn(status="archived"))
-    budgets.set_targets(usd, "2028-03", {1: _baseline("200")}, reason="Existing")
-    before = system.list_ledger_commits(usd)
+    categories.update_category(usd, FUEL, ARCHIVE)
+    categories.update_category_group(usd, 4, ARCHIVE_GROUP)
+    _set(usd, "2028-03", RENT, _onward("-200"))
+    before = _head(usd)
     for key, item, error in [
-        (2, _baseline("20", 999), NotFoundError),
-        (3, _once("20"), DomainValidationError),
-        (4, _once("20"), ConflictError),
-        (5, _once("20"), ConflictError),
-        (2**64, _once("20"), NotFoundError),
+        (FOOD, _onward("-20", 999), NotFoundError),
+        (FOOD, _onward("-20", 2**64), NotFoundError),
+        (FOOD, _onward("-20", UNKNOWN), DomainValidationError),
+        (FUEL, _once("-20"), ConflictError),
+        (FUEL, _once(None), ConflictError),
+        (FLIGHTS, _once("-20"), ConflictError),
+        (404, _once("-20"), NotFoundError),
+        (2**64, _once("-20"), NotFoundError),
     ]:
         with pytest.raises(error):
             budgets.set_targets(
-                usd, MONTH, {1: _baseline("11", clear=True), key: item}, reason="Batch"
+                usd, MONTH, {RENT: _onward("-11", clear=True), key: item}, reason="Bulk"
             )
-        assert system.list_ledger_commits(usd) == before
-        assert usd.scalars(select(BudgetAmount)).one().amount == "200"
+        assert _head(usd) == before
+        assert usd.scalars(select(BudgetAmount)).one().amount == "-200"
 
 
-def test_reclassification_guards_include_zero_but_ignore_transactions(
+def test_moving_a_category_keeps_its_targets(usd: Session) -> None:
+    _set(usd, MONTH, RENT, _onward("-500"))
+    moved = categories.update_category(usd, RENT, CategoryUpdateIn(group_id=2))
+    assert moved.group_name == "Work"
+    assert _stored(usd, RENT) == [(MONTH, "onward", "-500")]
+    categories.update_category_group(usd, 4, ARCHIVE_GROUP)
+    with pytest.raises(ConflictError):
+        categories.update_category(usd, RENT, CategoryUpdateIn(group_id=4))
+
+
+# ---------------------------------------------------------------------------
+# Archiving
+# ---------------------------------------------------------------------------
+
+type Rows = list[tuple[str, str, str | None]]
+
+
+@pytest.mark.parametrize(
+    ("rows", "idle", "in_use"),
+    [
+        pytest.param(
+            [("2028-01", "onward", "-5")],
+            [("2028-01", "onward", "-5"), ("2028-02", "onward", None)],
+            [("2028-01", "onward", "-5"), ("2028-03", "onward", None)],
+            id="earlier baseline is ended",
+        ),
+        pytest.param(
+            [
+                ("2028-01", "onward", "0"),
+                ("2028-01", "this_month", "-9"),
+                ("2028-02", "onward", "-6"),
+                ("2028-02", "this_month", "-7"),
+                ("2028-03", "onward", "-8"),
+                ("2028-05", "this_month", "4"),
+            ],
+            [
+                ("2028-01", "onward", "0"),
+                ("2028-01", "this_month", "-9"),
+                ("2028-02", "onward", None),
+            ],
+            [
+                ("2028-01", "onward", "0"),
+                ("2028-01", "this_month", "-9"),
+                ("2028-02", "onward", "-6"),
+                ("2028-02", "this_month", "-7"),
+                ("2028-03", "onward", None),
+            ],
+            id="rows from the stop month on are replaced",
+        ),
+        pytest.param(
+            [("2028-01", "this_month", "-5"), ("2028-04", "onward", "-5")],
+            [("2028-01", "this_month", "-5")],
+            [("2028-01", "this_month", "-5")],
+            id="no baseline to end",
+        ),
+        pytest.param(
+            [("2028-01", "onward", None), ("2028-03", "this_month", "-5")],
+            [("2028-01", "onward", None)],
+            [("2028-01", "onward", None)],
+            id="baseline already not budgeted",
+        ),
+        pytest.param(
+            [("2027-01", "onward", "-5"), ("2028-02", "onward", None)],
+            None,
+            None,
+            id="already stopped",
+        ),
+        pytest.param([("2027-01", "onward", None)], None, None, id="never budgeted"),
+        pytest.param([], None, None, id="no targets"),
+    ],
+)
+@pytest.mark.parametrize("has_activity", [False, True])
+def test_archiving_stops_targets_from_the_stop_month(
+    february: Session,
+    rows: Rows,
+    idle: Rows | None,
+    in_use: Rows | None,
+    has_activity: bool,
+) -> None:
+    for month, applies, amount in rows:
+        _set(
+            february,
+            month,
+            RENT,
+            BudgetTargetFields.model_validate({"applies": applies, "amount": amount}),
+        )
+    stored = _stored(february, RENT)
+    assert stored == rows
+    _set(february, "2028-01", FOOD, _onward("-1"))
+    if has_activity:
+        with ledger_commit(february, actor="test", reason="Activity"):
+            _tx(february, "-1", RENT, day="2028-02-29")
+
+    categories.update_category(february, RENT, ARCHIVE)
+
+    expected = in_use if has_activity else idle
+    assert _stored(february, RENT) == (rows if expected is None else expected)
+    commit = system.list_ledger_commits(february)[0]
+    tables = {patch.table_name for patch in commit.patches}
+    assert tables == {"category"} | ({"budget_amount"} if expected else set())
+    assert _stored(february, FOOD) == [("2028-01", "onward", "-1")]
+    stop = "2028-03" if has_activity else "2028-02"
+    for month in (stop, "2028-05", "2029-01"):
+        assert _resolved(february, month)[0] is None
+
+    # Unarchiving restores nothing until a new target is set.
+    after = _stored(february, RENT)
+    categories.update_category(february, RENT, CategoryUpdateIn(status="active"))
+    assert _stored(february, RENT) == after
+    _set(february, stop, RENT, _onward("-3"))
+    assert _resolved(february, "2028-06")[0] == "-3"
+
+
+def test_only_counted_transactions_in_the_current_month_delay_the_stop(
+    february: Session,
+) -> None:
+    _set(february, "2028-01", RENT, _onward("-5"))
+    with ledger_commit(february, actor="test", reason="Not counted"):
+        _tx(february, "-1", RENT, day="2028-01-31")
+        _tx(february, "-1", RENT, day="2028-03-01")
+        _tx(february, "-1", RENT, deleted_at=NOW)
+        _tx(february, "-1", RENT, account=2)
+        _tx(february, "-1", FOOD)
+    excluded = BudgetAccountSettingIn(included=False)
+    budgets.set_account_inclusion(february, 2, excluded)
+    categories.update_category(february, RENT, ARCHIVE)
+    assert _stored(february, RENT)[-1] == (MONTH, "onward", None)
+
+
+def test_archiving_in_december_stops_in_january(
+    usd: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(categories, "utc_now_iso", lambda: "2028-12-31T23:59:59Z")
+    _set(usd, MONTH, RENT, _onward("-5"))
+    with ledger_commit(usd, actor="test", reason="Activity"):
+        _tx(usd, "-1", RENT, day="2028-12-01")
+    categories.update_category(usd, RENT, ARCHIVE)
+    assert _stored(usd, RENT)[-1] == ("2029-01", "onward", None)
+
+
+def test_archiving_a_group_stops_each_category_in_one_commit(february: Session) -> None:
+    budgets.set_targets(
+        february,
+        "2028-01",
+        {RENT: _onward("-5"), FOOD: _onward("-6"), PAY: _onward("7")},
+        reason="Plan",
+    )
+    with ledger_commit(february, actor="test", reason="Activity"):
+        _tx(february, "-1", FOOD)
+    before = _head(february)
+    categories.update_category_group(february, 1, ARCHIVE_GROUP)
+
+    head = system.list_ledger_commits(february)[0]
+    assert head.parent_id == before
+    assert {p.table_name for p in head.patches} == {"category_group", "budget_amount"}
+    assert _stored(february, RENT)[-1] == (MONTH, "onward", None)
+    assert _stored(february, FOOD)[-1] == ("2028-03", "onward", None)
+    assert _stored(february, PAY) == [("2028-01", "onward", "7")]
+
+    categories.update_category_group(
+        february, 1, CategoryGroupUpdateIn(status="active")
+    )
+    assert _resolved(february, "2028-03") == (None, "onward", MONTH)
+    assert _resolved(february, "2028-03", FOOD) == (None, "onward", "2028-03")
+
+
+def test_archiving_a_group_includes_its_archived_categories(february: Session) -> None:
+    _set(february, MONTH, RENT, _onward("-5"))
+    with ledger_commit(february, actor="test", reason="Activity"):
+        tx = _tx(february, "-1", RENT)
+    categories.update_category(february, RENT, ARCHIVE)
+    assert _resolved(february, MONTH)[0] == "-5"
+
+    # Without that activity, the group's archiving stops the category a month earlier.
+    with ledger_commit(february, actor="test", reason="Delete activity"):
+        tx.deleted_at = NOW
+    categories.update_category_group(february, 1, ARCHIVE_GROUP)
+    assert _stored(february, RENT) == []
+
+
+# ---------------------------------------------------------------------------
+# Writes that race with another session
+# ---------------------------------------------------------------------------
+
+
+def test_target_write_rejects_a_category_archived_meanwhile(february: Session) -> None:
+    with (
+        _during_next_write(
+            february, lambda other: categories.update_category(other, RENT, ARCHIVE)
+        ),
+        pytest.raises(ConflictError),
+    ):
+        _set(february, MONTH, RENT, _onward("-5"))
+    assert _stored(february, RENT) == []
+    assert system.list_ledger_commits(february)[0].reason == "Update category"
+
+
+def test_archiving_clears_targets_set_meanwhile(february: Session) -> None:
+    with _during_next_write(
+        february, lambda other: _set(other, "2028-04", RENT, _onward("-5"))
+    ):
+        categories.update_category(february, RENT, ARCHIVE)
+    assert _stored(february, RENT) == []
+
+    def move_in_with_target(other: Session) -> None:
+        categories.update_category(other, PAY, CategoryUpdateIn(group_id=4))
+        _set(other, "2028-04", PAY, _onward("5"))
+
+    with _during_next_write(february, move_in_with_target):
+        categories.update_category_group(february, 4, ARCHIVE_GROUP)
+    assert _stored(february, PAY) == []
+
+
+def test_category_edits_recheck_state_changed_meanwhile(february: Session) -> None:
+    _set(february, MONTH, RENT, _onward("-5"))
+    move = CategoryUpdateIn(group_id=4)
+    with (
+        _during_next_write(
+            february,
+            lambda other: categories.update_category_group(other, 4, ARCHIVE_GROUP),
+        ),
+        pytest.raises(ConflictError),
+    ):
+        categories.update_category(february, RENT, move)
+    assert categories.get_category(february, RENT).group_id == 1
+
+    rename = CategoryGroupUpdateIn(name="Bills")
+    with (
+        _during_next_write(
+            february, lambda other: categories.update_category_group(other, 3, rename)
+        ),
+        pytest.raises(ConflictError),
+    ):
+        categories.update_category_group(february, 1, rename)
+
+
+def test_target_write_uses_the_base_asset_and_rows_stored_meanwhile(
     usd: Session,
 ) -> None:
-    budgets.set_targets(usd, "2099-01", {1: _once("0")}, reason="Zero target")
-    with ledger_commit(usd, actor="test", reason="Actuals only"):
-        _tx(usd, "-10", 2)
-        _tx(usd, "-10", 4)
-    before = system.list_ledger_commits(usd)
-    with pytest.raises(ConflictError):
-        categories.update_category_group(usd, 1, CategoryGroupUpdateIn(kind="income"))
-    with pytest.raises(ConflictError):
-        categories.update_category(usd, 1, CategoryUpdateIn(group_id=2))
-    assert system.list_ledger_commits(usd) == before
-    assert categories.get_category(usd, 1).group_id == 1
-    assert categories.get_category_group(usd, 1).kind == "expense"
-    assert usd.scalars(select(BudgetAmount)).one().amount == "0"
-    categories.update_category(usd, 2, CategoryUpdateIn(group_id=2))
-    categories.update_category_group(usd, 3, CategoryGroupUpdateIn(kind="income"))
-    budgets.delete_override(usd, "2099-01", 1, reason="Remove")
-    categories.update_category(usd, 1, CategoryUpdateIn(group_id=2))
+    def change(other: Session) -> None:
+        system.upsert_setting(other, key="base_asset_id", value=str(EUR))
+        _set(other, MONTH, RENT, _onward("-1"))
+
+    with _during_next_write(usd, change):
+        _set(usd, MONTH, RENT, _onward("-5"))
+    row = usd.scalars(select(BudgetAmount)).one()
+    assert (row.amount, row.asset_id) == ("-5", EUR)
 
 
-def test_cash_flow_inclusion_splits_and_archives(usd: Session) -> None:
-    budgets.set_targets(usd, MONTH, {1: _baseline("30"), 5: _once("7")}, reason="Plan")
+def test_account_setting_rejects_an_account_archived_meanwhile(usd: Session) -> None:
+    archive = AccountUpdateIn(status="archived")
+    with (
+        _during_next_write(
+            usd, lambda other: accounts.update_account(other, 2, archive)
+        ),
+        pytest.raises(ConflictError),
+    ):
+        budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=False))
+
+
+# ---------------------------------------------------------------------------
+# Report: rows, netting and totals
+# ---------------------------------------------------------------------------
+
+
+def test_paycheck_groceries_and_a_returned_purchase(usd: Session) -> None:
+    budgets.set_targets(
+        usd, MONTH, {FOOD: _onward("-500"), FUEL: _onward("-200")}, reason="Plan"
+    )
+    with ledger_commit(usd, actor="test", reason="Month"):
+        _tx(usd, "5000", PAY)
+        _tx(usd, "-450", FOOD)
+        _tx(usd, "50", FOOD)
+        _tx(usd, "-900", RENT)
+        _tx(usd, "900", RENT, day="2028-02-29")
+        _tx(usd, "-260", FUEL)
+    report = budget_report.get_monthly_budget(usd, MONTH)
+
+    # Case-insensitive group name, then category name; every active category has a row.
+    assert [row.category_id for row in report.categories] == [
+        FUEL,
+        FOOD,
+        RENT,
+        FLIGHTS,
+        PAY,
+    ]
+    assert _amounts(report, FOOD) == ("-500", "-400", "100")
+    assert _amounts(report, FUEL) == ("-200", "-260", "-60")
+    assert _amounts(report, PAY) == ("0", "5000", "5000")
+    assert _amounts(report, RENT) == ("0", "0", "0")
+    assert _row(report, PAY).target_amount is None
+    assert report.quote_asset_id == USD
+    assert report.summary.model_dump() == {
+        "planned_inflow": "0",
+        "planned_outflow": "-700",
+        "planned_net": "-700",
+        "inflow": "5000",
+        "outflow": "-660",
+        "net": "4340",
+        "outflow_difference": "40",
+        "uncategorized_inflow": "0",
+        "uncategorized_outflow": "0",
+        "is_valuation_complete": True,
+        "missing_rate_asset_ids": [],
+        "unknown_asset_ids": [],
+    }
+
+
+def test_uncategorized_splits_transfers_and_excluded_accounts(usd: Session) -> None:
+    _set(usd, MONTH, PAY, _onward("100"))
     with ledger_commit(usd, actor="test", reason="Transactions"):
         parent = _tx(usd, "-20", None, is_split_parent=True)
         usd.flush()
-        _tx(usd, "-8", 1, parent_transaction_id=parent.id)
+        _tx(usd, "-8", RENT, parent_transaction_id=parent.id)
         _tx(usd, "-12", None, parent_transaction_id=parent.id)
-        _tx(usd, "14", 1, status="pending")
-        _tx(usd, "90", 3)
-        _tx(usd, "-4", 3)
+        _tx(usd, "14", RENT, status="pending")
+        _tx(usd, "90", PAY)
+        _tx(usd, "-4", PAY)
         _tx(usd, "4", None)
         _tx(usd, "-45", None, account=2)
         _tx(usd, "-30", None, is_transfer=True)
-        _tx(usd, "-9", 4, deleted_at=NOW)
-        _tx(usd, "-90", 4, day="2028-01-31")
-        _tx(usd, "-90", 4, day="2028-03-01")
+        _tx(usd, "-9", FUEL, deleted_at=NOW)
+        _tx(usd, "-90", FUEL, day="2028-01-31")
+        _tx(usd, "-90", FUEL, day="2028-03-01")
 
-    categories.update_category(usd, 1, CategoryUpdateIn(status="archived"))
-    categories.update_category(usd, 4, CategoryUpdateIn(status="archived"))
-    categories.update_category_group(usd, 4, CategoryGroupUpdateIn(status="archived"))
-    assert all(setting.included for setting in budgets.list_account_settings(usd))
-    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "51"
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.outflow == "-57"
     exclude = BudgetAccountSettingIn(included=False)
-    budgets.set_account_inclusion(usd, 2, exclude)
+    assert not budgets.set_account_inclusion(usd, 2, exclude).included
     head = system.list_ledger_commits(usd)[0]
     assert head.patches[0].table_name == "budget_excluded_account"
     budgets.set_account_inclusion(usd, 2, exclude)
-    assert system.list_ledger_commits(usd)[0] == head
+    assert _head(usd) == head.id
+
     report = budget_report.get_monthly_budget(usd, MONTH)
-    assert [row.category_id for row in report.categories] == [2, 1, 5]
-    assert report.categories[0].spent == report.categories[0].planned == "0"
-    assert report.categories[1].spent == "-6"
-    assert report.categories[1].remaining == "36"
-    assert report.summary.model_dump() == {
-        "planned_expense": "37",
-        "actual_expense": "6",
-        "remaining_expense": "31",
-        "actual_income_categorized": "86",
-        "uncategorized_outflow": "12",
-        "uncategorized_inflow": "4",
-        "actual_income": "90",
-        "actual_net_cash_flow": "84",
-        "is_valuation_complete": True,
-        "missing_rate_asset_ids": [],
-    }
+    assert _amounts(report, RENT) == ("0", "6", "6")
+    assert _amounts(report, FUEL) == ("0", "0", "0")
+    summary = report.summary
+    assert (summary.uncategorized_inflow, summary.uncategorized_outflow) == ("4", "-12")
+    assert (summary.inflow, summary.outflow, summary.net) == ("96", "-12", "84")
+    assert (summary.planned_inflow, summary.planned_net) == ("100", "100")
+    assert summary.outflow_difference == "-12"
     budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=True))
-    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "51"
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.outflow == "-57"
 
 
-def test_account_inclusion_and_history_survive_archive_and_reactivation(
-    usd: Session,
+def test_archived_categories_have_rows_only_with_a_target_or_activity(
+    february: Session,
 ) -> None:
+    budgets.set_targets(
+        february,
+        "2028-01",
+        {RENT: _onward("0"), FOOD: _onward("-6"), FLIGHTS: _onward("-7")},
+        reason="Plan",
+    )
+    with ledger_commit(february, actor="test", reason="Activity"):
+        _tx(february, "-9", FUEL)
+        _tx(february, "9", FUEL)
+        _tx(february, "-2", FLIGHTS)
+        _tx(february, "-3", FUEL, day="2028-03-02")
+    categories.update_category_group(february, 1, ARCHIVE_GROUP)
+    for category in (FUEL, FLIGHTS, PAY):
+        categories.update_category(february, category, ARCHIVE)
+
+    def rows(month: str) -> dict[int, tuple[str | None, str]]:
+        report = budget_report.get_monthly_budget(february, month)
+        return {r.category_id: (r.target_amount, r.actual) for r in report.categories}
+
+    assert rows("2028-01") == {
+        RENT: ("0", "0"),
+        FOOD: ("-6", "0"),
+        FLIGHTS: ("-7", "0"),
+    }
+    assert rows("2028-02") == {FUEL: (None, "0"), FLIGHTS: ("-7", "-2")}
+    assert rows("2028-03") == {FUEL: (None, "-3")}
+    assert rows("2028-04") == {}
+
+
+def test_account_settings_are_ordered_like_funds(usd: Session) -> None:
+    with ledger_commit(usd, actor="test", reason="More accounts"):
+        for i, name in [(3, "bank"), (4, "Card"), (5, "Auto")]:
+            usd.add(Account(id=i, name=name, **STAMPS))
+    ordered = [setting.account_id for setting in budgets.list_account_settings(usd)]
+    assert ordered == [s.account_id for s in funds.account_settings(usd)]
+    assert ordered == [5, 2, 4, 1, 3]
+
+
+def test_account_settings_survive_archiving(usd: Session) -> None:
     with ledger_commit(usd, actor="test", reason="History before archiving"):
-        _tx(usd, "-15", 1, account=1)
-        _tx(usd, "-3", 2, account=2)
+        _tx(usd, "-15", RENT, account=1)
+        _tx(usd, "-3", FOOD, account=2)
     budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=False))
+    settings = budgets.list_account_settings(usd)
+    assert [(s.account_name, s.included) for s in settings] == [
+        ("Card", False),
+        ("Cash", True),
+    ]
     for account in (1, 2):
         accounts.update_account(usd, account, AccountUpdateIn(status="archived"))
     assert budgets.list_account_settings(usd) == []
-    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "15"
-    with pytest.raises(ConflictError):
-        budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=True))
-    for account in (1, 2):
-        accounts.update_account(usd, account, AccountUpdateIn(status="active"))
-    settings = budgets.list_account_settings(usd)
-    assert {row.account_id: row.included for row in settings} == {1: True, 2: False}
-    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "15"
-    budgets.set_account_inclusion(usd, 2, BudgetAccountSettingIn(included=True))
-    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "18"
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.outflow == "-15"
+    for included in (True, False):
+        with pytest.raises(ConflictError):
+            budgets.set_account_inclusion(
+                usd, 2, BudgetAccountSettingIn(included=included)
+            )
+    with pytest.raises(NotFoundError):
+        budgets.set_account_inclusion(usd, 404, BudgetAccountSettingIn(included=True))
+    accounts.update_account(usd, 2, AccountUpdateIn(status="active"))
+    assert [s.included for s in budgets.list_account_settings(usd)] == [False]
 
 
-def test_archived_rows_use_valued_plans_and_count_activity_before_netting(
-    usd: Session,
-) -> None:
-    budgets.set_targets(
-        usd,
-        MONTH,
-        {
-            1: _baseline("12", 2),
-            2: _baseline("0.000000000000000001", 3),
-            4: _baseline("7", 4),
-        },
-        reason="Foreign asset targets",
-    )
-    _rate(usd, 2, 1, "0", NOW)
-    _rate(usd, 3, 1, "0.4", NOW)
-    with ledger_commit(usd, actor="test", reason="Refund"):
-        _tx(usd, "-9", 5)
-        _tx(usd, "9", 5)
-    categories.update_category_group(usd, 1, CategoryGroupUpdateIn(status="archived"))
-    categories.update_category(usd, 4, CategoryUpdateIn(status="archived"))
-    categories.update_category(usd, 5, CategoryUpdateIn(status="archived"))
-
-    report = budget_report.get_monthly_budget(usd, MONTH)
-    rows = {row.category_id: row for row in report.categories}
-    assert set(rows) == {4, 5}
-    assert rows[4].target_amount == "7" and rows[4].missing_rate_asset_ids == [4]
-    assert rows[5].spent == rows[5].planned == "0"
-    assert report.summary.missing_rate_asset_ids == [4]
-    assert not report.summary.is_valuation_complete
-    assert report.summary.planned_expense == report.summary.actual_expense == "0"
+# ---------------------------------------------------------------------------
+# Report: valuation
+# ---------------------------------------------------------------------------
 
 
-def test_direct_then_two_hops_at_each_cutoff(usd: Session) -> None:
-    _rate(usd, 3, 1, "2", "2000-01-01T00:00:00Z")
-    _rate(usd, 1, 2, "3", "2000-01-01T00:00:00Z")
-    _rate(usd, 1, 2, "4", "2028-02-03T00:00:00Z")
-    _rate(usd, 3, 2, "11", "2028-02-04T23:59:59Z")
-    _rate(usd, 3, 2, "12", "2028-02-04T23:59:59Z")
-    _rate(usd, 3, 2, "10.25", "2028-02-29T23:59:59Z")
-    _rate(usd, 3, 2, "100", "2028-03-01T00:00:00Z")
-    budgets.set_targets(usd, MONTH, {1: _baseline("2", 3)}, reason="Plan")
+def test_quote_asset_and_month_bounds(db: Session) -> None:
+    with pytest.raises(DomainValidationError):
+        budget_report.get_monthly_budget(db, MONTH)
+    with pytest.raises(DomainValidationError):
+        budget_report.get_monthly_budget(db, MONTH, quote_asset_id=UNKNOWN)
+    for missing in (404, 2**64):
+        with pytest.raises(NotFoundError):
+            budget_report.get_monthly_budget(db, MONTH, quote_asset_id=missing)
+    _set(db, "1900-01", RENT, _onward("-10", EUR))
+    _rate(db, EUR, USD, "1.5", "1900-01-31T23:59:59Z")
+    with ledger_commit(db, actor="test", reason="December"):
+        _tx(db, "-4", RENT, day="9999-12-31")
+    month = budget_report.get_monthly_budget(db, "9999-12", quote_asset_id=USD)
+    assert _amounts(month, RENT) == ("-15", "-4", "11")
+    assert _row(month, RENT).baseline_effective_from == "1900-01"
+
+
+def test_only_rates_into_base_value_both_directions(usd: Session) -> None:
+    _rate(usd, EUR, USD, "1.25", "2028-01-01T00:00:00Z")
+    _rate(usd, ETH, USD, "2500", "2028-01-01T00:00:00Z")
+    _set(usd, MONTH, RENT, _onward("-200"))
+    with ledger_commit(usd, actor="test", reason="Spend"):
+        _tx(usd, "-100", RENT)
+        _tx(usd, "0.5", PAY, asset=ETH)
+        _tx(usd, "-3", FOOD, asset=EUR)
+    report = budget_report.get_monthly_budget(usd, MONTH, quote_asset_id=EUR)
+    assert _amounts(report, RENT) == ("-160", "-80", "80")
+    assert _amounts(report, PAY) == ("0", "1000", "1000")
+    assert _amounts(report, FOOD) == ("0", "-3", "-3")
+    assert report.summary.is_valuation_complete
+
+
+def test_rates_out_of_base_do_not_count_as_an_inverse(usd: Session) -> None:
+    _rate(usd, USD, EUR, "0.8", "2028-01-01T00:00:00Z")
+    _rate(usd, CAD, USD, "0.7", "2028-01-01T00:00:00Z")
+    with ledger_commit(usd, actor="test", reason="Spend"):
+        _tx(usd, "-100", RENT)
+        _tx(usd, "-100", FOOD, asset=CAD)
+    report = budget_report.get_monthly_budget(usd, MONTH, quote_asset_id=EUR)
+    assert _row(report, RENT).actual == "-80"
+    assert _row(report, FOOD).missing_rate_asset_ids == [CAD]
+
+    # A zero rate from the quote asset into base cannot be inverted either.
+    _rate(usd, EUR, USD, "0", "2028-01-01T00:00:00Z")
+    report = budget_report.get_monthly_budget(usd, MONTH, quote_asset_id=EUR)
+    assert _row(report, FOOD).missing_rate_asset_ids == [CAD]
+
+
+def test_each_amount_uses_the_latest_rate_at_its_cutoff(usd: Session) -> None:
+    _rate(usd, ETH, USD, "6", "2000-01-01T00:00:00Z")
+    _rate(usd, EUR, USD, "2", "2000-01-01T00:00:00Z")
+    _rate(usd, EUR, USD, "1.5", "2028-02-03T00:00:00Z")
+    _rate(usd, ETH, EUR, "11", "2028-02-04T23:59:59Z")
+    _rate(usd, ETH, EUR, "12", "2028-02-04T23:59:59Z")
+    _rate(usd, ETH, EUR, "10.25", "2028-02-29T23:59:59Z")
+    _rate(usd, ETH, EUR, "100", "2028-03-01T00:00:00Z")
+    _set(usd, MONTH, RENT, _onward("-2", ETH))
     with ledger_commit(usd, actor="test", reason="Daily"):
-        for day in ("01", "03", "04"):
-            _tx(usd, "-1", 1, day=f"2028-02-{day}", asset=3)
-        _tx(usd, "1", 3, day="2028-02-29", asset=3)
-        _tx(usd, "1", None, day="2028-02-29", asset=2)
-    result = budget_report.get_monthly_budget(usd, MONTH, quote_asset_id=2)
-    row = next(row for row in result.categories if row.category_id == 1)
-    assert row.target_asset_id == 3 and row.target_amount == "2"
-    assert row.planned == "20.5"
-    assert row.spent == "26"
-    assert row.remaining == "-5.5"
-    assert result.summary.is_valuation_complete
-    assert result.summary.actual_net_cash_flow == "-14.75"
+        for day in ("02", "03", "04"):
+            _tx(usd, "-1", RENT, day=f"2028-02-{day}", asset=ETH)
+        _tx(usd, "1", PAY, day="2028-02-29", asset=ETH)
+    result = budget_report.get_monthly_budget(usd, MONTH, quote_asset_id=EUR)
+    row = _row(result, RENT)
+    assert (row.target_amount, row.target_asset_id) == ("-2", ETH)
+    # Via base at 6/2 and 6/1.5, then directly at the later of two equal timestamps.
+    assert _amounts(result, RENT) == ("-20.5", "-19", "1.5")
+    assert _row(result, PAY).actual == "10.25"
+    assert result.summary.net == "-8.75"
 
 
-def test_missing_rates_and_zero_rates(usd: Session) -> None:
-    budgets.set_targets(usd, MONTH, {2: _baseline("10", 4)}, reason="Plan")
-    _rate(usd, 1, 4, "10", "2028-02-01T00:00:00Z")
-    _rate(usd, 5, 1, "0", "2028-02-01T00:00:00Z")
+def test_missing_rates_and_the_unknown_asset_count_as_zero(usd: Session) -> None:
+    _set(usd, MONTH, FOOD, _onward("-10", CAD))
+    _rate(usd, JPY, USD, "0")
     with ledger_commit(usd, actor="test", reason="Missing prices"):
-        _tx(usd, "-100", 2, asset=4)
-        _tx(usd, "40", 2, asset=3)
-        _tx(usd, "10", 3, asset=2)
-        _tx(usd, "-3", None, asset=3)
-        _tx(usd, "-100", 1, asset=5)
-        _tx(usd, "-12", 2)
+        _tx(usd, "40", FOOD, asset=ETH)
+        _tx(usd, "-12", FOOD)
+        _tx(usd, "-7", FOOD, asset=UNKNOWN)
+        _tx(usd, "10", PAY, asset=EUR)
+        _tx(usd, "-3", None, asset=ETH)
+        _tx(usd, "3", None, asset=UNKNOWN)
+        _tx(usd, "-100", RENT, asset=JPY)
     result = budget_report.get_monthly_budget(usd, MONTH)
-    assert not result.summary.is_valuation_complete
-    assert result.summary.missing_rate_asset_ids == [2, 3, 4]
-    assert result.summary.actual_net_cash_flow == "-12"
-    zero = next(row for row in result.categories if row.category_id == 1)
-    assert zero.is_valuation_complete and zero.spent == "0"
-    partial = next(row for row in result.categories if row.category_id == 2)
-    assert partial.missing_rate_asset_ids == [3, 4]
-    assert partial.spent == "12" and partial.remaining == "-12"
+
+    partial = _row(result, FOOD)
+    assert partial.target_amount == "-10"
+    assert _amounts(result, FOOD) == ("0", "-12", "-12")
+    assert partial.missing_rate_asset_ids == [ETH, CAD]
+    assert partial.unknown_asset_ids == [UNKNOWN]
     assert not partial.is_valuation_complete
-    assert partial.planned == "0" and partial.target_amount == "10"
+    # A recorded zero rate is a price, not a missing one.
+    zero = _row(result, RENT)
+    assert zero.is_valuation_complete and zero.actual == "0"
+
+    assert result.summary.missing_rate_asset_ids == [EUR, ETH, CAD]
+    assert result.summary.unknown_asset_ids == [UNKNOWN]
+    assert not result.summary.is_valuation_complete
+    assert result.summary.net == result.summary.outflow == "-12"
 
 
-def test_summary_adds_rounded_category_subtotals(usd: Session) -> None:
-    tiny = "0.000000000000000001"
-    _rate(usd, 2, 1, "0.5", NOW)
-    with ledger_commit(usd, actor="test", reason="Two half units"):
-        _tx(usd, f"-{tiny}", 1, asset=2)
-        _tx(usd, f"-{tiny}", 2, asset=2)
-    report = budget_report.get_monthly_budget(usd, MONTH)
-    assert {row.category_id: row.spent for row in report.categories} == {
-        1: tiny,
-        2: tiny,
-        4: "0",
-        5: "0",
-    }
-    assert report.summary.actual_expense == "0.000000000000000002"
-    assert report.summary.remaining_expense == "-0.000000000000000002"
-    assert report.summary.actual_net_cash_flow == "-0.000000000000000002"
+def test_null_and_zero_amounts_need_no_rate(february: Session) -> None:
+    budgets.set_targets(
+        february, MONTH, {RENT: _onward("0", ETH), FOOD: _onward(None)}, reason="Plan"
+    )
+    categories.update_category(february, FUEL, ARCHIVE)
+    categories.update_category(february, FLIGHTS, ARCHIVE)
+    with ledger_commit(february, actor="test", reason="Zero amounts"):
+        _tx(february, "0", FOOD, asset=ETH)
+        _tx(february, "0", None, asset=ETH)
+        _tx(february, "0", None, asset=UNKNOWN)
+        _tx(february, "0", FUEL, asset=UNKNOWN)
+    report = budget_report.get_monthly_budget(february, MONTH)
+    assert report.summary.is_valuation_complete
+    assert all(row.is_valuation_complete for row in report.categories)
+    assert _row(report, RENT).target_amount == "0"
+    assert _row(report, FOOD).target_amount is None
+    # A zero transaction still gives its archived category a row.
+    assert {row.category_id for row in report.categories} == {RENT, FOOD, PAY, FUEL}
 
 
-def test_exact_accumulation_then_round_half_up(usd: Session) -> None:
-    tiny = "0.000000000000000001"
+def test_a_zero_transaction_delays_the_stop_month(february: Session) -> None:
+    _set(february, "2028-01", RENT, _onward("-5"))
+    with ledger_commit(february, actor="test", reason="Zero amount"):
+        _tx(february, "0", RENT)
+    categories.update_category(february, RENT, ARCHIVE)
+    assert _stored(february, RENT)[-1] == ("2028-03", "onward", None)
+
+
+def test_summary_adds_amounts_rounded_once_per_row(usd: Session) -> None:
     huge = "9" * 38
     budgets.set_targets(
-        usd,
-        MONTH,
-        {1: _baseline(huge), 2: _baseline(huge), 4: _baseline(tiny, 2)},
-        reason="Unrounded plans",
+        usd, MONTH, {RENT: _onward(f"-{huge}"), FOOD: _onward(f"-{huge}")}, reason="Big"
     )
-    _rate(usd, 2, 1, "0.5", "2028-02-01T00:00:00Z")
+    _rate(usd, EUR, USD, "0.5", "2028-02-01T00:00:00Z")
     with ledger_commit(usd, actor="test", reason="Tiny and large amounts"):
-        _tx(usd, f"-{huge}", 1)
-        _tx(usd, f"-{tiny}", 1)
-        _tx(usd, huge, 1)
-        _tx(usd, tiny, 4, asset=2)
-        _tx(usd, tiny, 3, asset=2)
-        _tx(usd, tiny, 3, asset=2)
+        _tx(usd, f"-{huge}", RENT)
+        _tx(usd, f"-{TINY}", RENT)
+        _tx(usd, huge, RENT)
+        # Half a unit rounds away from zero in each row; two halves make one unit.
+        _tx(usd, f"-{TINY}", FOOD, asset=EUR)
+        _tx(usd, f"-{TINY}", FUEL, asset=EUR)
+        _tx(usd, TINY, PAY, asset=EUR)
+        _tx(usd, TINY, PAY, asset=EUR)
     with localcontext(prec=4):
         result = budget_report.get_monthly_budget(usd, MONTH)
-    one = next(row for row in result.categories if row.category_id == 1)
-    four = next(row for row in result.categories if row.category_id == 4)
-    assert one.spent == tiny
-    assert one.remaining == str(int(huge) - 1) + "." + "9" * 18
-    assert four.spent == f"-{tiny}" and four.planned == tiny
-    assert result.summary.actual_income == tiny
-    assert result.summary.actual_expense == "0"
-    assert result.summary.actual_net_cash_flow == tiny
-    assert result.summary.planned_expense == str(int(huge) * 2) + tiny[1:]
+    assert [_row(result, c).actual for c in (RENT, FOOD, FUEL, PAY)] == [
+        f"-{TINY}",
+        f"-{TINY}",
+        f"-{TINY}",
+        TINY,
+    ]
+    assert _row(result, RENT).difference == f"{int(huge) - 1}.{'9' * 18}"
+    assert result.summary.outflow == "-0.000000000000000003"
+    assert result.summary.net == "-0.000000000000000002"
+    assert result.summary.planned_outflow == f"-{int(huge) * 2}"
+
+
+def test_wide_amounts_survive_a_division_by_a_tiny_rate(usd: Session) -> None:
+    _rate(usd, EUR, USD, "0.000000000000000003")
+    wide = "3" * 20 + "." + "3" * 18
+    with ledger_commit(usd, actor="test", reason="Wide"):
+        _tx(usd, wide, PAY)
+    report = budget_report.get_monthly_budget(usd, MONTH, quote_asset_id=EUR)
+    assert _row(report, PAY).actual == "1" * 38
 
 
 def test_report_uses_one_snapshot_and_preserves_outer_transactions(
@@ -532,53 +1017,12 @@ def test_report_uses_one_snapshot_and_preserves_outer_transactions(
         event.remove(engine, "before_cursor_execute", create_category_between_reads)
 
     assert inserted
-    assert first.summary.actual_income == first.summary.actual_expense == "0"
+    assert first.summary.inflow == first.summary.outflow == "0"
     assert all(row.category_id != 6 for row in first.categories)
     with ledger_commit(usd, actor="test", reason="Already writing"):
         _tx(usd, "-1", 6)
         usd.flush()
         second = budget_report.get_monthly_budget(usd, MONTH)
-        assert second.summary.actual_expense == "124"
-        assert second.summary.actual_income == "0"
+        assert second.summary.outflow == "-124"
         _tx(usd, "-2", 6)
-    assert budget_report.get_monthly_budget(usd, MONTH).summary.actual_expense == "126"
-
-
-def test_mutations_hold_writer_lock_through_validation_only_as_needed(
-    usd: Session,
-) -> None:
-    engine = usd.get_bind()
-    with engine.connect() as conn:
-        db_path = conn.exec_driver_sql("PRAGMA database_list").first()[2]
-    contender = sqlite3.connect(db_path, timeout=0)
-    checks = 0
-
-    def check_writer_lock(
-        conn: object, cursor: object, sql: str, *args: object
-    ) -> None:
-        nonlocal checks
-        if sql.startswith("SELECT") and "FROM category " in sql:
-            with pytest.raises(sqlite3.OperationalError, match="locked"):
-                contender.execute("BEGIN IMMEDIATE")
-            checks += 1
-
-    def check_released() -> None:
-        contender.execute("BEGIN IMMEDIATE")
-        contender.rollback()
-
-    event.listen(engine, "before_cursor_execute", check_writer_lock)
-    try:
-        budgets.set_targets(usd, MONTH, {1: _baseline("5")}, reason="Create")
-        check_released()
-        pending = Account(name="Not saved", **STAMPS)
-        usd.add(pending)
-        budgets.set_targets(usd, MONTH, {1: _baseline("5")}, reason="No-op")
-        check_released()
-        with pytest.raises(ConflictError):
-            categories.update_category(usd, 1, CategoryUpdateIn(group_id=2))
-        check_released()
-        assert checks >= 3
-        assert pending in usd.new
-    finally:
-        event.remove(engine, "before_cursor_execute", check_writer_lock)
-        contender.close()
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.outflow == "-126"
