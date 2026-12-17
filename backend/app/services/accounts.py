@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from ..ledger import ledger_commit
-from ..models import Account, Asset, Holding, HoldingSnapshot
+from ..models import Account, AllocationEdge, Asset, Holding, HoldingSnapshot
 from ..schemas import (
     AccountCreateIn,
     AccountOut,
@@ -378,6 +378,8 @@ def update_account(
         metadata={"entity": "account", "account_id": account_id},
     ):
         now = utc_now_iso()
+        if next_status == "archived":
+            require_no_allocations(session, account_id)
         account.name = next_name
         account.institution_name = next_institution
         account.mask = next_mask
@@ -601,3 +603,13 @@ def delete_holding_snapshot(
         session.delete(snapshot)
         session.flush()
         _recompute_holding_from_snapshots(session, holding, now=now)
+
+
+def require_no_allocations(session: Session, account_id: int) -> None:
+    if (
+        session.scalar(
+            select(AllocationEdge.id).where(AllocationEdge.source_account_id == account_id)
+        )
+        is not None
+    ):
+        raise ConflictError("Clear the account's allocation rules first")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -16,7 +17,9 @@ from pydantic import (
 )
 
 from .money import (
+    DECIMAL_SCALE,
     amount_sign,
+    amount_to_scaled_int,
     canonicalize_amount,
     canonicalize_quantity,
     canonicalize_rate,
@@ -775,3 +778,168 @@ class TransactionHistoryEntryOut(BaseModel):
     actor: str
     reason: str
     changes: list[TransactionHistoryChangeOut]
+
+
+class AllocationNodeCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: NameStr
+    notes: OptionalNotesStr = None
+    sort_order: Int64 = 0
+    reason: ReasonStr = "Create allocation node"
+
+
+class AllocationNodeUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: NameStr | None = None
+    notes: OptionalNotesStr = None
+    sort_order: Int64 | None = None
+    status: EntityStatus | None = None
+    reason: ReasonStr = "Update allocation node"
+
+    @model_validator(mode="after")
+    def _reject_null_non_nullable(self) -> AllocationNodeUpdateIn:
+        for field in ("name", "sort_order", "status"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class FundOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    notes: str | None
+    sort_order: int
+    status: EntityStatus
+    archived_at: str | None
+    created_at: str
+    updated_at: str
+
+
+class AllocationPoolOut(FundOut):
+    pass
+
+
+class FundAccountSettingOut(BaseModel):
+    account_id: int
+    account_name: str
+    included: bool
+
+
+class FundAccountSettingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    included: StrictBool
+    reason: ReasonStr = "Update Funds inclusion"
+
+
+RuleKind = Literal["asset", "fixed", "percent", "remainder"]
+
+
+class AllocationRuleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_pool_id: StrictInt | None = None
+    target_fund_id: StrictInt | None = None
+    rule_kind: RuleKind
+    asset_id: StrictInt | None = None
+    quantity: QuantityStr | None = None
+    percent: QuantityStr | None = None
+    note: OptionalShortNoteStr = None
+
+    @model_validator(mode="after")
+    def _check_payload(self) -> AllocationRuleIn:
+        if (self.target_pool_id is None) == (self.target_fund_id is None):
+            raise ValueError("Specify exactly one target")
+        if (self.asset_id is not None) != (self.rule_kind in ("asset", "fixed")):
+            raise ValueError("Only asset and fixed rules require asset_id")
+        if (self.quantity is not None) != (self.rule_kind == "fixed"):
+            raise ValueError("Only fixed rules require quantity")
+        if self.quantity is not None and amount_sign(self.quantity) != 1:
+            raise ValueError("quantity must be positive")
+        if (self.percent is not None) != (self.rule_kind == "percent"):
+            raise ValueError("Only percent rules require percent")
+        if self.percent is not None and not 0 < Decimal(self.percent) <= 100:
+            raise ValueError("percent must be positive and at most 100")
+        return self
+
+
+class AllocationRulesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rules: list[AllocationRuleIn]
+    reason: ReasonStr = "Replace allocation rules"
+
+    @model_validator(mode="after")
+    def _check_split(self) -> AllocationRulesIn:
+        kinds = [rule.rule_kind for rule in self.rules]
+        if len(set(kinds) - {"remainder"}) > 1 or kinds.count("remainder") > 1:
+            raise ValueError("Use one split mode and at most one remainder")
+        assets = [r.asset_id for r in self.rules if r.rule_kind == "asset"]
+        if len(assets) != len(set(assets)):
+            raise ValueError("Duplicate asset rule")
+        total = sum(amount_to_scaled_int(r.percent) for r in self.rules if r.percent)
+        if total > 100 * DECIMAL_SCALE or (total == 100 * DECIMAL_SCALE and "remainder" in kinds):
+            raise ValueError("Invalid percentage total or redundant remainder")
+        return self
+
+
+class AllocationEdgeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    source_account_id: int | None
+    source_pool_id: int | None
+    target_pool_id: int | None
+    target_fund_id: int | None
+    rule_kind: RuleKind
+    asset_id: int | None
+    quantity: str | None
+    percent: str | None
+    priority: int | None
+    note: str | None
+    created_at: str
+    updated_at: str
+
+
+class BasketOut(BaseModel):
+    holdings: dict[int, str]
+    valued_total: str
+    is_valuation_complete: bool
+    missing_rate_asset_ids: list[int]
+
+
+class EvaluatedNodeOut(BasketOut):
+    id: int
+
+
+class EvaluatedEdgeOut(EvaluatedNodeOut):
+    shortfall_quantity: str | None = None
+
+
+class UnallocatedSourceOut(BaseModel):
+    source_account_id: int | None
+    source_pool_id: int | None
+    holdings: dict[int, str]
+
+
+class UnallocatedOut(BasketOut):
+    sources: list[UnallocatedSourceOut]
+
+
+class AllocationWarningOut(BaseModel):
+    code: Literal["fixed_claim_shortfall"]
+    edge_id: int
+
+
+class FundGraphEvaluationOut(BaseModel):
+    quote_asset_id: int
+    accounts: list[EvaluatedNodeOut]
+    pools: list[EvaluatedNodeOut]
+    funds: list[EvaluatedNodeOut]
+    edges: list[EvaluatedEdgeOut]
+    unallocated: UnallocatedOut
+    warnings: list[AllocationWarningOut]
