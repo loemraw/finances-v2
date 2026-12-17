@@ -14,7 +14,8 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any
+from functools import wraps
+from typing import Any, Protocol
 
 from sqlalchemy import (
     CheckConstraint,
@@ -369,6 +370,35 @@ def verify_ledger_triggers(conn: Connection) -> list[str]:
             if expected not in triggers:
                 violations.append(f"Domain table '{tname}' is missing trigger '{expected}'")
     return violations
+
+
+class _LedgerOperation[Result, **P](Protocol):
+    def __call__(self, session: Session, *args: P.args, **kwargs: P.kwargs) -> Result: ...
+
+
+def serialized_ledger_write[Result, **P](
+    operation: _LedgerOperation[Result, P],
+) -> _LedgerOperation[Result, P]:
+    """Keep SQLite precondition reads and a possible ledger commit under one writer lock."""
+
+    @wraps(operation)
+    def write(session: Session, *args: P.args, **kwargs: P.kwargs) -> Result:
+        connection = session.connection()
+        driver = connection.connection.driver_connection
+        if driver is None or driver.in_transaction:
+            return operation(session, *args, **kwargs)
+
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            return operation(session, *args, **kwargs)
+        finally:
+            # ledger_commit ends the transaction on actual writes. Release only
+            # our reservation on a no-op or validation error, leaving any pending
+            # ORM state on the caller's session untouched.
+            if not connection.closed and driver.in_transaction:
+                connection.exec_driver_sql("ROLLBACK")
+
+    return write
 
 
 @contextmanager

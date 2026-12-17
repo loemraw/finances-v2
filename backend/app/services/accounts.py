@@ -197,7 +197,29 @@ def ensure_unknown_asset(
     return to_asset_out(asset), True
 
 
-def _load_account(session: Session, account_id: int) -> Account:
+def require_assets(session: Session, requested_asset_ids: list[int]) -> None:
+    if requested_asset_ids:
+        for asset_id in requested_asset_ids:
+            if not _in_int64_range(asset_id):
+                raise NotFoundError(f"Asset {asset_id} not found")
+        existing_asset_ids = set(
+            session.scalars(select(Asset.id).where(Asset.id.in_(requested_asset_ids))).all()
+        )
+        for asset_id in requested_asset_ids:
+            if asset_id not in existing_asset_ids:
+                raise NotFoundError(f"Asset {asset_id} not found")
+
+
+def load_account(session: Session, account_id: int) -> Account:
+    if not _in_int64_range(account_id):
+        raise NotFoundError(f"Account {account_id} not found")
+    account = session.get(Account, account_id)
+    if account is None:
+        raise NotFoundError(f"Account {account_id} not found")
+    return account
+
+
+def _load_account_with_holdings(session: Session, account_id: int) -> Account:
     if not _in_int64_range(account_id):
         raise NotFoundError(f"Account {account_id} not found")
     stmt = (
@@ -213,11 +235,7 @@ def _load_account(session: Session, account_id: int) -> Account:
 
 
 def _load_holding(session: Session, account_id: int, holding_id: int) -> tuple[Account, Holding]:
-    if not _in_int64_range(account_id):
-        raise NotFoundError(f"Account {account_id} not found")
-    account = session.get(Account, account_id)
-    if account is None:
-        raise NotFoundError(f"Account {account_id} not found")
+    account = load_account(session, account_id)
     if not _in_int64_range(holding_id):
         raise NotFoundError(f"Holding {holding_id} not found for account {account_id}")
     stmt = (
@@ -232,7 +250,7 @@ def _load_holding(session: Session, account_id: int, holding_id: int) -> tuple[A
     return account, holding
 
 
-def _require_active_account(account: Account) -> None:
+def require_active_account(account: Account) -> None:
     if account.status != "active":
         raise ConflictError(f"Account {account.id} is archived and cannot be modified")
 
@@ -366,16 +384,7 @@ def create_account(
     if len(set(requested_asset_ids)) != len(requested_asset_ids):
         raise DomainValidationError("Duplicate asset_id in initial_holdings")
 
-    if requested_asset_ids:
-        for asset_id in requested_asset_ids:
-            if not _in_int64_range(asset_id):
-                raise NotFoundError(f"Asset {asset_id} not found")
-        existing_asset_ids = set(
-            session.scalars(select(Asset.id).where(Asset.id.in_(requested_asset_ids))).all()
-        )
-        for asset_id in requested_asset_ids:
-            if asset_id not in existing_asset_ids:
-                raise NotFoundError(f"Asset {asset_id} not found")
+    require_assets(session, requested_asset_ids)
 
     now = utc_now_iso()
     with ledger_commit(
@@ -423,21 +432,17 @@ def create_account(
             )
             session.add(snapshot)
 
-    return _to_account_out(_load_account(session, account.id))
+    return _to_account_out(_load_account_with_holdings(session, account.id))
 
 
 def get_account(session: Session, account_id: int) -> AccountOut:
-    return _to_account_out(_load_account(session, account_id))
+    return _to_account_out(_load_account_with_holdings(session, account_id))
 
 
 def update_account(
     session: Session, account_id: int, payload: AccountUpdateIn, *, actor: str = "user"
 ) -> AccountOut:
-    if not _in_int64_range(account_id):
-        raise NotFoundError(f"Account {account_id} not found")
-    account = session.get(Account, account_id)
-    if account is None:
-        raise NotFoundError(f"Account {account_id} not found")
+    account = load_account(session, account_id)
 
     next_name = (
         payload.name
@@ -465,7 +470,7 @@ def update_account(
         or next_status != account.status
     )
     if not changed:
-        return _to_account_out(_load_account(session, account_id))
+        return _to_account_out(_load_account_with_holdings(session, account_id))
 
     with ledger_commit(
         session,
@@ -485,18 +490,14 @@ def update_account(
             account.archived_at = now if next_status == "archived" else None
         account.updated_at = now
 
-    return _to_account_out(_load_account(session, account_id))
+    return _to_account_out(_load_account_with_holdings(session, account_id))
 
 
 def add_holding(
     session: Session, account_id: int, payload: HoldingCreateIn, *, actor: str = "user"
 ) -> HoldingOut:
-    if not _in_int64_range(account_id):
-        raise NotFoundError(f"Account {account_id} not found")
-    account = session.get(Account, account_id)
-    if account is None:
-        raise NotFoundError(f"Account {account_id} not found")
-    _require_active_account(account)
+    account = load_account(session, account_id)
+    require_active_account(account)
     load_asset(session, payload.asset_id)
 
     dup = session.scalar(
@@ -562,7 +563,7 @@ def update_holding(
     actor: str = "user",
 ) -> HoldingOut:
     account, holding = _load_holding(session, account_id, holding_id)
-    _require_active_account(account)
+    require_active_account(account)
 
     next_asset_id = (
         payload.asset_id
@@ -657,7 +658,7 @@ def create_holding_snapshot(
     actor: str = "user",
 ) -> HoldingSnapshotOut:
     account, holding = _load_holding(session, account_id, holding_id)
-    _require_active_account(account)
+    require_active_account(account)
 
     now = utc_now_iso()
     as_of = payload.as_of if payload.as_of is not None else now
@@ -711,7 +712,7 @@ def delete_holding_snapshot(
     ).one_or_none()
     if snapshot is None:
         raise NotFoundError(f"Snapshot {snapshot_id} not found for holding {holding_id}")
-    _require_active_account(account)
+    require_active_account(account)
 
     now = utc_now_iso()
     with ledger_commit(

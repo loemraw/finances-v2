@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from decimal import Decimal
+from itertools import batched
+
+from sqlalchemy import Integer, String, column, func, select, values
 from sqlalchemy.orm import Session
 
 from ..ledger import ledger_commit
@@ -192,3 +195,64 @@ def list_effective_asset_rates(
             )
         )
     return out
+
+
+def _daily_direct_rates(
+    session: Session, requests: set[tuple[int, int, str]]
+) -> dict[tuple[int, int, str], Decimal]:
+    """One indexed history lookup per distinct (asset, quote, day) in bounded batches."""
+    rates = {}
+    for batch in batched(requests, 300):
+        days = (
+            values(column("source", Integer), column("dest", Integer), column("day", String))
+            .data(list(batch))
+            .cte("days")
+        )
+        latest = (
+            select(AssetRate.rate)
+            .where(
+                AssetRate.asset_id == days.c.source,
+                AssetRate.quote_asset_id == days.c.dest,
+                AssetRate.as_of <= days.c.day + "T23:59:59Z",
+            )
+            .order_by(AssetRate.as_of.desc(), AssetRate.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        stmt = select(days.c.source, days.c.dest, days.c.day, latest)
+        for source, dest, day, rate in session.execute(stmt):
+            if rate is not None:
+                rates[source, dest, day] = Decimal(rate)
+    return rates
+
+
+def daily_conversion_rates(
+    session: Session,
+    requests: set[tuple[int, str]],
+    *,
+    quote_asset_id: int,
+    base_asset_id: int | None,
+) -> dict[tuple[int, str], Decimal]:
+    """Identity, then direct, then two directed legs via base. Unpriced pairs stay absent."""
+    rates = {(asset, day): Decimal(1) for asset, day in requests if asset == quote_asset_id}
+    direct = _daily_direct_rates(
+        session, {(asset, quote_asset_id, day) for asset, day in requests - rates.keys()}
+    )
+    for (asset, _, day), rate in direct.items():
+        rates[asset, day] = rate
+
+    if base_asset_id is None or base_asset_id == quote_asset_id:
+        return rates
+
+    missing = {(asset, day) for asset, day in requests - rates.keys() if asset != base_asset_id}
+    legs = _daily_direct_rates(
+        session,
+        {(asset, base_asset_id, day) for asset, day in missing}
+        | {(base_asset_id, quote_asset_id, day) for _, day in missing},
+    )
+    for asset, day in missing:
+        first = legs.get((asset, base_asset_id, day))
+        second = legs.get((base_asset_id, quote_asset_id, day))
+        if first is not None and second is not None:
+            rates[asset, day] = first * second
+    return rates

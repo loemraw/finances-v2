@@ -21,6 +21,7 @@ from .money import (
     amount_sign,
     amount_to_scaled_int,
     canonicalize_amount,
+    canonicalize_nonnegative_amount,
     canonicalize_quantity,
     canonicalize_rate,
     negate_amount,
@@ -963,3 +964,96 @@ class FundGraphEvaluationOut(BaseModel):
     edges: list[EvaluatedEdgeOut]
     unallocated: UnallocatedOut
     warnings: list[AllocationWarningOut]
+
+
+class BudgetAccountSettingOut(BaseModel):
+    account_id: int
+    account_name: str
+    included: bool
+
+
+class BudgetAccountSettingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    included: StrictBool
+    reason: ReasonStr = "Update budget account inclusion"
+
+
+class BudgetTargetFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Annotated[StrictStr, AfterValidator(canonicalize_nonnegative_amount)]
+    asset_id: StrictInt | None = None
+    applies: Literal["onward", "this_month"]
+    clear_future: StrictBool = False
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> BudgetTargetFields:
+        if self.clear_future and self.applies == "this_month":
+            raise ValueError("clear_future requires an onward target")
+        return self
+
+
+class BudgetTargetIn(BudgetTargetFields):
+    reason: ReasonStr = "Set budget target"
+
+
+class BudgetTargetEntryIn(BudgetTargetFields):
+    category_id: StrictInt
+
+
+class BudgetTargetsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    targets: list[BudgetTargetEntryIn] = Field(min_length=1)
+    reason: ReasonStr = "Set budget targets"
+
+    @model_validator(mode="after")
+    def _unique_categories(self) -> BudgetTargetsIn:
+        if len({t.category_id for t in self.targets}) != len(self.targets):
+            raise ValueError("Only one target per category is allowed")
+        return self
+
+
+class ResolvedBudgetTarget(BaseModel):
+    category_id: int
+    target_amount: str
+    target_asset_id: int | None
+    target_source: Literal["onward", "this_month", "default_zero"]
+    baseline_effective_from: str | None
+
+
+class BudgetTargetOut(ResolvedBudgetTarget):
+    month: str
+
+
+class BudgetValuationOut(BaseModel):
+    is_valuation_complete: bool
+    missing_rate_asset_ids: list[int]
+
+
+class BudgetCategoryOut(ResolvedBudgetTarget, BudgetValuationOut):
+    category_name: str
+    group_id: int
+    group_name: str
+    planned: str
+    spent: str
+    remaining: str
+
+
+class BudgetSummaryOut(BudgetValuationOut):
+    planned_expense: str
+    actual_expense: str
+    remaining_expense: str
+    actual_income_categorized: str
+    uncategorized_outflow: str
+    uncategorized_inflow: str
+    actual_income: str
+    actual_net_cash_flow: str
+
+
+class MonthlyBudgetOut(BaseModel):
+    month: str
+    quote_asset_id: int
+    summary: BudgetSummaryOut
+    categories: list[BudgetCategoryOut]

@@ -57,14 +57,20 @@ def _canonical_setting_value(session: Session, key: str, value: str) -> str:
     return str(asset_id)
 
 
+def find_base_asset_id(session: Session) -> int | None:
+    """Return the base asset if configured, including for optional conversion paths."""
+    setting = session.get(AppSetting, BASE_ASSET_ID_KEY)
+    return _parse_base_asset_id(setting.value) if setting is not None else None
+
+
 def get_base_asset_id(session: Session, *, explicit_field: str = "quote_asset_id") -> int:
     """Return the configured base reporting asset ID; DomainValidationError when unset."""
-    setting = session.get(AppSetting, BASE_ASSET_ID_KEY)
-    if setting is None:
+    asset_id = find_base_asset_id(session)
+    if asset_id is None:
         raise DomainValidationError(
             f"{BASE_ASSET_ID_KEY} is not configured; set it or pass {explicit_field} explicitly"
         )
-    return _parse_base_asset_id(setting.value)
+    return asset_id
 
 
 def upsert_setting(

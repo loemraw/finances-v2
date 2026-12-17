@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import cast
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from ..ledger import ledger_commit
-from ..models import Category, CategoryGroup, Tag
+from ..ledger import ledger_commit, serialized_ledger_write
+from ..models import BudgetAmount, Category, CategoryGroup, Tag
 from ..schemas import (
     CategoryCreateIn,
     CategoryGroupCreateIn,
@@ -94,19 +94,44 @@ def _load_category_group(session: Session, group_id: int) -> CategoryGroup:
     return group
 
 
-def _load_category(session: Session, category_id: int) -> Category:
-    if not in_int64_range(category_id):
-        raise NotFoundError(f"Category {category_id} not found")
-    stmt = (
-        select(Category)
-        .where(Category.id == category_id)
-        .options(joinedload(Category.group))
-        .execution_options(populate_existing=True)
+def load_category(session: Session, category_id: int) -> Category:
+    return load_categories(session, {category_id})[category_id]
+
+
+def load_categories(session: Session, category_ids: set[int]) -> dict[int, Category]:
+    if not category_ids:
+        return {}
+    for cid in category_ids:
+        if not in_int64_range(cid):
+            raise NotFoundError(f"Category {cid} not found")
+    rows = (
+        session.scalars(
+            select(Category)
+            .where(Category.id.in_(category_ids))
+            .options(joinedload(Category.group))
+            .execution_options(populate_existing=True)
+        )
+        .unique()
+        .all()
     )
-    category = session.scalars(stmt).unique().one_or_none()
-    if category is None:
-        raise NotFoundError(f"Category {category_id} not found")
-    return category
+    found = {cat.id: cat for cat in rows}
+    for cid in sorted(category_ids):
+        if cid not in found:
+            raise NotFoundError(f"Category {cid} not found")
+    return found
+
+
+def require_active_category(category: Category) -> None:
+    if category.status != "active":
+        raise ConflictError(f"Category {category.id} is archived")
+    if category.group.status != "active":
+        raise ConflictError(f"Category group {category.group_id} is archived")
+
+
+def _require_no_budget_targets(session: Session, category_ids: list[int]) -> None:
+    targets = select(BudgetAmount.id).where(BudgetAmount.category_id.in_(category_ids))
+    if session.scalar(targets.exists().select()):
+        raise ConflictError("Categories with budget targets cannot become income categories")
 
 
 def list_category_groups(
@@ -176,6 +201,7 @@ def get_category_group(session: Session, group_id: int) -> CategoryGroupOut:
     )
 
 
+@serialized_ledger_write
 def update_category_group(
     session: Session,
     group_id: int,
@@ -205,6 +231,9 @@ def update_category_group(
         if "status" in payload.model_fields_set and payload.status is not None
         else group.status
     )
+
+    if group.kind == "expense" and next_kind == "income":
+        _require_no_budget_targets(session, [category.id for category in group.categories])
 
     if next_name != group.name:
         dup = session.scalar(
@@ -252,16 +281,8 @@ def update_category_group(
     )
 
 
-def list_categories(
-    session: Session,
-    *,
-    include_archived: bool = False,
-    group_id: int | None = None,
-) -> list[CategoryOut]:
-    if group_id is not None and not in_int64_range(group_id):
-        return []
-
-    stmt = (
+def ordered_categories() -> Select[Category]:
+    return (
         select(Category)
         .join(CategoryGroup, Category.group_id == CategoryGroup.id)
         .options(joinedload(Category.group))
@@ -274,6 +295,18 @@ def list_categories(
             Category.id.asc(),
         )
     )
+
+
+def list_categories(
+    session: Session,
+    *,
+    include_archived: bool = False,
+    group_id: int | None = None,
+) -> list[CategoryOut]:
+    if group_id is not None and not in_int64_range(group_id):
+        return []
+
+    stmt = ordered_categories()
     if not include_archived:
         stmt = stmt.where(Category.status == "active", CategoryGroup.status == "active")
     if group_id is not None:
@@ -331,13 +364,14 @@ def create_category(
             ) from exc
         raise
 
-    return to_category_out(_load_category(session, category.id))
+    return to_category_out(load_category(session, category.id))
 
 
 def get_category(session: Session, category_id: int) -> CategoryOut:
-    return to_category_out(_load_category(session, category_id))
+    return to_category_out(load_category(session, category_id))
 
 
+@serialized_ledger_write
 def update_category(
     session: Session,
     category_id: int,
@@ -345,7 +379,7 @@ def update_category(
     *,
     actor: str = "user",
 ) -> CategoryOut:
-    category = _load_category(session, category_id)
+    category = load_category(session, category_id)
 
     next_group_id = (
         payload.group_id
@@ -376,6 +410,8 @@ def update_category(
             raise NotFoundError(f"Category group {next_group_id} not found")
         if target_group.status != "active":
             raise ConflictError(f"Cannot move category into archived group {next_group_id}")
+        if category.group.kind == "expense" and target_group.kind == "income":
+            _require_no_budget_targets(session, [category_id])
     else:
         target_group = category.group
 
@@ -428,7 +464,7 @@ def update_category(
             ) from exc
         raise
 
-    return to_category_out(_load_category(session, category_id))
+    return to_category_out(load_category(session, category_id))
 
 
 def list_tags(session: Session, *, include_archived: bool = False) -> list[TagOut]:

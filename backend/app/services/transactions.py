@@ -65,24 +65,16 @@ from ..validation import (
     utc_now_iso,
     validate_int64,
 )
-from .accounts import load_asset, to_asset_out
-from .categories import to_category_out, to_tag_out
+from .accounts import load_account, load_asset, require_active_account, to_asset_out
+from .categories import (
+    load_categories,
+    load_category,
+    require_active_category,
+    to_category_out,
+    to_tag_out,
+)
 from .errors import ConflictError, DomainValidationError, NotFoundError
 from .system import get_base_asset_id
-
-
-def _load_account_or_404(session: Session, account_id: int) -> Account:
-    if not in_int64_range(account_id):
-        raise NotFoundError(f"Account {account_id} not found")
-    account = session.get(Account, account_id)
-    if account is None:
-        raise NotFoundError(f"Account {account_id} not found")
-    return account
-
-
-def _require_active_account(account: Account) -> None:
-    if account.status != "active":
-        raise ConflictError(f"Account {account.id} is archived and cannot be modified")
 
 
 def _load_tx_or_404(session: Session, transaction_id: int) -> Transaction:
@@ -92,31 +84,6 @@ def _load_tx_or_404(session: Session, transaction_id: int) -> Transaction:
     if tx is None:
         raise NotFoundError(f"Transaction {transaction_id} not found")
     return tx
-
-
-def _load_category_with_group_or_404(session: Session, category_id: int) -> Category:
-    if not in_int64_range(category_id):
-        raise NotFoundError(f"Category {category_id} not found")
-    cat = (
-        session.scalars(
-            select(Category)
-            .where(Category.id == category_id)
-            .options(joinedload(Category.group))
-            .execution_options(populate_existing=True)
-        )
-        .unique()
-        .one_or_none()
-    )
-    if cat is None:
-        raise NotFoundError(f"Category {category_id} not found")
-    return cat
-
-
-def _require_active_category(category: Category) -> None:
-    if category.status != "active":
-        raise ConflictError(f"Category {category.id} is archived")
-    if category.group.status != "active":
-        raise ConflictError(f"Category group {category.group_id} is archived")
 
 
 def _load_tags_map_or_404(session: Session, tag_ids: set[int]) -> dict[int, Tag]:
@@ -149,29 +116,6 @@ def _load_tx_tag_ids(session: Session, tx_ids: set[int]) -> dict[int, set[int]]:
 
 def _is_unique_violation(exc: IntegrityError, fragment: str = "UNIQUE constraint failed") -> bool:
     return fragment in str(exc.orig)
-
-
-def _load_categories_map_or_404(session: Session, category_ids: set[int]) -> dict[int, Category]:
-    if not category_ids:
-        return {}
-    for cid in category_ids:
-        if not in_int64_range(cid):
-            raise NotFoundError(f"Category {cid} not found")
-    rows = (
-        session.scalars(
-            select(Category)
-            .where(Category.id.in_(category_ids))
-            .options(joinedload(Category.group))
-            .execution_options(populate_existing=True)
-        )
-        .unique()
-        .all()
-    )
-    found = {cat.id: cat for cat in rows}
-    for cid in sorted(category_ids):
-        if cid not in found:
-            raise NotFoundError(f"Category {cid} not found")
-    return found
 
 
 def _load_active_children_by_parent(
@@ -425,12 +369,12 @@ def _validate_transfer_amounts(
 def create_transaction(
     session: Session, payload: TransactionCreateIn, *, actor: str = "user"
 ) -> TransactionOut:
-    account = _load_account_or_404(session, payload.account_id)
-    _require_active_account(account)
+    account = load_account(session, payload.account_id)
+    require_active_account(account)
 
     if payload.transfer_account_id is not None:
-        transfer_account = _load_account_or_404(session, payload.transfer_account_id)
-        _require_active_account(transfer_account)
+        transfer_account = load_account(session, payload.transfer_account_id)
+        require_active_account(transfer_account)
 
     if payload.asset_id is not None:
         primary_asset_id = load_asset(session, payload.asset_id).id
@@ -453,8 +397,8 @@ def create_transaction(
         )
 
     if payload.category_id is not None:
-        category = _load_category_with_group_or_404(session, payload.category_id)
-        _require_active_category(category)
+        category = load_category(session, payload.category_id)
+        require_active_category(category)
 
     if payload.tag_ids:
         tags_map = _load_tags_map_or_404(session, set(payload.tag_ids))
@@ -542,8 +486,8 @@ def update_transaction(
     if tx.deleted_at is not None:
         raise ConflictError(f"Transaction {transaction_id} is deleted and cannot be updated")
 
-    current_account = _load_account_or_404(session, tx.account_id)
-    _require_active_account(current_account)
+    current_account = load_account(session, tx.account_id)
+    require_active_account(current_account)
 
     fields_set = payload.model_fields_set
 
@@ -601,8 +545,8 @@ def update_transaction(
         )
 
     if next_account_id != tx.account_id:
-        target_account = _load_account_or_404(session, next_account_id)
-        _require_active_account(target_account)
+        target_account = load_account(session, next_account_id)
+        require_active_account(target_account)
 
     if next_asset_id != tx.asset_id:
         load_asset(session, next_asset_id)
@@ -617,8 +561,8 @@ def update_transaction(
         next_category_id = tx.category_id
 
     if next_category_id is not None and next_category_id != tx.category_id:
-        category = _load_category_with_group_or_404(session, next_category_id)
-        _require_active_category(category)
+        category = load_category(session, next_category_id)
+        require_active_category(category)
 
     if tx.transfer_transaction_id is not None:
         cp = session.get(Transaction, tx.transfer_transaction_id)
@@ -753,8 +697,8 @@ def soft_delete_transaction(
     if tx.parent_transaction_id is not None:
         raise ConflictError("Cannot directly delete a split child; update splits on parent")
 
-    account = _load_account_or_404(session, tx.account_id)
-    _require_active_account(account)
+    account = load_account(session, tx.account_id)
+    require_active_account(account)
 
     if tx.deleted_at is not None:
         return
@@ -801,8 +745,8 @@ def restore_transaction(
     if tx.parent_transaction_id is not None:
         raise ConflictError("Cannot directly restore a split child; restore parent instead")
 
-    account = _load_account_or_404(session, tx.account_id)
-    _require_active_account(account)
+    account = load_account(session, tx.account_id)
+    require_active_account(account)
 
     if tx.deleted_at is None:
         return _build_transaction_out(session, tx.id)
@@ -849,8 +793,8 @@ def add_transaction_tags(
         raise DomainValidationError("Split parent transactions cannot have tags")
     if tx.deleted_at is not None:
         raise ConflictError(f"Transaction {transaction_id} is deleted")
-    account = _load_account_or_404(session, tx.account_id)
-    _require_active_account(account)
+    account = load_account(session, tx.account_id)
+    require_active_account(account)
 
     tags_map = _load_tags_map_or_404(session, set(payload.tag_ids))
     existing_tag_ids = _load_tx_tag_ids(session, {tx.id})[tx.id]
@@ -900,8 +844,8 @@ def remove_transaction_tag(
         raise DomainValidationError("Split parent transactions cannot have tags")
     if tx.deleted_at is not None:
         raise ConflictError(f"Transaction {transaction_id} is deleted")
-    account = _load_account_or_404(session, tx.account_id)
-    _require_active_account(account)
+    account = load_account(session, tx.account_id)
+    require_active_account(account)
 
     existing_link = session.get(TransactionTag, (tx.id, tag_id))
     if existing_link is None:
@@ -943,8 +887,8 @@ def replace_transaction_splits(
     if parent.deleted_at is not None:
         raise ConflictError(f"Transaction {transaction_id} is deleted")
 
-    account = _load_account_or_404(session, parent.account_id)
-    _require_active_account(account)
+    account = load_account(session, parent.account_id)
+    require_active_account(account)
 
     if parent.transfer_transaction_id is not None:
         raise ConflictError("Cannot split a paired transfer; unlink transfer first")
@@ -962,7 +906,7 @@ def replace_transaction_splits(
     parent_existing_tags = existing_tags_by_tx[parent.id]
 
     all_cat_ids = {line.category_id for line in payload.splits if line.category_id is not None}
-    categories_by_id = _load_categories_map_or_404(session, all_cat_ids)
+    categories_by_id = load_categories(session, all_cat_ids)
 
     all_tag_ids: set[int] = set()
     for line in payload.splits:
@@ -991,7 +935,7 @@ def replace_transaction_splits(
                     )
 
             if line.category_id is not None and line.category_id != existing.category_id:
-                _require_active_category(categories_by_id[line.category_id])
+                require_active_category(categories_by_id[line.category_id])
 
             existing_line_tags = existing_tags_by_tx[existing.id]
             for tid in sorted(set(line.tag_ids) - existing_line_tags):
@@ -1018,7 +962,7 @@ def replace_transaction_splits(
             )
         else:
             if line.category_id is not None:
-                _require_active_category(categories_by_id[line.category_id])
+                require_active_category(categories_by_id[line.category_id])
             for tid in sorted(set(line.tag_ids)):
                 if tags_by_id[tid].status != "active":
                     raise ConflictError(f"Tag {tid} is archived")
@@ -1178,12 +1122,12 @@ def unsplit_transaction(
     if parent.deleted_at is not None:
         raise ConflictError(f"Transaction {transaction_id} is deleted")
 
-    account = _load_account_or_404(session, parent.account_id)
-    _require_active_account(account)
+    account = load_account(session, parent.account_id)
+    require_active_account(account)
 
     if body.category_id is not None:
-        category = _load_category_with_group_or_404(session, body.category_id)
-        _require_active_category(category)
+        category = load_category(session, body.category_id)
+        require_active_category(category)
 
     if body.tag_ids is not None and body.tag_ids:
         tags_map = _load_tags_map_or_404(session, set(body.tag_ids))
@@ -1250,10 +1194,10 @@ def link_transfer(
     if tx.deleted_at is not None or cp.deleted_at is not None:
         raise ConflictError("Cannot link a soft-deleted transaction")
 
-    tx_account = _load_account_or_404(session, tx.account_id)
-    cp_account = _load_account_or_404(session, cp.account_id)
-    _require_active_account(tx_account)
-    _require_active_account(cp_account)
+    tx_account = load_account(session, tx.account_id)
+    cp_account = load_account(session, cp.account_id)
+    require_active_account(tx_account)
+    require_active_account(cp_account)
 
     if tx.transfer_transaction_id == cp.id and cp.transfer_transaction_id == tx.id:
         return _build_transaction_out(session, tx.id)
@@ -1310,8 +1254,8 @@ def unlink_transfer(
     if tx.deleted_at is not None:
         raise ConflictError(f"Transaction {transaction_id} is deleted")
 
-    account = _load_account_or_404(session, tx.account_id)
-    _require_active_account(account)
+    account = load_account(session, tx.account_id)
+    require_active_account(account)
 
     if tx.transfer_transaction_id is None:
         return _build_transaction_out(session, tx.id)
@@ -1850,7 +1794,7 @@ def bulk_mutate_transactions(
     target_category: Category | None = None
     tags_map: dict[int, Tag] = {}
     if payload.action == "set_category" and payload.category_id is not None:
-        target_category = _load_category_with_group_or_404(session, payload.category_id)
+        target_category = load_category(session, payload.category_id)
     elif payload.action in ("add_tags", "remove_tags"):
         assert payload.tag_ids is not None
         tags_map = _load_tags_map_or_404(session, set(payload.tag_ids))
@@ -1863,7 +1807,7 @@ def bulk_mutate_transactions(
 
     for tx in ordered_targets:
         acct = accounts_by_id[tx.account_id]
-        _require_active_account(acct)
+        require_active_account(acct)
 
         if payload.action == "soft_delete":
             if tx.parent_transaction_id is not None:
@@ -1942,7 +1886,7 @@ def bulk_mutate_transactions(
         return BulkTransactionResultOut(commit_id=None, affected_count=0, transaction_ids=[])
 
     if payload.action == "set_category" and target_category is not None:
-        _require_active_category(target_category)
+        require_active_category(target_category)
     elif payload.action == "add_tags":
         newly_added_tag_ids = {tid for tids in tags_delta.values() for tid in tids}
         for tag_id in sorted(newly_added_tag_ids):

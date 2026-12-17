@@ -130,6 +130,11 @@ def canonicalize_rate(raw: object) -> str:
     return _canonicalize_decimal(raw, field="rate", allow_negative=False)
 
 
+def canonicalize_nonnegative_amount(raw: object) -> str:
+    """Canonicalize an exact decimal amount with no negative sign, including -0."""
+    return _canonicalize_decimal(raw, field="amount", allow_negative=False)
+
+
 def canonicalize_amount(raw: object, *, field: str = "amount") -> str:
     """Canonicalize a signed exact decimal transaction amount string."""
     return _canonicalize_decimal(raw, field=field, allow_negative=True)
