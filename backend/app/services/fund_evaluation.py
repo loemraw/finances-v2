@@ -11,6 +11,7 @@ from ..models import (
     Account,
     AllocationEdge,
     AllocationPool,
+    Asset,
     AssetRate,
     Fund,
     FundExcludedAccount,
@@ -162,11 +163,21 @@ def resolve_rate(asset: int, quote: int, base: int | None, rates: Rates) -> Deci
     return numerator / denominator
 
 
-def value(basket: Basket, quote: int, base: int | None, rates: Rates) -> s.BasketOut:
+def value(
+    basket: Basket,
+    quote: int,
+    base: int | None,
+    rates: Rates,
+    unknown_assets: frozenset[int] = frozenset(),
+) -> s.BasketOut:
     total = ZERO
-    missing = []
+    missing: list[int] = []
+    unknown: list[int] = []
     for asset, qty in basket.items():
         if not qty:
+            continue
+        if asset in unknown_assets:
+            unknown.append(asset)
             continue
         rate = resolve_rate(asset, quote, base, rates)
         if rate is None:
@@ -190,7 +201,8 @@ def value(basket: Basket, quote: int, base: int | None, rates: Rates) -> s.Baske
         holdings=holdings(basket),
         valued_total=canonical(rounded),
         missing_rate_asset_ids=sorted(missing),
-        is_valuation_complete=not missing,
+        unknown_asset_ids=sorted(unknown),
+        is_valuation_complete=not missing and not unknown,
     )
 
 
@@ -218,7 +230,13 @@ def _evaluate_snapshot(
         base = None
     quote = base if quote_asset_id is None else quote_asset_id
     assert quote is not None
-    load_asset(db, quote)
+    load_asset(
+        db,
+        quote,
+        allow_unknown=False,
+        unknown_error="quote_asset_id cannot be the system unknown placeholder asset",
+    )
+    unknown_assets = frozenset(db.scalars(select(Asset.id).where(Asset.is_unknown.is_(True))))
     accounts = _accounts(db, cutoff)
     pools: dict[int, Basket] = {p.id: {} for p in list_nodes(db, AllocationPool)}
     funds: dict[int, Basket] = {f.id: {} for f in list_nodes(db, Fund)}
@@ -266,7 +284,7 @@ def _evaluate_snapshot(
 
     def nodes(items: dict[int, Basket]) -> list[s.EvaluatedNodeOut]:
         return [
-            s.EvaluatedNodeOut(id=key, **value(b, quote, base, rates).model_dump())
+            s.EvaluatedNodeOut(id=key, **value(b, quote, base, rates, unknown_assets).model_dump())
             for key, b in items.items()
         ]
 
@@ -280,12 +298,13 @@ def _evaluate_snapshot(
                 s.EvaluatedEdgeOut(
                     id=e.id,
                     shortfall_quantity=canonical(shortages[e.id]) if e.id in shortages else None,
-                    **value(transfers[e.id], quote, base, rates).model_dump(),
+                    **value(transfers[e.id], quote, base, rates, unknown_assets).model_dump(),
                 )
                 for e in edges
             ],
             unallocated=s.UnallocatedOut(
-                sources=sources, **value(unallocated, quote, base, rates).model_dump()
+                sources=sources,
+                **value(unallocated, quote, base, rates, unknown_assets).model_dump(),
             ),
             warnings=[
                 s.AllocationWarningOut(code="fixed_claim_shortfall", edge_id=key)

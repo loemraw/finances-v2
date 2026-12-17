@@ -204,7 +204,14 @@ def replace_rules(
         priority = 0
         for rule in body.rules:
             if rule.asset_id is not None:
-                load_asset(db, rule.asset_id)
+                load_asset(
+                    db,
+                    rule.asset_id,
+                    allow_unknown=False,
+                    unknown_error=(
+                        "Allocation rules cannot target the system unknown placeholder asset"
+                    ),
+                )
             if rule.target_pool_id is not None:
                 load_node(db, AllocationPool, rule.target_pool_id, active=True)
             if rule.target_fund_id is not None:

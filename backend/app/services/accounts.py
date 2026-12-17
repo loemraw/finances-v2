@@ -23,6 +23,7 @@ from ..schemas import (
     HoldingSnapshotCreateIn,
     HoldingSnapshotOut,
     HoldingUpdateIn,
+    UnknownAssetEnsureIn,
 )
 from ..validation import (
     in_int64_range,
@@ -32,8 +33,18 @@ from ..validation import (
 )
 from .errors import ConflictError, DomainValidationError, NotFoundError
 
+UNKNOWN_ASSET_NAME = "Unknown Currency"
+
 _UNIQUE_ASSET_SYMBOL_ERR = "UNIQUE constraint failed: asset.symbol"
+_UNIQUE_UNKNOWN_ASSET_ERR = "UNIQUE constraint failed: asset.is_unknown"
 _UNIQUE_HOLDING_ACCOUNT_ASSET_ERR = "UNIQUE constraint failed: holding.account_id, holding.asset_id"
+
+
+class _UnknownAssetAlreadyExistsError(Exception):
+    """Internal signal to roll back a racing commit when the unknown asset already exists."""
+
+    def __init__(self, asset_id: int) -> None:
+        self.asset_id = asset_id
 
 
 _in_int64_range = in_int64_range
@@ -48,6 +59,7 @@ def to_asset_out(asset: Asset) -> AssetOut:
         id=asset.id,
         name=asset.name,
         symbol=asset.symbol,
+        is_unknown=asset.is_unknown,
         notes=asset.notes,
         created_at=asset.created_at,
         updated_at=asset.updated_at,
@@ -97,14 +109,92 @@ def _to_account_out(account: Account) -> AccountOut:
     )
 
 
-def load_asset(session: Session, asset_id: int) -> Asset:
-    """Return the asset or raise NotFoundError (including for IDs outside int64)."""
+def load_asset(
+    session: Session,
+    asset_id: int,
+    *,
+    allow_unknown: bool = True,
+    unknown_error: str | None = None,
+) -> Asset:
+    """Return the asset or raise NotFoundError (including for IDs outside int64).
+
+    When allow_unknown is False, raises DomainValidationError if the asset is the system
+    unknown placeholder.
+    """
     if not _in_int64_range(asset_id):
         raise NotFoundError(f"Asset {asset_id} not found")
     asset = session.get(Asset, asset_id)
     if asset is None:
         raise NotFoundError(f"Asset {asset_id} not found")
+    if not allow_unknown and asset.is_unknown:
+        raise DomainValidationError(
+            unknown_error or f"Asset {asset_id} is the system unknown placeholder"
+        )
     return asset
+
+
+def _find_unknown_asset(session: Session) -> Asset | None:
+    return session.scalars(
+        select(Asset)
+        .where(Asset.is_unknown.is_(True))
+        .limit(1)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+
+
+def get_or_create_unknown_asset(session: Session, *, now: str | None = None) -> Asset:
+    """Return the singleton unknown placeholder asset, creating it in the active ledger_commit."""
+    existing = _find_unknown_asset(session)
+    if existing is not None:
+        return existing
+
+    timestamp = now if now is not None else utc_now_iso()
+    asset = Asset(
+        name=UNKNOWN_ASSET_NAME,
+        symbol=None,
+        is_unknown=True,
+        notes=None,
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+    session.add(asset)
+    session.flush()
+    return asset
+
+
+def ensure_unknown_asset(
+    session: Session,
+    payload: UnknownAssetEnsureIn | None = None,
+    *,
+    actor: str = "user",
+) -> tuple[AssetOut, bool]:
+    """Ensure the singleton unknown placeholder asset exists; returns (asset, created)."""
+    body = payload if payload is not None else UnknownAssetEnsureIn()
+    existing = _find_unknown_asset(session)
+    if existing is not None:
+        return to_asset_out(existing), False
+
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=body.reason,
+            metadata={"entity": "asset", "is_unknown": True},
+        ):
+            existing_in_tx = _find_unknown_asset(session)
+            if existing_in_tx is not None:
+                raise _UnknownAssetAlreadyExistsError(existing_in_tx.id)
+            asset = get_or_create_unknown_asset(session)
+    except _UnknownAssetAlreadyExistsError as exc:
+        return to_asset_out(load_asset(session, exc.asset_id)), False
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, _UNIQUE_UNKNOWN_ASSET_ERR):
+            existing = _find_unknown_asset(session)
+            if existing is not None:
+                return to_asset_out(existing), False
+        raise
+
+    return to_asset_out(asset), True
 
 
 def _load_account(session: Session, account_id: int) -> Account:
@@ -169,8 +259,11 @@ def _recompute_holding_from_snapshots(session: Session, holding: Holding, *, now
     holding.updated_at = now
 
 
-def list_assets(session: Session) -> list[AssetOut]:
-    rows = session.scalars(select(Asset).order_by(Asset.name.asc(), Asset.id.asc())).all()
+def list_assets(session: Session, *, include_unknown: bool = False) -> list[AssetOut]:
+    stmt = select(Asset).order_by(Asset.name.asc(), Asset.id.asc())
+    if not include_unknown:
+        stmt = stmt.where(Asset.is_unknown.is_(False))
+    rows = session.scalars(stmt).all()
     return [to_asset_out(a) for a in rows]
 
 
@@ -191,6 +284,7 @@ def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user
             asset = Asset(
                 name=payload.name,
                 symbol=payload.symbol,
+                is_unknown=False,
                 notes=payload.notes,
                 created_at=now,
                 updated_at=now,
@@ -213,6 +307,8 @@ def update_asset(
     session: Session, asset_id: int, payload: AssetUpdateIn, *, actor: str = "user"
 ) -> AssetOut:
     asset = load_asset(session, asset_id)
+    if asset.is_unknown:
+        raise ConflictError("The system unknown placeholder asset cannot be modified")
 
     next_name = (
         payload.name
@@ -468,20 +564,49 @@ def update_holding(
     account, holding = _load_holding(session, account_id, holding_id)
     _require_active_account(account)
 
+    next_asset_id = (
+        payload.asset_id
+        if "asset_id" in payload.model_fields_set and payload.asset_id is not None
+        else holding.asset_id
+    )
     next_notes = payload.notes if "notes" in payload.model_fields_set else holding.notes
-    if next_notes == holding.notes:
+
+    if next_asset_id != holding.asset_id:
+        load_asset(session, next_asset_id)
+        dup = session.scalar(
+            select(Holding.id)
+            .where(
+                Holding.account_id == account_id,
+                Holding.asset_id == next_asset_id,
+                Holding.id != holding.id,
+            )
+            .limit(1)
+        )
+        if dup is not None:
+            raise ConflictError(f"Account {account_id} already holds asset {next_asset_id}")
+
+    if next_asset_id == holding.asset_id and next_notes == holding.notes:
         return _to_holding_out(holding)
 
-    with ledger_commit(
-        session,
-        actor=actor,
-        reason=payload.reason,
-        metadata={"entity": "holding", "account_id": account_id, "holding_id": holding_id},
-    ):
-        holding.notes = next_notes
-        holding.updated_at = utc_now_iso()
+    try:
+        with ledger_commit(
+            session,
+            actor=actor,
+            reason=payload.reason,
+            metadata={"entity": "holding", "account_id": account_id, "holding_id": holding_id},
+        ):
+            holding.asset_id = next_asset_id
+            holding.notes = next_notes
+            holding.updated_at = utc_now_iso()
+    except IntegrityError as exc:
+        if _is_unique_violation(exc, _UNIQUE_HOLDING_ACCOUNT_ASSET_ERR):
+            raise ConflictError(
+                f"Account {account_id} already holds asset {next_asset_id}"
+            ) from exc
+        raise
 
-    return _to_holding_out(holding)
+    _, reloaded = _load_holding(session, account_id, holding.id)
+    return _to_holding_out(reloaded)
 
 
 def normalize_history_window(

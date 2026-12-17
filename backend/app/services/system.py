@@ -48,7 +48,12 @@ def _canonical_setting_value(session: Session, key: str, value: str) -> str:
     if key != BASE_ASSET_ID_KEY:
         return value
     asset_id = _parse_base_asset_id(value)
-    load_asset(session, asset_id)
+    load_asset(
+        session,
+        asset_id,
+        allow_unknown=False,
+        unknown_error="base_asset_id cannot be the system unknown placeholder asset",
+    )
     return str(asset_id)
 
 

@@ -23,9 +23,10 @@ from app.ledger import (
     ledger_commit,
     verify_ledger_triggers,
 )
-from app.schemas import AccountUpdateIn, CategoryCreateIn
-from app.services.accounts import get_account, update_account
+from app.models import Account
+from app.schemas import CategoryCreateIn
 from app.services.categories import create_category
+from app.validation import utc_now_iso
 from sqlalchemy import (
     Connection,
     Engine,
@@ -836,10 +837,13 @@ def test_0006_roundtrip_preserves_rows_schema_and_history(
             assert _all_rows(db_path) == _without_flags(rows_0005)
 
             # The ORM and the triggers both work against the rebuilt tables.
-            assert get_account(session, 5).name == "Brokerage"
-            update_account(
-                session, 1, AccountUpdateIn(name="Main Checking", reason="Rename")
-            )
+            brokerage = session.get(Account, 5)
+            assert brokerage is not None and brokerage.name == "Brokerage"
+            with ledger_commit(session, actor="user", reason="Rename"):
+                checking = session.get(Account, 1)
+                assert checking is not None
+                checking.name = "Main Checking"
+                checking.updated_at = utc_now_iso()
             created = create_category(
                 session, CategoryCreateIn(group_id=2, name="Bonus", reason="Add bonus")
             )

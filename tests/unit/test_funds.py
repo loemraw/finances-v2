@@ -365,3 +365,170 @@ def test_unarchive_clear_notes_and_error_guards(db: Session) -> None:
 
     with pytest.raises(ValidationError, match="percent"):
         rules({"rule_kind": "percent", "percent": "abc", "target_fund_id": fund.id})
+
+
+def test_unknown_asset_guards_routing_and_holding_reassignment(db: Session) -> None:
+    unknown, created = accounts.ensure_unknown_asset(db)
+    assert created is True
+    assert unknown.is_unknown is True
+
+    fund_a = funds.save_fund(db, s.AllocationNodeCreateIn(name="Core"))
+    fund_b = funds.save_fund(db, s.AllocationNodeCreateIn(name="Overflow"))
+    pool = funds.save_pool(db, s.AllocationNodeCreateIn(name="Hub"))
+
+    # Allocation rules targeting the unknown placeholder asset are rejected without committing.
+    before = get_health(db, version="test").head_commit_id
+    for kwargs in ({"account_id": 1}, {"pool_id": pool.id}):
+        for bad_rule in (
+            {"rule_kind": "asset", "asset_id": unknown.id, "target_fund_id": fund_a.id},
+            {
+                "rule_kind": "fixed",
+                "asset_id": unknown.id,
+                "quantity": "5",
+                "target_fund_id": fund_a.id,
+            },
+        ):
+            with pytest.raises(DomainValidationError):
+                funds.replace_rules(db, rules(bad_rule), **kwargs)
+    assert get_health(db, version="test").head_commit_id == before
+
+    # Quoting evaluation in the unknown asset is rejected.
+    with pytest.raises(DomainValidationError):
+        evaluate(db, None, unknown.id)
+
+    # Add unknown holdings to Account 1 (qty 100 at LATE) and Account 2 (qty -20 at EARLY).
+    h1_unk = accounts.add_holding(
+        db,
+        1,
+        s.HoldingCreateIn(asset_id=unknown.id, quantity="100", as_of=LATE),
+    )
+    accounts.add_holding(
+        db,
+        2,
+        s.HoldingCreateIn(asset_id=unknown.id, quantity="-20", as_of=EARLY),
+    )
+
+    # Account 1: asset 1 -> fund_a, remainder -> pool; Pool: 40% -> fund_b (60% unallocated).
+    # Account 2: 50% -> fund_a, 50% -> fund_b.
+    e_acct1 = funds.replace_rules(
+        db,
+        rules(
+            {"rule_kind": "asset", "asset_id": 1, "target_fund_id": fund_a.id},
+            {"rule_kind": "remainder", "target_pool_id": pool.id},
+        ),
+        account_id=1,
+    )
+    funds.replace_rules(
+        db,
+        rules({"rule_kind": "percent", "percent": "40", "target_fund_id": fund_b.id}),
+        pool_id=pool.id,
+    )
+    funds.replace_rules(
+        db,
+        rules(
+            {"rule_kind": "percent", "percent": "50", "target_fund_id": fund_a.id},
+            {"rule_kind": "percent", "percent": "50", "target_fund_id": fund_b.id},
+        ),
+        account_id=2,
+    )
+
+    res = evaluate(db, None, 2)
+    by_fund = {f.id: f for f in res.funds}
+    by_pool = {p.id: p for p in res.pools}
+    by_edge = {e.id: e for e in res.edges}
+    by_acct = {a.id: a for a in res.accounts}
+
+    # Account 1 holds asset 1 (valued 40) + unknown 100 (omitted from valued_total).
+    assert by_acct[1].holdings == {1: "10", unknown.id: "100"}
+    assert by_acct[1].valued_total == "40"
+    assert by_acct[1].missing_rate_asset_ids == []
+    assert by_acct[1].unknown_asset_ids == [unknown.id]
+    assert not by_acct[1].is_valuation_complete
+
+    # Account 2 holds asset 1 (valued 20), real missing-rate asset 3 (-2), and unknown (-20).
+    assert by_acct[2].holdings == {1: "5", 3: "-2", unknown.id: "-20"}
+    assert by_acct[2].valued_total == "20"
+    assert by_acct[2].missing_rate_asset_ids == [3]
+    assert by_acct[2].unknown_asset_ids == [unknown.id]
+    assert not by_acct[2].is_valuation_complete
+
+    # Edge for asset 1 -> fund_a carries only asset 1 -> completely valued.
+    assert by_edge[e_acct1[0].id].holdings == {1: "10"}
+    assert by_edge[e_acct1[0].id].valued_total == "40"
+    assert by_edge[e_acct1[0].id].missing_rate_asset_ids == []
+    assert by_edge[e_acct1[0].id].unknown_asset_ids == []
+    assert by_edge[e_acct1[0].id].is_valuation_complete
+
+    # Remainder edge & pool carry Account 1's unknown 100 -> valued_total 0, unknown_asset_ids set.
+    assert by_edge[e_acct1[1].id].holdings == {unknown.id: "100"}
+    assert by_edge[e_acct1[1].id].valued_total == "0"
+    assert by_edge[e_acct1[1].id].missing_rate_asset_ids == []
+    assert by_edge[e_acct1[1].id].unknown_asset_ids == [unknown.id]
+    assert not by_edge[e_acct1[1].id].is_valuation_complete
+    assert by_pool[pool.id].holdings == {unknown.id: "100"}
+    assert by_pool[pool.id].valued_total == "0"
+    assert by_pool[pool.id].missing_rate_asset_ids == []
+    assert by_pool[pool.id].unknown_asset_ids == [unknown.id]
+    assert not by_pool[pool.id].is_valuation_complete
+
+    # Fund A gets asset 1 (10 + 2.5 = 12.5 -> valued 50), asset 3 (-1), unknown (-10).
+    assert by_fund[fund_a.id].holdings == {1: "12.5", 3: "-1", unknown.id: "-10"}
+    assert by_fund[fund_a.id].valued_total == "50"
+    assert by_fund[fund_a.id].missing_rate_asset_ids == [3]
+    assert by_fund[fund_a.id].unknown_asset_ids == [unknown.id]
+    assert not by_fund[fund_a.id].is_valuation_complete
+
+    # Fund B gets asset 1 (2.5 -> valued 10), asset 3 (-1), unknown (40 + -10 = 30).
+    assert by_fund[fund_b.id].holdings == {1: "2.5", 3: "-1", unknown.id: "30"}
+    assert by_fund[fund_b.id].valued_total == "10"
+    assert by_fund[fund_b.id].missing_rate_asset_ids == [3]
+    assert by_fund[fund_b.id].unknown_asset_ids == [unknown.id]
+    assert not by_fund[fund_b.id].is_valuation_complete
+
+    # Unallocated gets 60% of pool's unknown (60); conservation: -10 + 30 + 60 = 80 == 100 + (-20).
+    assert res.unallocated.holdings == {unknown.id: "60"}
+    assert res.unallocated.valued_total == "0"
+    assert res.unallocated.missing_rate_asset_ids == []
+    assert res.unallocated.unknown_asset_ids == [unknown.id]
+    assert not res.unallocated.is_valuation_complete
+    assert res.unallocated.sources == [
+        s.UnallocatedSourceOut(
+            source_account_id=None, source_pool_id=pool.id, holdings={unknown.id: "60"}
+        )
+    ]
+
+    # Historical as_of=EARLY precedes Account 1's unknown snapshot (at LATE) -> pool is empty & complete.
+    early = evaluate(db, EARLY, 2)
+    early_pool = next(p for p in early.pools if p.id == pool.id)
+    assert early_pool.holdings == {}
+    assert early_pool.unknown_asset_ids == []
+    assert early_pool.is_valuation_complete
+    assert early.unallocated.unknown_asset_ids == []
+    assert early.unallocated.is_valuation_complete
+
+    # Reassigning Account 1's unknown holding in-place to quote asset 2 resolves pool & unallocated.
+    accounts.update_holding(
+        db, 1, h1_unk.id, s.HoldingUpdateIn(asset_id=2, reason="Confirm quote currency")
+    )
+    resolved = evaluate(db, None, 2)
+    resolved_pool = next(p for p in resolved.pools if p.id == pool.id)
+    assert resolved_pool.holdings == {2: "100"}
+    assert resolved_pool.valued_total == "100"
+    assert resolved_pool.missing_rate_asset_ids == []
+    assert resolved_pool.unknown_asset_ids == []
+    assert resolved_pool.is_valuation_complete
+    assert resolved.unallocated.holdings == {2: "60"}
+    assert resolved.unallocated.valued_total == "60"
+    assert resolved.unallocated.unknown_asset_ids == []
+    assert resolved.unallocated.is_valuation_complete
+
+    # Zero-quantity unknown holding does not mark a basket incomplete.
+    accounts.update_holding(db, 1, h1_unk.id, s.HoldingUpdateIn(asset_id=unknown.id))
+    snaps = accounts.list_holding_snapshots(db, 1, h1_unk.id)
+    for snap in snaps:
+        accounts.delete_holding_snapshot(db, 1, h1_unk.id, snap.id)
+    zeroed = evaluate(db, None, 2)
+    zeroed_pool = next(p for p in zeroed.pools if p.id == pool.id)
+    assert zeroed_pool.holdings == {}
+    assert zeroed_pool.unknown_asset_ids == []
+    assert zeroed_pool.is_valuation_complete
