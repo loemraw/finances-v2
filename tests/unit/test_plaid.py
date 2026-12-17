@@ -609,3 +609,778 @@ def test_resync_is_idempotent_and_advances_cursor(harness: PlaidHarness) -> None
 
     harness.sync(item["id"], refresh_balances=True)
     assert harness.requests()[-3]["path"] == "/accounts/balance/get"
+
+
+# ---------------------------------------------------------------------------
+# Failures, batch sync, update mode
+# ---------------------------------------------------------------------------
+
+
+def _login_required(path: str = "/accounts/get") -> dict[str, Any]:
+    return {
+        path: {
+            "status": 400,
+            "error_type": "ITEM_ERROR",
+            "error_code": "ITEM_LOGIN_REQUIRED",
+            "error_message": f"login required for {ACCESS}",
+        }
+    }
+
+
+def test_sync_failure_records_error_and_keeps_synced_data(
+    harness: PlaidHarness,
+) -> None:
+    base_state = {
+        "accounts": [_depository()],
+        "sync_pages": {
+            "": {"added": [_txn("t1", 10)], "next_cursor": "c1", "has_more": False}
+        },
+    }
+    harness.set_item(json.loads(json.dumps(base_state)))
+    item = harness.connect()["item"]
+    item_id = item["id"]
+    synced_at = harness.api.get(f"/api/plaid/items/{item_id}").json()["last_synced_at"]
+
+    harness.set_item(
+        {**json.loads(json.dumps(base_state)), "endpoint_errors": _login_required()}
+    )
+    failed = harness.sync(item_id)
+    assert failed.status_code == 502
+    assert "ITEM_LOGIN_REQUIRED" in failed.text
+    assert ACCESS not in failed.text
+    stored = harness.api.get(f"/api/plaid/items/{item_id}").json()
+    assert stored["status"] == "login_required"
+    assert stored["error_code"] == "ITEM_LOGIN_REQUIRED"
+    assert ACCESS not in (stored["error_message"] or "")
+    assert stored["last_sync_error_at"] is not None
+    assert stored["last_synced_at"] == synced_at
+    assert len(harness.transactions()) == 1
+    assert harness.commits("plaid_item")[0]["actor"] == "plaid_sync"
+
+    status = harness.api.get("/api/plaid/status").json()
+    assert (status["item_count"], status["login_required_count"]) == (1, 1)
+
+    harness.fake("/_control/clear-requests")
+    batch = harness.api.post("/api/plaid/sync", json={})
+    assert batch.status_code == 200
+    assert batch.json()["skipped_count"] == 1
+    assert batch.json()["results"] == [
+        {
+            "item_id": item_id,
+            "external_item_id": "item-main",
+            "status": "skipped",
+            "synced_at": None,
+            "accounts_created": 0,
+            "accounts_updated": 0,
+            "holdings_updated": 0,
+            "snapshots_created": 0,
+            "rates_created": 0,
+            "transactions_added": 0,
+            "transactions_modified": 0,
+            "transactions_removed": 0,
+            "transactions_skipped_pending": 0,
+            "warnings": [],
+            "error_code": "ITEM_LOGIN_REQUIRED",
+            "error_message": stored["error_message"],
+        }
+    ]
+    assert harness.requests() == []
+
+    still_failing = harness.api.post(
+        f"/api/plaid/items/{item_id}/complete-update", json={}
+    )
+    assert still_failing.status_code == 200
+    assert still_failing.json()["item"]["status"] == "login_required"
+    assert still_failing.json()["sync"]["status"] == "login_required"
+
+    harness.set_item(json.loads(json.dumps(base_state)))
+    fixed = harness.api.post(f"/api/plaid/items/{item_id}/complete-update", json={})
+    assert fixed.status_code == 200
+    assert fixed.json()["item"]["status"] == "active"
+    assert fixed.json()["item"]["error_code"] is None
+    assert fixed.json()["sync"]["status"] == "ok"
+
+    no_sync = harness.api.post(
+        f"/api/plaid/items/{item_id}/complete-update", json={"sync": False}
+    )
+    assert no_sync.json()["sync"] is None
+    assert (
+        harness.api.post("/api/plaid/items/999/complete-update", json={}).status_code
+        == 404
+    )
+
+    harness.set_item(
+        {**base_state, "endpoint_errors": {"/accounts/get": {"mode": "network"}}}
+    )
+    network = harness.sync(item_id)
+    assert network.status_code == 502
+    stored = harness.api.get(f"/api/plaid/items/{item_id}").json()
+    assert (stored["status"], stored["error_code"]) == ("error", "NETWORK_ERROR")
+
+
+def test_batch_sync_isolates_failing_items(harness: PlaidHarness) -> None:
+    healthy = {"item": {"item_id": "item-main"}, "accounts": [_depository()]}
+    broken = {
+        "item": {"item_id": "item-two"},
+        "accounts": [_depository("acc-two")],
+        "endpoint_errors": {
+            "/accounts/get": {
+                "status": 500,
+                "error_type": "API_ERROR",
+                "error_code": "INTERNAL_SERVER_ERROR",
+                "error_message": "upstream down",
+            }
+        },
+    }
+    harness.fake(
+        "/_control/set-state",
+        {
+            "public_tokens": {
+                PUBLIC: {"access_token": ACCESS, "item_id": "item-main"},
+                "public-two": {"access_token": "access-two", "item_id": "item-two"},
+            },
+            "items": {ACCESS: healthy, "access-two": {**broken, "endpoint_errors": {}}},
+        },
+    )
+    first = harness.connect()["item"]
+    second = harness.connect(public_token="public-two")["item"]
+    harness.fake(
+        "/_control/set-state", {"items": {ACCESS: healthy, "access-two": broken}}
+    )
+
+    batch = harness.api.post("/api/plaid/sync", json={"refresh_balances": False}).json()
+    assert (batch["synced_count"], batch["failed_count"], batch["skipped_count"]) == (
+        1,
+        1,
+        0,
+    )
+    assert [r["item_id"] for r in batch["results"]] == [first["id"], second["id"]]
+    assert [r["status"] for r in batch["results"]] == ["ok", "error"]
+    assert batch["results"][1]["error_code"] == "INTERNAL_SERVER_ERROR"
+    assert batch["results"][1]["synced_at"] is None
+
+    harness.api.post(
+        f"/api/plaid/items/{second['id']}/disconnect", json={"force": True}
+    )
+    batch = harness.api.post("/api/plaid/sync").json()
+    assert [r["item_id"] for r in batch["results"]] == [first["id"]]
+
+
+def test_exchange_failures(harness: PlaidHarness) -> None:
+    harness.fake(
+        "/_control/set-state",
+        {
+            "endpoint_errors": {
+                "/item/public_token/exchange": {
+                    "status": 400,
+                    "error_type": "INVALID_INPUT",
+                    "error_code": "INVALID_PUBLIC_TOKEN",
+                    "error_message": "bad token",
+                    "once": True,
+                }
+            }
+        },
+    )
+    failed = harness.api.post(
+        "/api/plaid/items/exchange", json={"public_token": PUBLIC}
+    )
+    assert failed.status_code == 502
+    assert harness.api.get("/api/plaid/items").json() == []
+    assert harness.commits() == []
+
+    for bad in (
+        {},
+        {"public_token": "  "},
+        {"public_token": "x" * 513},
+        {"public_token": PUBLIC, "institution_name": "x" * 121},
+        {"public_token": PUBLIC, "initial_sync": "yes"},
+        {"public_token": PUBLIC, "reason": " "},
+    ):
+        assert (
+            harness.api.post("/api/plaid/items/exchange", json=bad).status_code == 422
+        ), bad
+
+    harness.set_item(
+        {"accounts": [_depository()], "endpoint_errors": _login_required()}
+    )
+    created = harness.api.post(
+        "/api/plaid/items/exchange",
+        json={"public_token": PUBLIC, "institution_id": " ins_x "},
+    )
+    assert created.status_code == 201
+    body = created.json()
+    assert body["sync"]["status"] == "login_required"
+    assert body["item"]["status"] == "login_required"
+    assert body["item"]["institution_id"] == "ins_x"
+    assert body["item"]["institution_name"] is None
+
+
+# ---------------------------------------------------------------------------
+# Disconnect
+# ---------------------------------------------------------------------------
+
+
+def test_disconnect_revokes_token_and_guards_allocations(harness: PlaidHarness) -> None:
+    harness.set_item({"accounts": [_depository()]})
+    item = harness.connect()["item"]
+    item_id = item["id"]
+    account_id = item["accounts"][0]["account_id"]
+
+    assert harness.api.delete(f"/api/plaid/items/{item_id}").status_code == 405
+    assert (
+        harness.api.post("/api/plaid/items/77/disconnect", json={}).status_code == 404
+    )
+
+    fund = harness.api.post("/api/funds", json={"name": "Reserve"}).json()
+    rules = harness.api.put(
+        f"/api/accounts/{account_id}/allocation-rules",
+        json={"rules": [{"target_fund_id": fund["id"], "rule_kind": "remainder"}]},
+    )
+    assert rules.status_code == 200, rules.text
+    harness.fake("/_control/clear-requests")
+    blocked = harness.api.post(
+        f"/api/plaid/items/{item_id}/disconnect", json={"archive_accounts": True}
+    )
+    assert blocked.status_code == 409
+    assert harness.requests() == []
+    assert harness.api.get(f"/api/plaid/items/{item_id}").json()["status"] == "active"
+    harness.api.put(f"/api/accounts/{account_id}/allocation-rules", json={"rules": []})
+
+    harness.set_item(
+        {
+            "accounts": [_depository()],
+            "endpoint_errors": {
+                "/item/remove": {
+                    "status": 500,
+                    "error_type": "API_ERROR",
+                    "error_code": "INTERNAL_SERVER_ERROR",
+                    "error_message": "nope",
+                }
+            },
+        }
+    )
+    upstream = harness.api.post(f"/api/plaid/items/{item_id}/disconnect", json={})
+    assert upstream.status_code == 502
+    assert harness.api.get(f"/api/plaid/items/{item_id}").json()["status"] == "active"
+
+    harness.set_item({"accounts": [_depository()]})
+    done = harness.api.post(f"/api/plaid/items/{item_id}/disconnect", json={})
+    assert done.status_code == 200
+    out = done.json()
+    assert out["status"] == "disconnected"
+    assert out["disconnected_at"] is not None
+    assert out["accounts"][0]["account_status"] == "active"
+    assert harness.requests()[-1]["path"] == "/item/remove"
+    assert harness.api.get("/api/plaid/items").json() == []
+    assert (
+        len(harness.api.get("/api/plaid/items?include_disconnected=true").json()) == 1
+    )
+    assert harness.sync(item_id).status_code == 409
+    assert (
+        harness.api.post(f"/api/plaid/items/{item_id}/complete-update").status_code
+        == 409
+    )
+    link = harness.api.post("/api/plaid/link-tokens", json={"item_id": item_id})
+    assert link.status_code == 409
+
+    commits_before = len(harness.commits())
+    harness.fake("/_control/clear-requests")
+    again = harness.api.post(f"/api/plaid/items/{item_id}/disconnect", json={})
+    assert again.status_code == 200
+    assert len(harness.commits()) == commits_before
+    archived = harness.api.post(
+        f"/api/plaid/items/{item_id}/disconnect", json={"archive_accounts": True}
+    )
+    assert archived.json()["accounts"][0]["account_status"] == "archived"
+    assert harness.requests() == []
+    patch = next(
+        p
+        for c in harness.commits("plaid_item")
+        for p in c["patches"]
+        if p["table_name"] == "plaid_item"
+        and p["diff"].get("status", {}).get("new") == "disconnected"
+    )
+    assert patch["diff"]["access_token_encrypted"] == {
+        "old": "[REDACTED:prev]",
+        "new": None,
+    }
+
+
+def test_forced_disconnect_without_credentials(tmp_path: Path) -> None:
+    srv, fake_url = _start_fake(tmp_path)
+    try:
+        settings = _settings(tmp_path, fake_url)
+        with SyncAsgiClient(create_app(settings)) as api:
+            harness = PlaidHarness(api=api, fake_url=fake_url)
+            harness.set_item({"accounts": [_depository()]})
+            item_id = harness.connect()["item"]["id"]
+        assert settings.plaid_secret_file is not None
+        settings.plaid_secret_file.write_text("", encoding="utf-8")
+        with SyncAsgiClient(create_app(settings)) as api:
+            refused = api.post(f"/api/plaid/items/{item_id}/disconnect", json={})
+            assert refused.status_code == 503
+            forced = api.post(
+                f"/api/plaid/items/{item_id}/disconnect", json={"force": True}
+            )
+            assert forced.status_code == 200
+            assert forced.json()["status"] == "disconnected"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Holdings: fallback, sold positions, unknown currency, user edits
+# ---------------------------------------------------------------------------
+
+
+def _holdings_by_symbol(
+    harness: PlaidHarness, account_id: int
+) -> dict[str | None, dict[str, Any]]:
+    return {h["asset"]["symbol"]: h for h in harness.account(account_id)["holdings"]}
+
+
+def test_investment_fallback_then_holdings_then_sold_position(
+    harness: PlaidHarness,
+) -> None:
+    state = _investment_state()
+    state["accounts"] = [state["accounts"][2]]
+    state.pop("sync_pages")
+    state["item"]["billed_products"] = ["investments"]
+    not_ready = {
+        "/investments/holdings/get": {
+            "status": 400,
+            "error_type": "ITEM_ERROR",
+            "error_code": "PRODUCT_NOT_READY",
+            "error_message": "not ready",
+        }
+    }
+    harness.set_item({**json.loads(json.dumps(state)), "endpoint_errors": not_ready})
+    connected = harness.connect()
+    item_id = connected["item"]["id"]
+    account_id = connected["item"]["accounts"][0]["account_id"]
+    assert any("PRODUCT_NOT_READY" in w for w in connected["sync"]["warnings"])
+    assert "/transactions/sync" not in [r["path"] for r in harness.requests()]
+    holdings = _holdings_by_symbol(harness, account_id)
+    assert holdings["USD"]["quantity"] == "12000"
+    usd_holding_id = holdings["USD"]["id"]
+
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(item_id).json()
+    assert result["warnings"] == []
+    holdings = _holdings_by_symbol(harness, account_id)
+    assert holdings["USD"]["quantity"] == "1234.56"
+    assert holdings["USD"]["id"] == usd_holding_id
+    assert holdings["VTI"]["quantity"] == "10.5"
+
+    sold = json.loads(json.dumps(state))
+    sold["holdings"] = [sold["holdings"][1]]
+    harness.set_item(sold)
+    result = harness.sync(item_id).json()
+    assert (result["holdings_updated"], result["snapshots_created"]) == (1, 1)
+    vti = _holdings_by_symbol(harness, account_id)["VTI"]
+    assert vti["quantity"] == "0"
+    snapshots = harness.api.get(
+        f"/api/accounts/{account_id}/holdings/{vti['id']}/snapshots"
+    )
+    assert snapshots.json()[0]["note"] == "Position closed in Plaid sync"
+    assert harness.sync(item_id).json()["snapshots_created"] == 0
+
+
+def test_holdings_aggregate_and_rates_dedupe(harness: PlaidHarness) -> None:
+    state = _investment_state()
+    state["accounts"] = [state["accounts"][2]]
+    state.pop("sync_pages")
+    state["securities"].append(
+        {
+            "security_id": "sec-vti-2",
+            "name": "VTI (second lot)",
+            "ticker_symbol": "vti",
+            "type": "etf",
+            "iso_currency_code": "USD",
+        }
+    )
+    state["holdings"].append(
+        {
+            "account_id": "acc-brk",
+            "security_id": "sec-vti-2",
+            "quantity": 0.25,
+            "institution_price": 252,
+            "institution_price_datetime": "2026-12-15T20:00:00-05:00",
+            "iso_currency_code": "USD",
+        }
+    )
+    state["holdings"].append(
+        {"account_id": "acc-brk", "security_id": "sec-vti", "quantity": None}
+    )
+    harness.set_item(state)
+    connected = harness.connect()
+    account_id = connected["item"]["accounts"][0]["account_id"]
+    holdings = _holdings_by_symbol(harness, account_id)
+    assert holdings["VTI"]["quantity"] == "10.75"
+    rates = harness.api.get(
+        f"/api/assets/{holdings['VTI']['asset']['id']}/rates"
+    ).json()
+    assert [(r["rate"], r["as_of"]) for r in rates] == [("252", "2026-12-16T01:00:00Z")]
+    assert connected["sync"]["rates_created"] == 1
+    assert harness.sync(connected["item"]["id"]).json()["rates_created"] == 0
+
+
+def test_unknown_currency_user_override_and_auto_upgrade(harness: PlaidHarness) -> None:
+    eur = harness.api.post("/api/assets", json={"name": "Euro", "symbol": "EUR"}).json()
+    state = {
+        "accounts": [
+            _depository(iso=None),
+            _depository("acc-two", 7, name="Savings", iso=" "),
+        ],
+        "sync_pages": {
+            "": {
+                "added": [_txn("t1", 10, iso=None)],
+                "next_cursor": "c1",
+                "has_more": False,
+            },
+            "c1": {
+                "added": [
+                    _txn("t2", 20, iso=None),
+                    _txn("t3", 5, iso="U S D", account_id="acc-two"),
+                ],
+                "next_cursor": "c2",
+                "has_more": False,
+            },
+        },
+    }
+    harness.set_item(json.loads(json.dumps(state)))
+    connected = harness.connect()
+    sync = connected["sync"]
+    assert any(
+        "Everyday Checking" in w and "Unknown Currency" in w for w in sync["warnings"]
+    )
+    assert any("t1" in w for w in sync["warnings"])
+    by_name = {
+        a["account_name"]: a["account_id"] for a in connected["item"]["accounts"]
+    }
+    checking = harness.account(by_name["Everyday Checking"])
+    unknown_holding = checking["holdings"][0]
+    assert unknown_holding["asset"]["is_unknown"] is True
+    assert harness.transactions()[0]["asset"]["is_unknown"] is True
+    settings_before = harness.api.get("/api/settings").json()
+
+    edited = harness.api.patch(
+        f"/api/accounts/{by_name['Everyday Checking']}/holdings/{unknown_holding['id']}",
+        json={"asset_id": eur["id"]},
+    )
+    assert edited.status_code == 200, edited.text
+
+    state["accounts"][0]["balances"]["current"] = 6000
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(connected["item"]["id"]).json()
+    assert not any("Everyday Checking" in w for w in result["warnings"])
+    assert any("t3" in w for w in result["warnings"])
+    checking = harness.account(by_name["Everyday Checking"])
+    assert [
+        (h["id"], h["asset"]["symbol"], h["quantity"]) for h in checking["holdings"]
+    ] == [(unknown_holding["id"], "EUR", "6000")]
+    t2 = next(t for t in harness.transactions() if t["amount"] == "-20")
+    assert t2["asset"]["symbol"] == "EUR"
+    t3 = next(t for t in harness.transactions() if t["amount"] == "-5")
+    assert t3["asset"]["is_unknown"] is True
+    assert harness.api.get("/api/settings").json() == settings_before
+
+    savings_holding = harness.account(by_name["Savings"])["holdings"][0]
+    assert savings_holding["asset"]["is_unknown"] is True
+    state["accounts"][1]["balances"]["iso_currency_code"] = "usd"
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(connected["item"]["id"]).json()
+    assert not any("Savings" in w for w in result["warnings"])
+    upgraded = harness.account(by_name["Savings"])["holdings"]
+    assert [(h["id"], h["asset"]["symbol"], h["quantity"]) for h in upgraded] == [
+        (savings_holding["id"], "USD", "7")
+    ]
+
+
+def test_unofficial_currency_creates_asset_and_skips_unpriced_rates(
+    harness: PlaidHarness,
+) -> None:
+    state = {
+        "item": {"item_id": "item-main", "products": ["investments"]},
+        "accounts": [
+            _depository("acc-crypto", 0.5, name="Wallet", iso=None, unofficial="btc"),
+            _depository("acc-brk", 0, name="Brokerage", type="investment"),
+        ],
+        "securities": [
+            {"security_id": "sec-x", "name": "Mystery Fund", "type": "mutual fund"},
+            {"security_id": "sec-cash", "type": "cash", "is_cash_equivalent": True},
+        ],
+        "holdings": [
+            {
+                "account_id": "acc-brk",
+                "security_id": "sec-x",
+                "quantity": 3,
+                "institution_price": 9,
+            },
+            {"account_id": "acc-brk", "security_id": "sec-cash", "quantity": 40},
+        ],
+    }
+    harness.set_item(state)
+    connected = harness.connect()
+    warnings = connected["sync"]["warnings"]
+    assert any("Mystery Fund" in w and "no valid currency" in w for w in warnings)
+    assert any("sec-cash" in w and "Unknown Currency" in w for w in warnings)
+    by_name = {
+        a["account_name"]: a["account_id"] for a in connected["item"]["accounts"]
+    }
+    wallet = harness.account(by_name["Wallet"])["holdings"]
+    assert [
+        (h["asset"]["symbol"], h["asset"]["name"], h["quantity"]) for h in wallet
+    ] == [("BTC", "BTC", "0.5")]
+    brokerage = harness.account(by_name["Brokerage"])["holdings"]
+    assert sorted((h["asset"]["name"], h["quantity"]) for h in brokerage) == [
+        ("Mystery Fund", "3"),
+        ("Unknown Currency", "40"),
+    ]
+    assert connected["sync"]["rates_created"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Transactions: modified / removed events and user edits
+# ---------------------------------------------------------------------------
+
+
+def test_transaction_modifications_preserve_user_edits(harness: PlaidHarness) -> None:
+    first_page = {
+        "added": [
+            _txn("t-reg", 4.5),
+            _txn("t-unc", 10, merchant_name="Old Name"),
+            _txn("t-rec", 20),
+            _txn("t-del", 7),
+            _txn("t-split", 30),
+            _txn("t-xfer", 40),
+            _txn("t-rm-rec", 3),
+            _txn("t-rm-split", 6),
+        ],
+        "next_cursor": "c1",
+        "has_more": False,
+    }
+    state: dict[str, Any] = {
+        "accounts": [_depository()],
+        "sync_pages": {"": first_page},
+    }
+    harness.set_item(json.loads(json.dumps(state)))
+    connected = harness.connect()
+    assert connected["sync"]["transactions_added"] == 8
+    tx = {t["amount"]: t for t in harness.transactions(view="top_level")}
+
+    def tid(amount: str) -> int:
+        return int(tx[amount]["id"])
+
+    usd_id = tx["-4.5"]["asset_id"]
+    edits = [
+        (
+            "PATCH",
+            f"/api/transactions/{tid('-4.5')}",
+            {"payee": "My Coffee", "note": "mine"},
+        ),
+        ("PATCH", f"/api/transactions/{tid('-20')}", {"status": "reconciled"}),
+        ("PATCH", f"/api/transactions/{tid('-3')}", {"status": "reconciled"}),
+        ("DELETE", f"/api/transactions/{tid('-7')}", None),
+        (
+            "PUT",
+            f"/api/transactions/{tid('-30')}/splits",
+            {"splits": [{"amount": "-10"}, {"amount": "-20"}]},
+        ),
+        (
+            "PUT",
+            f"/api/transactions/{tid('-6')}/splits",
+            {"splits": [{"amount": "-1"}, {"amount": "-5"}]},
+        ),
+    ]
+    for method, url, body in edits:
+        response = harness.api.request(method, url, json=body)
+        assert response.status_code in (200, 204), (url, response.text)
+
+    cash = harness.api.post("/api/accounts", json={"name": "Cash"}).json()
+    counterpart = harness.api.post(
+        "/api/transactions",
+        json={
+            "account_id": cash["id"],
+            "date": "2026-12-01",
+            "asset_id": usd_id,
+            "amount": "40",
+        },
+    ).json()
+    linked = harness.api.post(
+        f"/api/transactions/{tid('-40')}/transfer-link",
+        json={"counterpart_transaction_id": counterpart["id"]},
+    )
+    assert linked.status_code == 200, linked.text
+
+    state["sync_pages"]["c1"] = {
+        "added": [_txn("t-del", 7), _txn("t-pend", 1, pending=True)],
+        "modified": [
+            _txn(
+                "t-reg", 50, date="2026-12-02", name="RENAMED", merchant_name="Renamed"
+            ),
+            _txn("t-unc", 11, merchant_name="New Name"),
+            _txn("t-rec", 99),
+            _txn("t-del", 1),
+            _txn("t-split", 31, date="2026-12-05"),
+            _txn("t-xfer", 41, date="2026-12-06"),
+            _txn("t-new-mod", 2),
+            _txn("t-pend-mod", 2, pending=True),
+        ],
+        "removed": [
+            {"transaction_id": "t-rm-rec"},
+            {"transaction_id": "t-rm-split"},
+            {"transaction_id": "never-seen"},
+        ],
+        "next_cursor": "c2",
+        "has_more": False,
+    }
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(connected["item"]["id"]).json()
+    assert result["transactions_added"] == 1
+    assert result["transactions_modified"] == 4
+    assert result["transactions_removed"] == 1
+    assert result["transactions_skipped_pending"] == 2
+    warnings = " | ".join(result["warnings"])
+    assert "'t-rec' is reconciled" in warnings
+    assert "'t-split' is a split; kept its amount" in warnings
+    assert "'t-xfer' is a paired transfer; kept its amount" in warnings
+    assert "'t-rm-rec'" in warnings
+
+    def get(transaction_id: int) -> dict[str, Any]:
+        response: dict[str, Any] = harness.api.get(
+            f"/api/transactions/{transaction_id}"
+        ).json()
+        return response
+
+    reg = get(tid("-4.5"))
+    assert (reg["amount"], reg["date"], reg["payee"], reg["note"]) == (
+        "-50",
+        "2026-12-02",
+        "My Coffee",
+        "mine",
+    )
+    unc = get(tid("-10"))
+    assert (unc["amount"], unc["payee"]) == ("-11", "New Name")
+    rec = get(tid("-20"))
+    assert (rec["amount"], rec["status"]) == ("-20", "reconciled")
+    assert get(tid("-7"))["deleted_at"] is not None
+    split = get(tid("-30"))
+    assert (split["amount"], split["date"]) == ("-30", "2026-12-05")
+    assert {child["date"] for child in split["splits"]} == {"2026-12-05"}
+    xfer = get(tid("-40"))
+    assert (xfer["amount"], xfer["date"], xfer["transfer_transaction_id"]) == (
+        "-40",
+        "2026-12-06",
+        counterpart["id"],
+    )
+    assert get(tid("-3"))["deleted_at"] is None
+    removed_split = get(tid("-6"))
+    assert removed_split["deleted_at"] is not None
+    assert all(child["deleted_at"] is not None for child in removed_split["splits"])
+    assert any(
+        t["payee"] == "Coffee Shop" and t["amount"] == "-2"
+        for t in harness.transactions()
+    )
+
+    state["sync_pages"]["c2"] = {
+        "removed": [{"transaction_id": "t-xfer"}],
+        "next_cursor": "c3",
+        "has_more": False,
+    }
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(connected["item"]["id"]).json()
+    assert result["transactions_removed"] == 1
+    assert get(tid("-40"))["deleted_at"] is not None
+    assert get(counterpart["id"])["transfer_transaction_id"] is None
+
+
+def test_transactions_sync_retries_mutation_and_falls_back(
+    harness: PlaidHarness,
+) -> None:
+    page = {"added": [_txn("t1", 1)], "next_cursor": "c1", "has_more": False}
+    harness.set_item({"accounts": [_depository()], "sync_pages": {"": {**page}}})
+    item_id = harness.connect(initial_sync=False)["item"]["id"]
+
+    harness.set_item(
+        {
+            "accounts": [_depository()],
+            "sync_pages": {"": {**page, "mutation_fail_times": 2}},
+        }
+    )
+    harness.fake("/_control/clear-requests")
+    result = harness.sync(item_id)
+    assert result.status_code == 200, result.text
+    assert result.json()["transactions_added"] == 1
+    assert [r["path"] for r in harness.requests()].count("/transactions/sync") == 3
+
+    harness.set_item(
+        {
+            "accounts": [_depository()],
+            "sync_pages": {
+                "c1": {
+                    "added": [_txn("t2", 2)],
+                    "next_cursor": "c2",
+                    "has_more": False,
+                    "mutation_fail_times": 3,
+                }
+            },
+        }
+    )
+    failed = harness.sync(item_id)
+    assert failed.status_code == 502
+    assert "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION" in failed.text
+    assert len(harness.transactions()) == 1
+
+    harness.set_item(
+        {
+            "accounts": [_depository()],
+            "endpoint_errors": {
+                "/transactions/sync": {
+                    "status": 400,
+                    "error_type": "ITEM_ERROR",
+                    "error_code": "PRODUCTS_NOT_SUPPORTED",
+                    "error_message": "nope",
+                }
+            },
+        }
+    )
+    fallback = harness.sync(item_id)
+    assert fallback.status_code == 200
+    assert any("PRODUCTS_NOT_SUPPORTED" in w for w in fallback.json()["warnings"])
+    harness.set_item({"accounts": [_depository()], "sync_pages": {}})
+    harness.fake("/_control/clear-requests")
+    harness.sync(item_id)
+    assert harness.requests()[-1]["body"]["cursor"] == "c1"
+
+
+def test_archived_accounts_are_left_alone(harness: PlaidHarness) -> None:
+    state = {
+        "accounts": [_depository()],
+        "sync_pages": {
+            "": {"added": [_txn("t1", 1)], "next_cursor": "c1", "has_more": False}
+        },
+    }
+    harness.set_item(json.loads(json.dumps(state)))
+    connected = harness.connect()
+    account_id = connected["item"]["accounts"][0]["account_id"]
+    harness.api.patch(
+        f"/api/accounts/{account_id}",
+        json={"status": "archived", "name": "Renamed by me"},
+    )
+    state["accounts"][0]["balances"]["current"] = 1
+    state["sync_pages"]["c1"] = {
+        "added": [_txn("t2", 2)],
+        "removed": [{"transaction_id": "t1"}],
+        "next_cursor": "c2",
+        "has_more": False,
+    }
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(connected["item"]["id"]).json()
+    assert result["status"] == "ok"
+    assert (result["holdings_updated"], result["transactions_added"]) == (0, 0)
+    assert result["transactions_removed"] == 0
+    account = harness.account(account_id)
+    assert (account["name"], account["status"]) == ("Renamed by me", "archived")
+    assert account["holdings"][0]["quantity"] == "5420.5"

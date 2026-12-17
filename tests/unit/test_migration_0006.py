@@ -622,7 +622,7 @@ def test_fixture_is_a_genuine_0005_database_with_mixed_flags(
 def _create_all_db(db_path: Path, *, historical: bool = False) -> Path:
     metadata = Base.metadata
     if historical:
-        # The populated 0005 -> 0006 path predates the incoming Funds account FKs.
+        # The populated 0005 -> 0006 path predates the incoming Funds and Plaid account FKs.
         metadata = MetaData()
         for name, table in Base.metadata.tables.items():
             if name not in {
@@ -630,6 +630,11 @@ def _create_all_db(db_path: Path, *, historical: bool = False) -> Path:
                 "allocation_pool",
                 "fund",
                 "fund_excluded_account",
+                "plaid_account",
+                "plaid_holding",
+                "plaid_item",
+                "plaid_security",
+                "plaid_transaction",
             }:
                 table.to_metadata(metadata)
     engine = build_engine(f"sqlite:///{db_path}")
