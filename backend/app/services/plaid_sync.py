@@ -180,6 +180,10 @@ def _fetch_transactions(
                 )
                 return
             raise
+        if not next_cursor:
+            # Not ready yet: keep the saved cursor so the next sync starts from it.
+            fetched.warnings.append("Transactions are not ready in Plaid yet; will retry next sync")
+            return
         fetched.added, fetched.modified, fetched.removed = added, modified, removed
         fetched.next_cursor = next_cursor
         return

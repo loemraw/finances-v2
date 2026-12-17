@@ -16,7 +16,8 @@ import pytest
 from app.config import Settings
 from app.main import create_app
 from app.money import canonicalize_decimal_value, sum_decimals
-from app.services.plaid_client import sanitize_message
+from app.services.plaid_client import PlaidApiError, sanitize_message
+from app.services.plaid_payloads import parse_sync_page
 from app.services.plaid_sync import clip, derive_payee, pick_currency_symbol
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
@@ -1602,3 +1603,90 @@ def test_shared_unknown_holding_entries_resolving_together(
     assert result["status"] == "ok"
     assert result["warnings"] == []
     assert _quantities(harness, account_id) == expected
+
+
+def test_transactions_not_ready_keeps_cursor_and_commits_the_rest(
+    harness: PlaidHarness,
+) -> None:
+    state = _investment_state()
+    state["sync_pages"] = {}
+    harness.set_item(json.loads(json.dumps(state)))
+    connected = harness.connect()
+    sync = connected["sync"]
+    assert sync["status"] == "ok"
+    assert (
+        "Transactions are not ready in Plaid yet; will retry next sync"
+        in sync["warnings"]
+    )
+    assert sync["accounts_created"] == 3
+    assert sync["transactions_added"] == 0
+    assert sync["rates_created"] > 0
+    item = connected["item"]
+    assert (item["status"], item["error_code"]) == ("active", None)
+    brokerage = next(
+        a["account_id"] for a in item["accounts"] if a["account_name"] == "Brokerage"
+    )
+    assert set(_holdings_by_symbol(harness, brokerage)) == {"VTI", "USD"}
+    assert harness.transactions() == []
+
+    state = _investment_state()
+    harness.set_item(json.loads(json.dumps(state)))
+    harness.fake("/_control/clear-requests")
+    result = harness.sync(item["id"]).json()
+    assert result["status"] == "ok"
+    assert not any("not ready" in w for w in result["warnings"])
+    assert result["transactions_added"] == 3
+    first = next(r for r in harness.requests() if r["path"] == "/transactions/sync")
+    assert "cursor" not in first["body"]
+
+    # Once a cursor is saved, an empty answer leaves it in place.
+    state["sync_pages"] = {"c1": {"next_cursor": "", "has_more": False}}
+    for _ in range(2):
+        harness.set_item(json.loads(json.dumps(state)))
+        harness.fake("/_control/clear-requests")
+        result = harness.sync(item["id"]).json()
+        assert result["status"] == "ok"
+        assert any("not ready" in w for w in result["warnings"])
+        sent = [r for r in harness.requests() if r["path"] == "/transactions/sync"]
+        assert [r["body"]["cursor"] for r in sent] == ["c1"]
+    assert len(harness.transactions()) == 3
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"next_cursor": "", "has_more": True},
+        {"next_cursor": "  ", "has_more": True},
+        {"next_cursor": 5, "has_more": False},
+        {"next_cursor": None, "has_more": False},
+    ],
+)
+def test_malformed_next_cursor_fails_the_sync(
+    harness: PlaidHarness, page: dict[str, Any]
+) -> None:
+    harness.set_item({"accounts": [_depository()], "sync_pages": {"": page}})
+    item_id = harness.connect(initial_sync=False)["item"]["id"]
+    failed = harness.sync(item_id)
+    assert failed.status_code == 502, failed.text
+    stored = harness.api.get(f"/api/plaid/items/{item_id}").json()
+    assert (stored["status"], stored["error_code"]) == ("error", "INVALID_RESPONSE")
+    assert stored["accounts"] == []
+
+
+def test_parse_sync_page_next_cursor_rules() -> None:
+    path = "/transactions/sync"
+    assert (
+        parse_sync_page(path, {"next_cursor": "", "has_more": False}).next_cursor == ""
+    )
+    assert (
+        parse_sync_page(path, {"next_cursor": " c1 ", "has_more": True}).next_cursor
+        == "c1"
+    )
+    for response in (
+        {"has_more": False},
+        {"next_cursor": ["c1"], "has_more": False},
+        {"next_cursor": "", "has_more": True},
+    ):
+        with pytest.raises(PlaidApiError) as raised:
+            parse_sync_page(path, response)
+        assert raised.value.error_code == "INVALID_RESPONSE"
