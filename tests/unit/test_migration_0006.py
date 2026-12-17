@@ -1000,33 +1000,72 @@ def test_0006_downgrade_failure_at_any_write_leaves_0006_and_retry_succeeds(
     assert writes[-1].startswith(f"UPDATE alembic_version SET version_num='{REV_0005}'")
 
 
+# Every foreign key into or out of a rebuilt table: (table, column, row id, valid value).
+_ORPHAN_CASES = [
+    ("holding", "account_id", 1, 1),
+    ("transaction", "account_id", 1, 1),
+    ("transaction", "category_id", 1, 1),
+    ("category", "group_id", 2, 1),
+]
+
+
+def test_orphan_cases_cover_every_foreign_key_touching_the_rebuilt_tables(
+    populated_0005: Path,
+) -> None:
+    con = sqlite3.connect(populated_0005)
+    try:
+        tables = [
+            row[0]
+            for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+        foreign_keys = {
+            (table, fk[3])
+            for table in tables
+            for fk in con.execute(f'PRAGMA foreign_key_list("{table}")')
+            if table in _REBUILT_TABLES or fk[2] in _REBUILT_TABLES
+        }
+    finally:
+        con.close()
+    # account holds no foreign key of its own; only tables referencing it can hold orphans.
+    assert not [fk for fk in foreign_keys if fk[0] == "account"]
+    assert foreign_keys == {(table, column) for table, column, _, _ in _ORPHAN_CASES}
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "row_id", "valid_value"),
+    _ORPHAN_CASES,
+    ids=[f"{table}.{column}" for table, column, _, _ in _ORPHAN_CASES],
+)
 def test_0006_orphan_reference_trips_fk_guard_without_changes_then_upgrades_after_repair(
-    populated_0005: Path, tmp_path: Path
+    populated_0005: Path,
+    tmp_path: Path,
+    table: str,
+    column: str,
+    row_id: int,
+    valid_value: int,
 ) -> None:
     db_path = tmp_path / "orphan.db"
     _copy_db(populated_0005, db_path)
+    update = text(f'UPDATE "{table}" SET {column} = :value WHERE id = :id')
 
     # Connections without PRAGMA foreign_keys (sqlite3 CLI, migrations) can leave orphans.
     lax_engine = create_engine(f"sqlite:///{db_path}")
     try:
         with (
             Session(lax_engine) as session,
-            ledger_commit(session, actor="test", reason="Orphan holding"),
+            ledger_commit(session, actor="test", reason=f"Orphan {table}.{column}"),
         ):
-            _insert_rows(
-                session,
-                "holding",
-                [{"id": 99, "account_id": 404, "asset_id": 1, "quantity": "1"}],
-                created_at=T3,
-                updated_at=T3,
-            )
+            session.execute(update, {"value": 404, "id": row_id})
     finally:
         lax_engine.dispose()
     orphaned = _dump(db_path)
 
     with pytest.raises(
         RuntimeError,
-        match=r"Foreign key violations after rebuilding account and category \(holding\)",
+        match=rf"Foreign key violations after rebuilding account and category \({table}\)",
     ):
         _upgrade(db_path)
     assert _dump(db_path) == orphaned
@@ -1035,9 +1074,9 @@ def test_0006_orphan_reference_trips_fk_guard_without_changes_then_upgrades_afte
     try:
         with (
             Session(engine) as session,
-            ledger_commit(session, actor="test", reason="Remove orphan holding"),
+            ledger_commit(session, actor="test", reason=f"Repair {table}.{column}"),
         ):
-            session.execute(text("DELETE FROM holding WHERE id = 99"))
+            session.execute(update, {"value": valid_value, "id": row_id})
     finally:
         engine.dispose()
 

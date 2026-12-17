@@ -1,5 +1,8 @@
 """Drop account.include_in_net_worth and category.exclude_from_totals.
 
+Downgrade restores both columns at their server defaults (1 and 0), not at the values each row
+had before the upgrade.
+
 Revision ID: 0006_drop_account_category_flags
 Revises: 0005_transactions_asset_and_amount
 Create Date: 2026-12-16
@@ -31,8 +34,9 @@ _EXPRESSION_INDEXES: dict[str, tuple[tuple[str, list[str | sa.TextClause]], ...]
     "category": (("uq_category_group_id_name_lower", ["group_id", sa.text("LOWER(name)")]),),
 }
 
-# The rebuilt tables and every table holding a foreign key to one of them.
-_FOREIGN_KEY_CHECKED_TABLES = ("account", "category", "holding", "transaction")
+# Every table holding a foreign key into or out of a rebuilt table. account holds none of its
+# own, so only its referencing tables are checked.
+_FOREIGN_KEY_CHECKED_TABLES = ("category", "holding", "transaction")
 
 
 def _begin_revision_transaction(bind: sa.Connection) -> None:
