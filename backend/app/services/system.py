@@ -17,6 +17,11 @@ from ..schemas import (
     PatchFieldDiffOut,
     SettingOut,
 )
+from ..validation import parse_positive_int64_str
+from .accounts import load_asset
+from .errors import DomainValidationError, NotFoundError
+
+BASE_ASSET_ID_KEY = "base_asset_id"
 
 
 def get_health(session: Session, *, version: str) -> HealthOut:
@@ -30,19 +35,49 @@ def list_settings(session: Session) -> list[SettingOut]:
     return [SettingOut(key=r.key, value=r.value) for r in rows]
 
 
+def _parse_base_asset_id(raw: str) -> int:
+    try:
+        return parse_positive_int64_str(raw, field=BASE_ASSET_ID_KEY)
+    except OverflowError as exc:
+        raise NotFoundError(f"Asset {raw.strip()} not found") from exc
+    except ValueError as exc:
+        raise DomainValidationError(str(exc)) from exc
+
+
+def _canonical_setting_value(session: Session, key: str, value: str) -> str:
+    if key != BASE_ASSET_ID_KEY:
+        return value
+    asset_id = _parse_base_asset_id(value)
+    load_asset(session, asset_id)
+    return str(asset_id)
+
+
+def get_base_asset_id(session: Session) -> int:
+    """Return the configured base reporting asset ID; DomainValidationError when unset."""
+    setting = session.get(AppSetting, BASE_ASSET_ID_KEY)
+    if setting is None:
+        raise DomainValidationError(
+            f"{BASE_ASSET_ID_KEY} is not configured; set it or pass quote_asset_id explicitly"
+        )
+    return _parse_base_asset_id(setting.value)
+
+
 def upsert_setting(
     session: Session, *, key: str, value: str, actor: str = "user", reason: str = "Update setting"
 ) -> SettingOut:
     clean_key = key.strip()
     if not clean_key:
         raise ValueError("Setting key cannot be empty")
+    next_value = _canonical_setting_value(session, clean_key, value)
+    existing = session.get(AppSetting, clean_key)
+    if existing is not None and existing.value == next_value:
+        return SettingOut(key=clean_key, value=next_value)
     with ledger_commit(session, actor=actor, reason=reason, metadata={"setting_key": clean_key}):
-        existing = session.get(AppSetting, clean_key)
         if existing is None:
-            session.add(AppSetting(key=clean_key, value=value))
+            session.add(AppSetting(key=clean_key, value=next_value))
         else:
-            existing.value = value
-    return SettingOut(key=clean_key, value=value)
+            existing.value = next_value
+    return SettingOut(key=clean_key, value=next_value)
 
 
 def list_ledger_commits(

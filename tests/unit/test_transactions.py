@@ -586,7 +586,6 @@ def test_transactions_crud_transfers_patch_and_decoupling(
                 {
                     "asset_id": asset["id"],
                     "quantity": "1000",
-                    "market_value_cents": 100000,
                 }
             ],
         },
@@ -693,7 +692,6 @@ def test_transactions_crud_transfers_patch_and_decoupling(
 
     acct1_after = api_client.get(f"/api/accounts/{acct1['id']}").json()
     assert acct1_after["holdings"][0]["quantity"] == "1000"
-    assert acct1_after["holdings"][0]["market_value_cents"] == 100000
 
     # Archive category & tag; retaining already-assigned archived cat/tag on PATCH succeeds!
     assert (

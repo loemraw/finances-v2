@@ -1,14 +1,35 @@
-"""Shared timestamp, text, symbol, currency, and valuation validation helpers."""
+"""Shared timestamp, text, symbol, currency, and integer validation helpers."""
 
 from __future__ import annotations
 
 import re
 from datetime import UTC, date, datetime
 
+DIGITS_RE = re.compile(r"[0-9]+")
 ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MIN_INT64 = -(2**63)
 MAX_INT64 = 2**63 - 1
+
+
+def parse_positive_int64_str(raw: object, *, field: str = "value") -> int:
+    """Parse a trimmed base-10 positive integer string (ASCII digits only, leading zeros allowed).
+
+    Raises ValueError for malformed or non-positive input and OverflowError for well-formed
+    values beyond int64, so callers can treat the latter as an unknown ID rather than bad syntax.
+    """
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be a string")
+    digits = raw.strip()
+    if not DIGITS_RE.fullmatch(digits):
+        raise ValueError(f"{field} must be a base-10 positive integer string")
+    significant = digits.lstrip("0")
+    if not significant:
+        raise ValueError(f"{field} must be at least 1")
+    # Compare lengths first: int() refuses digit strings beyond CPython's 4300-digit limit.
+    if len(significant) > len(str(MAX_INT64)) or int(significant) > MAX_INT64:
+        raise OverflowError(f"{field} is out of 64-bit signed integer range")
+    return int(significant)
 
 
 def in_int64_range(value: int) -> bool:
@@ -115,7 +136,7 @@ def normalize_required_currency(raw: object, *, field: str = "currency") -> str:
     return cleaned
 
 
-def normalize_optional_currency(raw: object, *, field: str = "valuation_currency") -> str | None:
+def normalize_optional_currency(raw: object, *, field: str = "currency") -> str | None:
     """Normalize an optional 3-letter uppercase ASCII ISO-4217 code; rejects blank strings."""
     if raw is None:
         return None
@@ -125,18 +146,3 @@ def normalize_optional_currency(raw: object, *, field: str = "valuation_currency
 def normalize_reason(raw: object) -> str:
     """Normalize a ledger commit reason (1..200 trimmed non-blank characters)."""
     return normalize_required_text(raw, field="reason", max_length=200)
-
-
-def validate_valuation_pair(
-    market_value_cents: int | None,
-    valuation_currency: str | None,
-) -> tuple[int | None, str | None]:
-    """Enforce valuation coupling and 64-bit integer bounds."""
-    if market_value_cents is not None:
-        validated = validate_int64(market_value_cents, field="market_value_cents")
-        resolved_currency = valuation_currency if valuation_currency is not None else "USD"
-        return validated, resolved_currency
-
-    if valuation_currency is not None:
-        raise ValueError("valuation_currency cannot be provided when market_value_cents is null")
-    return None, None

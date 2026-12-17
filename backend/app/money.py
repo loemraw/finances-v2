@@ -1,12 +1,12 @@
-"""Integer minor-unit (cents) monetary math and exact decimal quantity helpers."""
+"""Integer minor-unit (cents) monetary math and exact decimal quantity/rate helpers."""
 
 from __future__ import annotations
 
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-MAX_QUANTITY_RAW_LENGTH = 80
-MAX_QUANTITY_FRACTIONAL_DIGITS = 18
-MAX_QUANTITY_TOTAL_DIGITS = 38
+MAX_DECIMAL_RAW_LENGTH = 80
+MAX_DECIMAL_FRACTIONAL_DIGITS = 18
+MAX_DECIMAL_TOTAL_DIGITS = 38
 
 
 def decimal_to_cents(raw: str | int | float | Decimal) -> int:
@@ -28,34 +28,36 @@ def cents_to_decimal_str(cents: int) -> str:
     return f"{sign}{whole}.{frac:02d}"
 
 
-def canonicalize_quantity(raw: object) -> str:
-    """Parse and canonicalize a signed exact decimal quantity string.
+def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> str:
+    """Parse and canonicalize an exact fixed-point decimal string.
 
     Enforces:
       - strict string input (rejects int, float, bool, None)
       - finite decimal without underscores or excessive raw length
       - at most 18 fractional digits and 38 total digits in canonical form
       - plain fixed-point output (no scientific notation), no trailing fractional zeros,
-        and `-0` collapsed to `"0"`.
+        and `-0` collapsed to `"0"` (or rejected when negatives are not allowed).
     """
     if not isinstance(raw, str):
-        raise ValueError("quantity must be a decimal string")
+        raise ValueError(f"{field} must be a decimal string")
 
     trimmed = raw.strip()
     if not trimmed:
-        raise ValueError("quantity must not be blank")
-    if len(trimmed) > MAX_QUANTITY_RAW_LENGTH:
-        raise ValueError(f"quantity exceeds maximum length of {MAX_QUANTITY_RAW_LENGTH} characters")
+        raise ValueError(f"{field} must not be blank")
+    if len(trimmed) > MAX_DECIMAL_RAW_LENGTH:
+        raise ValueError(f"{field} exceeds maximum length of {MAX_DECIMAL_RAW_LENGTH} characters")
     if "_" in trimmed:
-        raise ValueError("quantity must not contain underscores")
+        raise ValueError(f"{field} must not contain underscores")
 
     try:
         dec = Decimal(trimmed)
     except InvalidOperation as exc:
-        raise ValueError(f"Invalid decimal quantity: {raw!r}") from exc
+        raise ValueError(f"Invalid decimal {field}: {raw!r}") from exc
 
     if not dec.is_finite():
-        raise ValueError(f"Non-finite decimal quantity: {raw!r}")
+        raise ValueError(f"Non-finite decimal {field}: {raw!r}")
+    if not allow_negative and dec.is_signed():
+        raise ValueError(f"{field} must not be negative")
 
     if dec == 0:
         return "0"
@@ -65,7 +67,7 @@ def canonicalize_quantity(raw: object) -> str:
     digits = list(dec_tuple.digits)
     exp = dec_tuple.exponent
     if not isinstance(exp, int):  # pragma: no cover - guarded by dec.is_finite()
-        raise ValueError(f"Non-finite decimal quantity: {raw!r}")
+        raise ValueError(f"Non-finite decimal {field}: {raw!r}")
 
     # Strip leading zeros (e.g. "005.25") without relying on context precision.
     start = 0
@@ -90,12 +92,12 @@ def canonicalize_quantity(raw: object) -> str:
         int_digits = max(0, n + exp)
         total_digits = int_digits + frac_digits
 
-    if frac_digits > MAX_QUANTITY_FRACTIONAL_DIGITS:
+    if frac_digits > MAX_DECIMAL_FRACTIONAL_DIGITS:
         raise ValueError(
-            f"quantity must have at most {MAX_QUANTITY_FRACTIONAL_DIGITS} fractional digits"
+            f"{field} must have at most {MAX_DECIMAL_FRACTIONAL_DIGITS} fractional digits"
         )
-    if total_digits > MAX_QUANTITY_TOTAL_DIGITS:
-        raise ValueError(f"quantity must have at most {MAX_QUANTITY_TOTAL_DIGITS} total digits")
+    if total_digits > MAX_DECIMAL_TOTAL_DIGITS:
+        raise ValueError(f"{field} must have at most {MAX_DECIMAL_TOTAL_DIGITS} total digits")
 
     digit_str = "".join(str(d) for d in digits)
     prefix = "-" if sign else ""
@@ -106,3 +108,13 @@ def canonicalize_quantity(raw: object) -> str:
     if split > 0:
         return f"{prefix}{digit_str[:split]}.{digit_str[split:]}"
     return f"{prefix}0.{'0' * (-split)}{digit_str}"
+
+
+def canonicalize_quantity(raw: object) -> str:
+    """Canonicalize a signed exact decimal quantity string."""
+    return _canonicalize_decimal(raw, field="quantity", allow_negative=True)
+
+
+def canonicalize_rate(raw: object) -> str:
+    """Canonicalize a non-negative exact decimal rate string (rejects any `-`, even `-0`)."""
+    return _canonicalize_decimal(raw, field="rate", allow_negative=False)

@@ -20,6 +20,7 @@ from ..models import (
     Account,
     AppSetting,
     Asset,
+    AssetRate,
     Category,
     CategoryGroup,
     Holding,
@@ -34,8 +35,6 @@ from ..models import (
 class _SnapshotSeed:
     as_of: str
     quantity: str
-    market_value_cents: int | None
-    valuation_currency: str | None
     note: str | None = None
 
 
@@ -60,10 +59,33 @@ class _AccountSeed:
 
 _SEED_CREATED_AT = "2026-01-01T12:00:00Z"
 
+_BASE_ASSET_NAME = "US Dollar"
+
 _REALISTIC_ASSETS: tuple[tuple[str, str | None, str | None], ...] = (
-    ("US Dollar", "USD", "United States Dollar"),
+    (_BASE_ASSET_NAME, "USD", "United States Dollar"),
     ("Vanguard Total Stock Market ETF", "VTI", "Total US stock market index ETF"),
     ("123 Main St", None, "Primary single-family residence"),
+)
+
+
+@dataclass(frozen=True)
+class _RateSeed:
+    asset_name: str
+    as_of: str
+    rate: str
+    note: str
+
+
+# Every seeded rate quotes into the base asset (US Dollar).
+_REALISTIC_ASSET_RATES: tuple[_RateSeed, ...] = (
+    _RateSeed(
+        "Vanguard Total Stock Market ETF", "2026-11-15T12:00:00Z", "285", "November VTI close"
+    ),
+    _RateSeed(
+        "Vanguard Total Stock Market ETF", "2026-12-15T12:00:00Z", "295", "December VTI close"
+    ),
+    _RateSeed("123 Main St", "2026-06-01T12:00:00Z", "640000", "Mid-year property valuation"),
+    _RateSeed("123 Main St", "2026-12-15T12:00:00Z", "650000", "Year-end property valuation"),
 )
 
 _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
@@ -83,15 +105,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="4850.25",
-                        market_value_cents=485025,
-                        valuation_currency="USD",
                         note="November checking balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="5420.5",
-                        market_value_cents=542050,
-                        valuation_currency="USD",
                         note="December checking balance",
                     ),
                 ),
@@ -114,15 +132,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="-612.4",
-                        market_value_cents=-61240,
-                        valuation_currency="USD",
                         note="November statement balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="-450",
-                        market_value_cents=-45000,
-                        valuation_currency="USD",
                         note="December current card balance",
                     ),
                 ),
@@ -145,15 +159,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="1200",
-                        market_value_cents=120000,
-                        valuation_currency="USD",
                         note="November settlement balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="1850.75",
-                        market_value_cents=185075,
-                        valuation_currency="USD",
                         note="December settlement balance",
                     ),
                 ),
@@ -165,15 +175,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="40.5",
-                        market_value_cents=1154250,
-                        valuation_currency="USD",
                         note="November ETF snapshot",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="42.125",
-                        market_value_cents=1242688,
-                        valuation_currency="USD",
                         note="December ETF snapshot",
                     ),
                 ),
@@ -196,15 +202,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-06-01T12:00:00Z",
                         quantity="1",
-                        market_value_cents=64000000,
-                        valuation_currency="USD",
                         note="Mid-year property valuation",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="1",
-                        market_value_cents=65000000,
-                        valuation_currency="USD",
                         note="Year-end property valuation",
                     ),
                 ),
@@ -227,15 +229,11 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-09-01T12:00:00Z",
                         quantity="1500",
-                        market_value_cents=150000,
-                        valuation_currency="USD",
                         note="Pre-closure savings balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-10-01T12:00:00Z",
                         quantity="0",
-                        market_value_cents=0,
-                        valuation_currency="USD",
                         note="Transferred out before archiving",
                     ),
                 ),
@@ -503,7 +501,7 @@ def seed_database(
     *,
     profile: Literal["realistic", "empty"] = "realistic",
 ) -> dict[str, int]:
-    """Populate baseline settings, accounts, categories, tags, and transactions idempotently."""
+    """Populate baseline settings, assets, rates, accounts, categories, tags, and transactions."""
     if profile == "empty":
         return {
             "settings": 0,
@@ -511,6 +509,7 @@ def seed_database(
             "accounts": 0,
             "holdings": 0,
             "snapshots": 0,
+            "asset_rates": 0,
             "category_groups": 0,
             "categories": 0,
             "tags": 0,
@@ -551,13 +550,6 @@ def seed_database(
         reason=f"Initialize baseline data ({profile})",
         metadata={"profile": profile},
     ):
-        session.add_all(
-            [
-                AppSetting(key="timezone", value="America/Los_Angeles"),
-                AppSetting(key="currency", value="USD"),
-            ]
-        )
-
         assets_by_name: dict[str, Asset] = {}
         for asset_name, symbol, notes in _REALISTIC_ASSETS:
             asset = Asset(
@@ -570,6 +562,26 @@ def seed_database(
             session.add(asset)
             assets_by_name[asset_name] = asset
         session.flush()
+
+        base_asset = assets_by_name[_BASE_ASSET_NAME]
+        session.add_all(
+            [
+                AppSetting(key="timezone", value="America/Los_Angeles"),
+                AppSetting(key="base_asset_id", value=str(base_asset.id)),
+            ]
+        )
+        session.add_all(
+            AssetRate(
+                asset_id=assets_by_name[rate_seed.asset_name].id,
+                quote_asset_id=base_asset.id,
+                rate=rate_seed.rate,
+                as_of=rate_seed.as_of,
+                source="manual",
+                note=rate_seed.note,
+                created_at=rate_seed.as_of,
+            )
+            for rate_seed in _REALISTIC_ASSET_RATES
+        )
 
         accounts_by_name: dict[str, Account] = {}
         for acct_seed in _REALISTIC_ACCOUNTS:
@@ -600,8 +612,6 @@ def seed_database(
                     asset_id=assets_by_name[h_seed.asset_name].id,
                     source="manual",
                     quantity=latest_snap.quantity,
-                    market_value_cents=latest_snap.market_value_cents,
-                    valuation_currency=latest_snap.valuation_currency,
                     as_of=latest_snap.as_of,
                     notes=h_seed.notes,
                     created_at=_SEED_CREATED_AT,
@@ -616,8 +626,6 @@ def seed_database(
                         HoldingSnapshot(
                             holding_id=holding.id,
                             quantity=snap_seed.quantity,
-                            market_value_cents=snap_seed.market_value_cents,
-                            valuation_currency=snap_seed.valuation_currency,
                             as_of=snap_seed.as_of,
                             source="manual",
                             note=snap_seed.note,
@@ -794,6 +802,7 @@ def seed_database(
         "accounts": len(_REALISTIC_ACCOUNTS),
         "holdings": holding_count,
         "snapshots": snapshot_count,
+        "asset_rates": len(_REALISTIC_ASSET_RATES),
         "category_groups": len(_REALISTIC_CATEGORY_GROUPS),
         "categories": category_count,
         "tags": len(_REALISTIC_TAGS),

@@ -1,4 +1,4 @@
-"""ORM models for universal assets, accounts, holdings, and holding snapshots."""
+"""ORM models for universal assets, asset rates, accounts, holdings, and holding snapshots."""
 
 from __future__ import annotations
 
@@ -34,6 +34,36 @@ class Asset(Base):
     holdings: Mapped[list[Holding]] = relationship(back_populates="asset")
 
 
+class AssetRate(Base):
+    """Point-in-time conversion rate: 1 unit of asset_id = rate units of quote_asset_id."""
+
+    __tablename__ = "asset_rate"
+    __table_args__ = (
+        CheckConstraint("asset_id != quote_asset_id", name="ck_asset_rate_distinct_assets"),
+        Index("ix_asset_rate_asset_quote_as_of_id", "asset_id", "quote_asset_id", "as_of", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    asset_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("asset.id", name="fk_asset_rate_asset_id"),
+        nullable=False,
+    )
+    quote_asset_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("asset.id", name="fk_asset_rate_quote_asset_id"),
+        nullable=False,
+        index=True,
+    )
+    rate: Mapped[str] = mapped_column(Text, nullable=False)
+    as_of: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="manual", server_default="manual"
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class Account(Base):
     """Pure abstract container holding zero or more asset positions."""
 
@@ -67,14 +97,7 @@ class Holding(Base):
     """Unique (account, asset) position caching the latest holding snapshot."""
 
     __tablename__ = "holding"
-    __table_args__ = (
-        UniqueConstraint("account_id", "asset_id", name="uq_holding_account_asset"),
-        CheckConstraint(
-            "(market_value_cents IS NULL AND valuation_currency IS NULL) "
-            "OR (market_value_cents IS NOT NULL AND valuation_currency IS NOT NULL)",
-            name="ck_holding_valuation_pair",
-        ),
-    )
+    __table_args__ = (UniqueConstraint("account_id", "asset_id", name="uq_holding_account_asset"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     account_id: Mapped[int] = mapped_column(
@@ -93,8 +116,6 @@ class Holding(Base):
         String(32), nullable=False, default="manual", server_default="manual"
     )
     quantity: Mapped[str] = mapped_column(Text, nullable=False)
-    market_value_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    valuation_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     as_of: Mapped[str | None] = mapped_column(String(32), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -106,17 +127,10 @@ class Holding(Base):
 
 
 class HoldingSnapshot(Base):
-    """Point-in-time observation of a holding's quantity and optional valuation."""
+    """Point-in-time observation of a holding's quantity."""
 
     __tablename__ = "holding_snapshot"
-    __table_args__ = (
-        Index("ix_holding_snapshot_holding_as_of_id", "holding_id", "as_of", "id"),
-        CheckConstraint(
-            "(market_value_cents IS NULL AND valuation_currency IS NULL) "
-            "OR (market_value_cents IS NOT NULL AND valuation_currency IS NOT NULL)",
-            name="ck_holding_snapshot_valuation_pair",
-        ),
-    )
+    __table_args__ = (Index("ix_holding_snapshot_holding_as_of_id", "holding_id", "as_of", "id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     holding_id: Mapped[int] = mapped_column(
@@ -125,8 +139,6 @@ class HoldingSnapshot(Base):
         nullable=False,
     )
     quantity: Mapped[str] = mapped_column(Text, nullable=False)
-    market_value_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    valuation_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     as_of: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source: Mapped[str] = mapped_column(
         String(32), nullable=False, default="manual", server_default="manual"
