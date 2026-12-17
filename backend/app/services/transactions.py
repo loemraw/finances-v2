@@ -66,7 +66,13 @@ from ..validation import (
     validate_int64,
 )
 from .accounts import load_asset, to_asset_out
-from .categories import to_category_out, to_tag_out
+from .categories import (
+    load_categories,
+    load_category,
+    require_active_category,
+    to_category_out,
+    to_tag_out,
+)
 from .errors import ConflictError, DomainValidationError, NotFoundError
 from .system import get_base_asset_id
 
@@ -92,31 +98,6 @@ def _load_tx_or_404(session: Session, transaction_id: int) -> Transaction:
     if tx is None:
         raise NotFoundError(f"Transaction {transaction_id} not found")
     return tx
-
-
-def _load_category_with_group_or_404(session: Session, category_id: int) -> Category:
-    if not in_int64_range(category_id):
-        raise NotFoundError(f"Category {category_id} not found")
-    cat = (
-        session.scalars(
-            select(Category)
-            .where(Category.id == category_id)
-            .options(joinedload(Category.group))
-            .execution_options(populate_existing=True)
-        )
-        .unique()
-        .one_or_none()
-    )
-    if cat is None:
-        raise NotFoundError(f"Category {category_id} not found")
-    return cat
-
-
-def _require_active_category(category: Category) -> None:
-    if category.status != "active":
-        raise ConflictError(f"Category {category.id} is archived")
-    if category.group.status != "active":
-        raise ConflictError(f"Category group {category.group_id} is archived")
 
 
 def _load_tags_map_or_404(session: Session, tag_ids: set[int]) -> dict[int, Tag]:
@@ -149,29 +130,6 @@ def _load_tx_tag_ids(session: Session, tx_ids: set[int]) -> dict[int, set[int]]:
 
 def _is_unique_violation(exc: IntegrityError, fragment: str = "UNIQUE constraint failed") -> bool:
     return fragment in str(exc.orig)
-
-
-def _load_categories_map_or_404(session: Session, category_ids: set[int]) -> dict[int, Category]:
-    if not category_ids:
-        return {}
-    for cid in category_ids:
-        if not in_int64_range(cid):
-            raise NotFoundError(f"Category {cid} not found")
-    rows = (
-        session.scalars(
-            select(Category)
-            .where(Category.id.in_(category_ids))
-            .options(joinedload(Category.group))
-            .execution_options(populate_existing=True)
-        )
-        .unique()
-        .all()
-    )
-    found = {cat.id: cat for cat in rows}
-    for cid in sorted(category_ids):
-        if cid not in found:
-            raise NotFoundError(f"Category {cid} not found")
-    return found
 
 
 def _load_active_children_by_parent(
@@ -456,8 +414,8 @@ def create_transaction(
         )
 
     if payload.category_id is not None:
-        category = _load_category_with_group_or_404(session, payload.category_id)
-        _require_active_category(category)
+        category = load_category(session, payload.category_id)
+        require_active_category(category)
 
     if payload.tag_ids:
         tags_map = _load_tags_map_or_404(session, set(payload.tag_ids))
@@ -620,8 +578,8 @@ def update_transaction(
         next_category_id = tx.category_id
 
     if next_category_id is not None and next_category_id != tx.category_id:
-        category = _load_category_with_group_or_404(session, next_category_id)
-        _require_active_category(category)
+        category = load_category(session, next_category_id)
+        require_active_category(category)
 
     if tx.transfer_transaction_id is not None:
         cp = session.get(Transaction, tx.transfer_transaction_id)
@@ -968,7 +926,7 @@ def replace_transaction_splits(
     parent_existing_tags = existing_tags_by_tx[parent.id]
 
     all_cat_ids = {line.category_id for line in payload.splits if line.category_id is not None}
-    categories_by_id = _load_categories_map_or_404(session, all_cat_ids)
+    categories_by_id = load_categories(session, all_cat_ids)
 
     all_tag_ids: set[int] = set()
     for line in payload.splits:
@@ -997,7 +955,7 @@ def replace_transaction_splits(
                     )
 
             if line.category_id is not None and line.category_id != existing.category_id:
-                _require_active_category(categories_by_id[line.category_id])
+                require_active_category(categories_by_id[line.category_id])
 
             existing_line_tags = existing_tags_by_tx[existing.id]
             for tid in sorted(set(line.tag_ids) - existing_line_tags):
@@ -1024,7 +982,7 @@ def replace_transaction_splits(
             )
         else:
             if line.category_id is not None:
-                _require_active_category(categories_by_id[line.category_id])
+                require_active_category(categories_by_id[line.category_id])
             for tid in sorted(set(line.tag_ids)):
                 if tags_by_id[tid].status != "active":
                     raise ConflictError(f"Tag {tid} is archived")
@@ -1188,8 +1146,8 @@ def unsplit_transaction(
     _require_active_account(account)
 
     if body.category_id is not None:
-        category = _load_category_with_group_or_404(session, body.category_id)
-        _require_active_category(category)
+        category = load_category(session, body.category_id)
+        require_active_category(category)
 
     if body.tag_ids is not None and body.tag_ids:
         tags_map = _load_tags_map_or_404(session, set(body.tag_ids))
@@ -1856,7 +1814,7 @@ def bulk_mutate_transactions(
     target_category: Category | None = None
     tags_map: dict[int, Tag] = {}
     if payload.action == "set_category" and payload.category_id is not None:
-        target_category = _load_category_with_group_or_404(session, payload.category_id)
+        target_category = load_category(session, payload.category_id)
     elif payload.action in ("add_tags", "remove_tags"):
         assert payload.tag_ids is not None
         tags_map = _load_tags_map_or_404(session, set(payload.tag_ids))
@@ -1948,7 +1906,7 @@ def bulk_mutate_transactions(
         return BulkTransactionResultOut(commit_id=None, affected_count=0, transaction_ids=[])
 
     if payload.action == "set_category" and target_category is not None:
-        _require_active_category(target_category)
+        require_active_category(target_category)
     elif payload.action == "add_tags":
         newly_added_tag_ids = {tid for tids in tags_delta.values() for tid in tids}
         for tag_id in sorted(newly_added_tag_ids):
