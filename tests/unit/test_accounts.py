@@ -2129,7 +2129,7 @@ def test_ensure_unknown_asset_handles_concurrent_creation_without_empty_commit(
                 _conn: Any, _cursor: Any, stmt: str, *_args: Any
             ) -> None:
                 nonlocal raced
-                if raced or "_ledger_active_commit" not in stmt:
+                if raced or stmt != "BEGIN IMMEDIATE":
                     return
                 raced = True
                 with factory() as other:
