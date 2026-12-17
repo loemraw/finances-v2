@@ -19,6 +19,7 @@ from .deps import (
     raise_http_for_domain_error,
 )
 from .funds import router as funds_router
+from .plaid import router as plaid_router
 from .transactions import router as transactions_router
 
 __all__ = ["AppSettings", "DbSession", "get_app_settings", "get_db", "router"]
@@ -59,3 +60,4 @@ router.include_router(accounts_router)
 router.include_router(asset_rates_router)
 router.include_router(transactions_router)
 router.include_router(funds_router)
+router.include_router(plaid_router)

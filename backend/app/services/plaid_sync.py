@@ -1,0 +1,1055 @@
+"""Plaid item sync: fetch every upstream payload first, then apply them in one ledger commit.
+
+Upstream failures never leave partial writes: the fetch phase performs no DB writes, and the
+apply phase runs inside a single `ledger_commit(actor="plaid_sync")` that rolls back whole.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from ..config import Settings
+from ..ledger import ledger_commit
+from ..models import (
+    Account,
+    Asset,
+    AssetRate,
+    Holding,
+    HoldingSnapshot,
+    PlaidAccount,
+    PlaidHolding,
+    PlaidItem,
+    PlaidSecurity,
+    PlaidTransaction,
+    Transaction,
+)
+from ..money import (
+    canonicalize_decimal_value,
+    canonicalize_rate,
+    negate_amount,
+    sum_decimals,
+)
+from ..schemas import PlaidSyncItemResultOut
+from ..validation import normalize_optional_symbol, normalize_utc_timestamp, utc_now_iso
+from .accounts import get_or_create_unknown_asset
+from .errors import ConflictError
+from .plaid_client import PlaidApiError, PlaidClient, decrypt_access_token, malformed_response
+from .plaid_payloads import (
+    AccountData,
+    HoldingData,
+    ItemMeta,
+    SecurityData,
+    TransactionData,
+    parse_accounts,
+    parse_investment_holdings,
+    parse_item_meta,
+    parse_sync_page,
+)
+from .transactions import apply_soft_delete, load_active_children, load_transfer_counterparts
+
+SYNC_ACTOR = "plaid_sync"
+BALANCE_KEY = "__balance__"
+CLOSED_POSITION_NOTE = "Position closed in Plaid sync"
+TRANSACTIONS_SYNC_PAGE_SIZE = 500
+MAX_TRANSACTIONS_SYNC_ATTEMPTS = 3
+MUTATION_DURING_PAGINATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
+INVESTMENTS_FALLBACK_CODES = frozenset(
+    {"PRODUCTS_NOT_SUPPORTED", "NO_INVESTMENT_ACCOUNTS", "PRODUCT_NOT_READY"}
+)
+TRANSACTIONS_FALLBACK_CODES = frozenset({"PRODUCTS_NOT_SUPPORTED", "PRODUCT_NOT_READY"})
+NEGATED_BALANCE_TYPES = frozenset({"credit", "loan"})
+
+
+def clip(value: str | None, max_length: int) -> str | None:
+    """Trim provider text to a column's length; blank becomes None."""
+    if value is None:
+        return None
+    cleaned = value.strip()[:max_length].rstrip()
+    return cleaned or None
+
+
+def pick_currency_symbol(iso: object, unofficial: object) -> tuple[str | None, bool]:
+    """Return (normalized symbol or None, whether Plaid supplied any non-blank code).
+
+    ISO wins when non-blank; an un-normalizable code yields no symbol rather than falling back.
+    """
+    raw = iso if isinstance(iso, str) and iso.strip() else None
+    if raw is None and iso is not None and not isinstance(iso, str):
+        return None, True
+    if raw is None:
+        raw = unofficial if isinstance(unofficial, str) and unofficial.strip() else None
+        if raw is None and unofficial is not None and not isinstance(unofficial, str):
+            return None, True
+    if raw is None:
+        return None, False
+    try:
+        return normalize_optional_symbol(raw), True
+    except ValueError:
+        return None, True
+
+
+def derive_payee(merchant_name: str | None, name: str | None) -> str | None:
+    return clip(merchant_name, 160) or clip(name, 160)
+
+
+def _end_of_day(day: str | None) -> str | None:
+    return f"{day}T23:59:59Z" if day else None
+
+
+def _utc_or_none(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    try:
+        return normalize_utc_timestamp(raw, field="institution_price_datetime")
+    except ValueError:
+        return None
+
+
+def _price_candidate(
+    holding: HoldingData, security: SecurityData | None, now: str
+) -> tuple[Decimal, str] | None:
+    price = holding.institution_price
+    if price is not None and price >= 0:
+        as_of = (
+            _utc_or_none(holding.institution_price_datetime)
+            or _end_of_day(holding.institution_price_as_of)
+            or now
+        )
+        return price, as_of
+    if security is not None and security.close_price is not None and security.close_price >= 0:
+        return security.close_price, _end_of_day(security.close_price_as_of) or now
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Fetch phase (no DB writes)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FetchedItem:
+    accounts: list[AccountData]
+    item_meta: ItemMeta | None
+    holdings: list[HoldingData] | None = None
+    securities: dict[str, SecurityData] = field(default_factory=dict)
+    added: list[TransactionData] = field(default_factory=list)
+    modified: list[TransactionData] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    next_cursor: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+def _fetch_transactions(
+    client: PlaidClient, access_token: str, cursor: str | None, fetched: FetchedItem
+) -> None:
+    path = "/transactions/sync"
+    for attempt in range(1, MAX_TRANSACTIONS_SYNC_ATTEMPTS + 1):
+        added: list[TransactionData] = []
+        modified: list[TransactionData] = []
+        removed: list[str] = []
+        next_cursor = cursor
+        try:
+            while True:
+                body: dict[str, Any] = {
+                    "access_token": access_token,
+                    "count": TRANSACTIONS_SYNC_PAGE_SIZE,
+                }
+                if next_cursor:
+                    body["cursor"] = next_cursor
+                page = parse_sync_page(path, client.post(path, body))
+                added.extend(page.added)
+                modified.extend(page.modified)
+                removed.extend(page.removed)
+                next_cursor = page.next_cursor
+                if not page.has_more:
+                    break
+        except PlaidApiError as exc:
+            if exc.error_code == MUTATION_DURING_PAGINATION and attempt < (
+                MAX_TRANSACTIONS_SYNC_ATTEMPTS
+            ):
+                continue
+            if exc.error_code in TRANSACTIONS_FALLBACK_CODES:
+                fetched.warnings.append(
+                    f"Transactions were not synced ({exc.error_code}); will retry next sync"
+                )
+                return
+            raise
+        fetched.added, fetched.modified, fetched.removed = added, modified, removed
+        fetched.next_cursor = next_cursor
+        return
+
+
+def fetch_item(
+    client: PlaidClient,
+    access_token: str,
+    *,
+    stored_products: list[str],
+    cursor: str | None,
+    refresh_balances: bool,
+) -> FetchedItem:
+    """Call every Plaid endpoint the item needs; raises PlaidApiError on fatal upstream errors."""
+    accounts_path = "/accounts/balance/get" if refresh_balances else "/accounts/get"
+    response = client.post(accounts_path, {"access_token": access_token})
+    fetched = FetchedItem(
+        accounts=parse_accounts(accounts_path, response),
+        item_meta=parse_item_meta(accounts_path, response),
+    )
+    products = fetched.item_meta.products if fetched.item_meta else stored_products
+
+    if "investments" in products or any(a.type == "investment" for a in fetched.accounts):
+        path = "/investments/holdings/get"
+        try:
+            fetched.holdings, fetched.securities = parse_investment_holdings(
+                path, client.post(path, {"access_token": access_token})
+            )
+        except PlaidApiError as exc:
+            if exc.error_code not in INVESTMENTS_FALLBACK_CODES:
+                raise
+            fetched.warnings.append(
+                f"Investment holdings were not synced ({exc.error_code}); "
+                "investment accounts use their reported balances"
+            )
+
+    if "transactions" in products or any(a.type != "investment" for a in fetched.accounts):
+        _fetch_transactions(client, access_token, cursor, fetched)
+    return fetched
+
+
+# ---------------------------------------------------------------------------
+# Apply phase (inside one ledger commit)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SyncCounts:
+    accounts_created: int = 0
+    accounts_updated: int = 0
+    holdings_updated: int = 0
+    snapshots_created: int = 0
+    rates_created: int = 0
+    transactions_added: int = 0
+    transactions_modified: int = 0
+    transactions_removed: int = 0
+    transactions_skipped_pending: int = 0
+
+
+def _assign(row: object, values: dict[str, object]) -> bool:
+    changed = False
+    for name, value in values.items():
+        if getattr(row, name) != value:
+            setattr(row, name, value)
+            changed = True
+    return changed
+
+
+class _SyncApplier:
+    def __init__(self, session: Session, item: PlaidItem, now: str, warnings: list[str]) -> None:
+        self.session = session
+        self.item = item
+        self.now = now
+        self.counts = SyncCounts()
+        self.warnings: list[str] = []
+        for warning in warnings:
+            self.warn(warning)
+        self._assets_by_symbol: dict[str, Asset] = {}
+        self._security_rows: dict[str, PlaidSecurity] = {}
+        self._security_assets: dict[str, Asset] = {}
+        self._plaid_accounts: dict[str, PlaidAccount] = {}
+        self._plaid_accounts_by_account: dict[int, PlaidAccount] = {}
+        self._accounts: dict[int, Account] = {}
+        self._plaid_holdings: dict[tuple[int, str], PlaidHolding] = {}
+        self._holdings: dict[int, dict[int, Holding]] = {}
+        self._holdings_by_id: dict[int, Holding] = {}
+
+    def warn(self, message: str) -> None:
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+    def canonical(self, value: Decimal, field_name: str) -> str:
+        try:
+            return canonicalize_decimal_value(value, field=field_name)
+        except ValueError as exc:
+            raise malformed_response("sync", f"{field_name} {value} cannot be stored") from exc
+
+    # -- loading -----------------------------------------------------------
+
+    def _load(self, fetched: FetchedItem) -> None:
+        external_ids = [a.account_id for a in fetched.accounts]
+        plaid_accounts = self.session.scalars(
+            select(PlaidAccount).where(
+                or_(
+                    PlaidAccount.plaid_item_id == self.item.id,
+                    PlaidAccount.external_account_id.in_(external_ids),
+                )
+            )
+        ).all()
+        for pa in plaid_accounts:
+            self._track_plaid_account(pa)
+        account_ids = list(self._plaid_accounts_by_account)
+        for account in self.session.scalars(select(Account).where(Account.id.in_(account_ids))):
+            self._accounts[account.id] = account
+        for holding in self.session.scalars(
+            select(Holding).where(Holding.account_id.in_(account_ids))
+        ):
+            self._track_holding(holding)
+        for ph in self.session.scalars(
+            select(PlaidHolding).where(
+                PlaidHolding.plaid_account_id.in_([pa.id for pa in plaid_accounts])
+            )
+        ):
+            self._plaid_holdings[(ph.plaid_account_id, ph.external_key)] = ph
+        security_ids = list(fetched.securities) + [h.security_id for h in fetched.holdings or []]
+        for row in self.session.scalars(
+            select(PlaidSecurity).where(PlaidSecurity.external_security_id.in_(security_ids))
+        ):
+            self._security_rows[row.external_security_id] = row
+
+    def _track_plaid_account(self, pa: PlaidAccount) -> None:
+        self._plaid_accounts[pa.external_account_id] = pa
+        self._plaid_accounts_by_account[pa.account_id] = pa
+
+    def _track_holding(self, holding: Holding) -> None:
+        self._holdings.setdefault(holding.account_id, {})[holding.asset_id] = holding
+        self._holdings_by_id[holding.id] = holding
+
+    # -- assets ------------------------------------------------------------
+
+    def _unknown_asset(self) -> Asset:
+        return get_or_create_unknown_asset(self.session, now=self.now)
+
+    def _existing_symbol_asset(self, symbol: str) -> Asset | None:
+        cached = self._assets_by_symbol.get(symbol)
+        if cached is not None:
+            return cached
+        found = self.session.scalars(select(Asset).where(Asset.symbol == symbol)).first()
+        if found is not None:
+            self._assets_by_symbol[symbol] = found
+        return found
+
+    def _create_asset(self, name: str, symbol: str | None) -> Asset:
+        asset = Asset(
+            name=name,
+            symbol=symbol,
+            is_unknown=False,
+            notes=None,
+            created_at=self.now,
+            updated_at=self.now,
+        )
+        self.session.add(asset)
+        self.session.flush()
+        if symbol is not None:
+            self._assets_by_symbol[symbol] = asset
+        return asset
+
+    def _symbol_asset(self, symbol: str) -> Asset:
+        return self._existing_symbol_asset(symbol) or self._create_asset(symbol, symbol)
+
+    def _currency_asset(self, iso: object, unofficial: object) -> Asset | None:
+        symbol, _ = pick_currency_symbol(iso, unofficial)
+        return self._symbol_asset(symbol) if symbol else None
+
+    def _resolve_new_security(self, data: SecurityData) -> Asset:
+        ticker = (data.ticker_symbol or "").strip()
+        is_currency_ticker = ticker.upper().startswith("CUR:")
+        try:
+            ticker_symbol = normalize_optional_symbol(ticker[4:] if is_currency_ticker else ticker)
+        except ValueError:
+            ticker_symbol = None
+        currency_symbol, _ = pick_currency_symbol(
+            data.iso_currency_code, data.unofficial_currency_code
+        )
+        distinct_ticker = ticker_symbol is not None and ticker_symbol != currency_symbol
+        if (
+            data.type == "cash"
+            or is_currency_ticker
+            or (data.is_cash_equivalent and not distinct_ticker)
+        ):
+            symbol = (
+                (ticker_symbol if is_currency_ticker else None)
+                or currency_symbol
+                or (ticker_symbol if data.type == "cash" else None)
+            )
+            return self._symbol_asset(symbol) if symbol else self._unknown_asset()
+        if ticker_symbol is not None:
+            existing = self._existing_symbol_asset(ticker_symbol)
+            if existing is not None:
+                return existing
+        name = clip(data.name, 120) or clip(ticker, 120) or clip(data.security_id, 120)
+        return self._create_asset(name or "Plaid security", ticker_symbol)
+
+    def _security_asset(self, security_id: str, data: SecurityData | None) -> Asset:
+        cached = self._security_assets.get(security_id)
+        if cached is not None:
+            return cached
+        sec = data or SecurityData(security_id=security_id)
+        metadata: dict[str, object] = {
+            "ticker_symbol": clip(sec.ticker_symbol, 32),
+            "name": clip(sec.name, 200),
+            "plaid_type": clip(sec.type, 64),
+            "is_cash_equivalent": sec.is_cash_equivalent,
+            "iso_currency_code": clip(_text(sec.iso_currency_code), 16),
+            "unofficial_currency_code": clip(_text(sec.unofficial_currency_code), 32),
+            "cusip": clip(sec.cusip, 32),
+            "isin": clip(sec.isin, 32),
+        }
+        row = self._security_rows.get(security_id)
+        if row is None:
+            asset = self._resolve_new_security(sec)
+            row = PlaidSecurity(
+                external_security_id=security_id,
+                asset_id=asset.id,
+                created_at=self.now,
+                updated_at=self.now,
+                **metadata,
+            )
+            self.session.add(row)
+            self.session.flush()
+            self._security_rows[security_id] = row
+        else:
+            changed = _assign(row, metadata)
+            asset = self.session.get_one(Asset, row.asset_id)
+            if asset.is_unknown:
+                resolved = self._resolve_new_security(sec)
+                if not resolved.is_unknown:
+                    row.asset_id = resolved.id
+                    asset = resolved
+                    changed = True
+            if changed:
+                row.updated_at = self.now
+        self._security_assets[security_id] = asset
+        return asset
+
+    # -- accounts ----------------------------------------------------------
+
+    def _upsert_account(self, data: AccountData) -> None:
+        name = clip(data.name, 120) or clip(data.official_name, 120) or "Plaid account"
+        mask = clip(data.mask, 16)
+        metadata: dict[str, object] = {
+            "plaid_name": name,
+            "official_name": clip(data.official_name, 200),
+            "plaid_type": clip(data.type, 32) or "other",
+            "plaid_subtype": clip(data.subtype, 64),
+            "iso_currency_code": clip(_text(data.iso_currency_code), 16),
+            "unofficial_currency_code": clip(_text(data.unofficial_currency_code), 32),
+        }
+        pa = self._plaid_accounts.get(data.account_id)
+        if pa is None:
+            account = Account(
+                name=name,
+                source="plaid",
+                institution_name=self.item.institution_name,
+                mask=mask,
+                status="active",
+                archived_at=None,
+                notes=None,
+                created_at=self.now,
+                updated_at=self.now,
+            )
+            self.session.add(account)
+            self.session.flush()
+            pa = PlaidAccount(
+                plaid_item_id=self.item.id,
+                account_id=account.id,
+                external_account_id=data.account_id,
+                created_at=self.now,
+                updated_at=self.now,
+                **metadata,
+            )
+            self.session.add(pa)
+            self.session.flush()
+            self._track_plaid_account(pa)
+            self._accounts[account.id] = account
+            self.counts.accounts_created += 1
+            return
+
+        link_changed = _assign(pa, metadata)
+        if link_changed:
+            pa.updated_at = self.now
+        account = self._accounts[pa.account_id]
+        backfill: dict[str, object] = {}
+        if account.institution_name is None and self.item.institution_name:
+            backfill["institution_name"] = self.item.institution_name
+        if account.mask is None and mask:
+            backfill["mask"] = mask
+        if backfill:
+            _assign(account, backfill)
+            account.updated_at = self.now
+        if link_changed or backfill:
+            self.counts.accounts_updated += 1
+
+    # -- holdings ----------------------------------------------------------
+
+    def _holding_on(self, account_id: int, asset_id: int) -> Holding | None:
+        return self._holdings.get(account_id, {}).get(asset_id)
+
+    def _set_quantity(self, holding: Holding, quantity: str, *, note: str | None = None) -> None:
+        if holding.quantity == quantity:
+            return
+        holding.quantity = quantity
+        holding.as_of = self.now
+        holding.updated_at = self.now
+        self._add_snapshot(holding, quantity, note)
+
+    def _add_snapshot(self, holding: Holding, quantity: str, note: str | None) -> None:
+        self.session.add(
+            HoldingSnapshot(
+                holding_id=holding.id,
+                quantity=quantity,
+                as_of=self.now,
+                source="plaid",
+                note=note,
+                created_at=self.now,
+            )
+        )
+        self.counts.holdings_updated += 1
+        self.counts.snapshots_created += 1
+
+    def _upsert_holding(self, account_id: int, asset_id: int, quantity: str) -> Holding:
+        existing = self._holding_on(account_id, asset_id)
+        if existing is not None:
+            self._set_quantity(existing, quantity)
+            return existing
+        holding = Holding(
+            account_id=account_id,
+            asset_id=asset_id,
+            source="plaid",
+            quantity=quantity,
+            as_of=self.now,
+            notes=None,
+            created_at=self.now,
+            updated_at=self.now,
+        )
+        self.session.add(holding)
+        self.session.flush()
+        self._track_holding(holding)
+        self._add_snapshot(holding, quantity, None)
+        return holding
+
+    def _move_holding(self, holding: Holding, asset_id: int) -> None:
+        """Re-point a holding at another asset in place, keeping its snapshot history."""
+        del self._holdings[holding.account_id][holding.asset_id]
+        holding.asset_id = asset_id
+        holding.updated_at = self.now
+        self.session.flush()
+        self._track_holding(holding)
+
+    def _route(
+        self,
+        account_id: int,
+        ph: PlaidHolding,
+        holding: Holding,
+        resolved: Asset | None,
+        label: str,
+    ) -> tuple[int, int]:
+        """Pick (target asset, imported asset) for a previously linked Plaid position.
+
+        `resolved` is None when Plaid's data only resolves to Unknown Currency.
+        """
+        if holding.asset_id != ph.imported_asset_id:
+            return holding.asset_id, ph.imported_asset_id
+        current = self.session.get_one(Asset, holding.asset_id)
+        if resolved is None:
+            if current.is_unknown:
+                self.warn(_unknown_currency_warning(label))
+            else:
+                self.warn(f"{label} no longer reports a usable currency; kept {current.name}")
+            return holding.asset_id, ph.imported_asset_id
+        if resolved.id == holding.asset_id:
+            return resolved.id, resolved.id
+        if current.is_unknown and self._holding_on(account_id, resolved.id) is None:
+            self._move_holding(holding, resolved.id)
+        return resolved.id, resolved.id
+
+    def _link(
+        self, pa: PlaidAccount, key: str, ph: PlaidHolding | None, holding: Holding, imported: int
+    ) -> None:
+        if ph is None:
+            ph = PlaidHolding(
+                plaid_account_id=pa.id,
+                external_key=key,
+                holding_id=holding.id,
+                imported_asset_id=imported,
+                created_at=self.now,
+                updated_at=self.now,
+            )
+            self.session.add(ph)
+            self._plaid_holdings[(pa.id, key)] = ph
+            return
+        if _assign(ph, {"holding_id": holding.id, "imported_asset_id": imported}):
+            ph.updated_at = self.now
+
+    def _sync_balance(self, pa: PlaidAccount, account: Account, data: AccountData) -> None:
+        if data.current is None:
+            return
+        quantity = self.canonical(data.current, "quantity")
+        if pa.plaid_type in NEGATED_BALANCE_TYPES:
+            quantity = negate_amount(quantity)
+        label = f"Plaid account {pa.plaid_name!r}"
+        resolved = self._currency_asset(data.iso_currency_code, data.unofficial_currency_code)
+        ph = self._plaid_holdings.get((pa.id, BALANCE_KEY))
+        if ph is None:
+            if resolved is None:
+                self.warn(_unknown_currency_warning(label))
+            asset = resolved or self._unknown_asset()
+            holding = self._upsert_holding(account.id, asset.id, quantity)
+            self._link(pa, BALANCE_KEY, None, holding, asset.id)
+            return
+
+        previous = self._holdings_by_id[ph.holding_id]
+        target_asset, imported = self._route(account.id, ph, previous, resolved, label)
+        target = self._upsert_holding(account.id, target_asset, quantity)
+        self._link(pa, BALANCE_KEY, ph, target, imported)
+        still_linked = any(
+            other.holding_id == previous.id for other in self._plaid_holdings.values()
+        )
+        if target.id != previous.id and not still_linked and previous.source == "plaid":
+            self._set_quantity(previous, "0", note=CLOSED_POSITION_NOTE)
+
+    def _sync_positions(
+        self,
+        pa: PlaidAccount,
+        account: Account,
+        holdings: list[HoldingData],
+        securities: dict[str, SecurityData],
+    ) -> None:
+        totals: dict[int, list[Decimal]] = {}
+        links: list[tuple[str, PlaidHolding | None, int, int]] = []
+        for entry in holdings:
+            if entry.quantity is None:
+                continue
+            security = securities.get(entry.security_id)
+            asset = self._security_asset(entry.security_id, security)
+            label = f"Plaid security {_security_label(entry.security_id, security)!r}"
+            key = f"security:{entry.security_id}"
+            ph = self._plaid_holdings.get((pa.id, key))
+            if ph is None:
+                if asset.is_unknown:
+                    self.warn(_unknown_currency_warning(label))
+                target_asset, imported = asset.id, asset.id
+            else:
+                previous = self._holdings_by_id[ph.holding_id]
+                known = None if asset.is_unknown else asset
+                target_asset, imported = self._route(account.id, ph, previous, known, label)
+            totals.setdefault(target_asset, []).append(entry.quantity)
+            links.append((key, ph, target_asset, imported))
+
+        present: set[int] = set()
+        for asset_id, quantities in totals.items():
+            quantity = self.canonical(sum_decimals(quantities), "quantity")
+            present.add(self._upsert_holding(account.id, asset_id, quantity).id)
+        for key, ph, target_asset, imported in links:
+            linked = ph or self._plaid_holdings.get((pa.id, key))
+            self._link(pa, key, linked, self._holdings[account.id][target_asset], imported)
+
+        for holding in list(self._holdings.get(account.id, {}).values()):
+            if holding.source == "plaid" and holding.id not in present and holding.quantity != "0":
+                self._set_quantity(holding, "0", note=CLOSED_POSITION_NOTE)
+
+    def _sync_rates(self, holdings: list[HoldingData], securities: dict[str, SecurityData]) -> None:
+        candidates: dict[tuple[int, int], tuple[str, str]] = {}
+        for entry in holdings:
+            security = securities.get(entry.security_id)
+            asset = self._security_asset(entry.security_id, security)
+            if asset.is_unknown:
+                continue
+            candidate = _price_candidate(entry, security, self.now)
+            quote = self._currency_asset(entry.iso_currency_code, entry.unofficial_currency_code)
+            if quote is None and security is not None:
+                quote = self._currency_asset(
+                    security.iso_currency_code, security.unofficial_currency_code
+                )
+            if quote is None:
+                if candidate is not None:
+                    label = _security_label(entry.security_id, security)
+                    self.warn(f"Skipped price for Plaid security {label!r}: no valid currency")
+                continue
+            if quote.id == asset.id or candidate is None:
+                continue
+            price, as_of = candidate
+            rate = canonicalize_rate(self.canonical(price, "rate"))
+            key = (asset.id, quote.id)
+            previous = candidates.get(key)
+            if previous is None or as_of >= previous[0]:
+                candidates[key] = (as_of, rate)
+
+        for (asset_id, quote_id), (as_of, rate) in candidates.items():
+            latest = self.session.scalars(
+                select(AssetRate.rate)
+                .where(
+                    AssetRate.asset_id == asset_id,
+                    AssetRate.quote_asset_id == quote_id,
+                    AssetRate.as_of <= as_of,
+                )
+                .order_by(AssetRate.as_of.desc(), AssetRate.id.desc())
+                .limit(1)
+            ).first()
+            if latest == rate:
+                continue
+            self.session.add(
+                AssetRate(
+                    asset_id=asset_id,
+                    quote_asset_id=quote_id,
+                    rate=rate,
+                    as_of=as_of,
+                    source="plaid",
+                    note=None,
+                    created_at=self.now,
+                )
+            )
+            self.counts.rates_created += 1
+
+    # -- transactions ------------------------------------------------------
+
+    def _transaction_asset(
+        self, data: TransactionData, pa: PlaidAccount | None
+    ) -> tuple[Asset, str | None]:
+        symbol, supplied = pick_currency_symbol(
+            data.iso_currency_code, data.unofficial_currency_code
+        )
+        if symbol is not None:
+            return self._symbol_asset(symbol), None
+        if not supplied and pa is not None:
+            account_symbol, _ = pick_currency_symbol(
+                pa.iso_currency_code, pa.unofficial_currency_code
+            )
+            if account_symbol is not None:
+                return self._symbol_asset(account_symbol), None
+            ph = self._plaid_holdings.get((pa.id, BALANCE_KEY))
+            if ph is not None:
+                asset = self.session.get_one(Asset, self._holdings_by_id[ph.holding_id].asset_id)
+                if not asset.is_unknown:
+                    return asset, None
+        label = f"Plaid transaction {data.transaction_id!r}"
+        return self._unknown_asset(), _unknown_currency_warning(label)
+
+    def _transaction_metadata(self, data: TransactionData, raw_amount: str) -> dict[str, object]:
+        return {
+            "plaid_account_id": data.account_id[:128],
+            "authorized_date": data.authorized_date,
+            "plaid_name": clip(data.name, 200),
+            "merchant_name": clip(data.merchant_name, 160),
+            "personal_finance_category_primary": clip(data.category_primary, 64),
+            "personal_finance_category_detailed": clip(data.category_detailed, 96),
+            "payment_channel": clip(data.payment_channel, 32),
+            "raw_amount": raw_amount,
+        }
+
+    def _import_transaction(self, data: TransactionData) -> PlaidTransaction | None:
+        pa = self._plaid_accounts.get(data.account_id)
+        if pa is None:
+            self.warn(
+                f"Skipped Plaid transaction {data.transaction_id!r}: "
+                f"account {data.account_id!r} was not returned by Plaid"
+            )
+            return None
+        if self._accounts[pa.account_id].status != "active":
+            return None
+        asset, warning = self._transaction_asset(data, pa)
+        if warning:
+            self.warn(warning)
+        raw_amount = self.canonical(data.amount, "amount")
+        tx = Transaction(
+            account_id=pa.account_id,
+            parent_transaction_id=None,
+            is_split_parent=False,
+            date=data.date,
+            asset_id=asset.id,
+            amount=negate_amount(raw_amount),
+            payee=derive_payee(data.merchant_name, data.name),
+            note=None,
+            category_id=None,
+            status="cleared",
+            reviewed=False,
+            is_transfer=False,
+            transfer_transaction_id=None,
+            source="plaid",
+            deleted_at=None,
+            deleted_with_parent=False,
+            created_at=self.now,
+            updated_at=self.now,
+        )
+        self.session.add(tx)
+        self.session.flush()
+        mapping = PlaidTransaction(
+            plaid_item_id=self.item.id,
+            transaction_id=tx.id,
+            external_transaction_id=data.transaction_id,
+            imported_asset_id=asset.id,
+            created_at=self.now,
+            updated_at=self.now,
+            **self._transaction_metadata(data, raw_amount),
+        )
+        self.session.add(mapping)
+        self.counts.transactions_added += 1
+        return mapping
+
+    def _modify_transaction(self, mapping: PlaidTransaction, data: TransactionData) -> None:
+        tx = self.session.get_one(Transaction, mapping.transaction_id)
+        if self.session.get_one(Account, tx.account_id).status != "active":
+            return
+        payee_customized = tx.payee != derive_payee(mapping.merchant_name, mapping.plaid_name)
+        asset_customized = tx.asset_id != mapping.imported_asset_id
+        raw_amount = self.canonical(data.amount, "amount")
+        if _assign(mapping, self._transaction_metadata(data, raw_amount)):
+            mapping.updated_at = self.now
+        if tx.deleted_at is not None:
+            return
+
+        label = f"Plaid transaction {data.transaction_id!r}"
+        amount = negate_amount(raw_amount)
+        pa = self._plaid_accounts.get(data.account_id) or self._plaid_accounts_by_account.get(
+            tx.account_id
+        )
+        asset, unknown_warning = self._transaction_asset(data, pa)
+        asset_differs = not asset_customized and not asset.is_unknown and asset.id != tx.asset_id
+        updates: dict[str, object] = {}
+
+        if tx.status == "reconciled":
+            differs = [
+                name
+                for name, flag in (
+                    ("amount", amount != tx.amount),
+                    ("currency", asset_differs),
+                    ("date", data.date != tx.date),
+                )
+                if flag
+            ]
+            if differs:
+                self.warn(
+                    f"{label} is reconciled; kept it although Plaid changed its "
+                    f"{', '.join(differs)}"
+                )
+            return
+
+        if not payee_customized:
+            updates["payee"] = derive_payee(data.merchant_name, data.name)
+        updates["date"] = data.date
+
+        if tx.is_split_parent or tx.transfer_transaction_id is not None:
+            kind = "a split" if tx.is_split_parent else "a paired transfer"
+            altered = [
+                name
+                for name, flag in (("amount", amount != tx.amount), ("currency", asset_differs))
+                if flag
+            ]
+            if altered:
+                self.warn(
+                    f"{label} is {kind}; kept its {' and '.join(altered)} although Plaid changed it"
+                )
+            if tx.is_split_parent and data.date != tx.date:
+                self.session.flush()
+                for child in load_active_children(self.session, tx.id):
+                    child.date = data.date
+                    child.updated_at = self.now
+        else:
+            updates["amount"] = amount
+            if not asset_customized and asset.id != tx.asset_id:
+                if asset.is_unknown:
+                    self.warn(f"{label} no longer reports a usable currency; kept its asset")
+                else:
+                    updates["asset_id"] = asset.id
+                    mapping.imported_asset_id = asset.id
+                    mapping.updated_at = self.now
+            elif unknown_warning and not asset_customized:
+                self.warn(unknown_warning)
+
+        if _assign(tx, updates):
+            tx.updated_at = self.now
+            self.counts.transactions_modified += 1
+
+    def _remove_transaction(self, mapping: PlaidTransaction) -> None:
+        tx = self.session.get_one(Transaction, mapping.transaction_id)
+        if tx.deleted_at is not None:
+            return
+        if self.session.get_one(Account, tx.account_id).status != "active":
+            return
+        if tx.status == "reconciled":
+            self.warn(
+                f"Plaid removed transaction {mapping.external_transaction_id!r}, "
+                "but it is reconciled and was kept"
+            )
+            return
+        self.session.flush()
+        children = load_active_children(self.session, tx.id) if tx.is_split_parent else []
+        counterparts = load_transfer_counterparts(self.session, [tx, *children])
+        apply_soft_delete(tx, children, counterparts, now=self.now)
+        self.counts.transactions_removed += 1
+
+    def _apply_transactions(self, fetched: FetchedItem) -> None:
+        external_ids = [t.transaction_id for t in (*fetched.added, *fetched.modified)]
+        external_ids.extend(fetched.removed)
+        mappings = {
+            m.external_transaction_id: m
+            for m in self.session.scalars(
+                select(PlaidTransaction).where(
+                    PlaidTransaction.external_transaction_id.in_(external_ids)
+                )
+            )
+        }
+        for data in (*fetched.added, *fetched.modified):
+            if data.pending:
+                self.counts.transactions_skipped_pending += 1
+                continue
+            mapping = mappings.get(data.transaction_id)
+            if mapping is None:
+                created = self._import_transaction(data)
+                if created is not None:
+                    mappings[data.transaction_id] = created
+            else:
+                self._modify_transaction(mapping, data)
+        for external_id in fetched.removed:
+            mapping = mappings.get(external_id)
+            if mapping is not None:
+                self._remove_transaction(mapping)
+
+    # -- orchestration -----------------------------------------------------
+
+    def apply(self, fetched: FetchedItem) -> None:
+        self._load(fetched)
+        if fetched.item_meta is not None:
+            meta = fetched.item_meta
+            _assign(
+                self.item,
+                {
+                    "products_json": json.dumps(meta.products),
+                    "available_products_json": json.dumps(meta.available_products),
+                },
+            )
+            if self.item.institution_id is None and meta.institution_id:
+                self.item.institution_id = clip(meta.institution_id, 128)
+
+        for data in fetched.accounts:
+            self._upsert_account(data)
+
+        holdings_by_account: dict[str, list[HoldingData]] = {}
+        for entry in fetched.holdings or []:
+            holdings_by_account.setdefault(entry.account_id, []).append(entry)
+        priced: list[HoldingData] = []
+        for data in fetched.accounts:
+            pa = self._plaid_accounts[data.account_id]
+            account = self._accounts[pa.account_id]
+            if account.status != "active":
+                continue
+            if data.type == "investment" and fetched.holdings is not None:
+                positions = holdings_by_account.get(data.account_id, [])
+                self._sync_positions(pa, account, positions, fetched.securities)
+                priced.extend(positions)
+            else:
+                self._sync_balance(pa, account, data)
+        self._sync_rates(priced, fetched.securities)
+
+        if fetched.next_cursor is not None:
+            self._apply_transactions(fetched)
+            self.item.transactions_cursor = fetched.next_cursor
+
+        self.item.status = "active"
+        self.item.error_code = None
+        self.item.error_message = None
+        self.item.last_synced_at = self.now
+        self.item.updated_at = self.now
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _security_label(security_id: str, security: SecurityData | None) -> str:
+    if security is not None:
+        return clip(security.name, 120) or clip(security.ticker_symbol, 32) or security_id
+    return security_id
+
+
+def _unknown_currency_warning(label: str) -> str:
+    return f"{label} has no usable currency code; recorded in Unknown Currency"
+
+
+# ---------------------------------------------------------------------------
+# Entry points
+# ---------------------------------------------------------------------------
+
+
+def sync_result(
+    item: PlaidItem,
+    status: str,
+    *,
+    synced_at: str | None = None,
+    counts: SyncCounts | None = None,
+    warnings: list[str] | None = None,
+) -> PlaidSyncItemResultOut:
+    tallies = counts or SyncCounts()
+    return PlaidSyncItemResultOut.model_validate(
+        {
+            "item_id": item.id,
+            "external_item_id": item.external_item_id,
+            "status": status,
+            "synced_at": synced_at,
+            **asdict(tallies),
+            "warnings": warnings or [],
+            "error_code": item.error_code if status != "ok" else None,
+            "error_message": item.error_message if status != "ok" else None,
+        }
+    )
+
+
+def _record_failure(
+    session: Session, item: PlaidItem, exc: PlaidApiError, *, reason: str, warnings: list[str]
+) -> PlaidSyncItemResultOut:
+    status = "login_required" if exc.login_required else "error"
+    now = utc_now_iso()
+    with ledger_commit(
+        session,
+        actor=SYNC_ACTOR,
+        reason=reason,
+        metadata={"entity": "plaid_item", "plaid_item_id": item.id, "sync": "failed"},
+    ):
+        item.status = status
+        item.error_code = exc.error_code
+        item.error_message = exc.error_message
+        item.last_sync_error_at = now
+        item.updated_at = now
+    return sync_result(item, status, warnings=warnings)
+
+
+def run_item_sync(
+    session: Session,
+    settings: Settings,
+    client: PlaidClient,
+    item: PlaidItem,
+    *,
+    refresh_balances: bool,
+    reason: str,
+) -> PlaidSyncItemResultOut:
+    """Sync one item. Upstream failures are recorded on the item and returned, never raised."""
+    if item.status == "disconnected" or item.access_token_encrypted is None:
+        raise ConflictError(f"Plaid item {item.id} is disconnected")
+    access_token = decrypt_access_token(settings, item.access_token_encrypted)
+    warnings: list[str] = []
+    try:
+        fetched = fetch_item(
+            client,
+            access_token,
+            stored_products=json.loads(item.products_json),
+            cursor=item.transactions_cursor,
+            refresh_balances=refresh_balances,
+        )
+        warnings = fetched.warnings
+        synced_at = utc_now_iso()
+        with ledger_commit(
+            session,
+            actor=SYNC_ACTOR,
+            reason=reason,
+            metadata={"entity": "plaid_item", "plaid_item_id": item.id, "sync": "ok"},
+        ):
+            applier = _SyncApplier(session, item, synced_at, fetched.warnings)
+            applier.apply(fetched)
+    except PlaidApiError as exc:
+        return _record_failure(session, item, exc, reason=reason, warnings=warnings)
+    return sync_result(
+        item, "ok", synced_at=synced_at, counts=applier.counts, warnings=applier.warnings
+    )
