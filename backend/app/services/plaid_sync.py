@@ -211,10 +211,7 @@ def fetch_item(
         except PlaidApiError as exc:
             if exc.error_code not in INVESTMENTS_FALLBACK_CODES:
                 raise
-            fetched.warnings.append(
-                f"Investment holdings were not synced ({exc.error_code}); "
-                "investment accounts use their reported balances"
-            )
+            fetched.warnings.append(f"Investment holdings were not synced ({exc.error_code})")
 
     if "transactions" in products or any(a.type != "investment" for a in fetched.accounts):
         _fetch_transactions(client, access_token, cursor, fetched)
@@ -620,8 +617,13 @@ class _SyncApplier:
     ) -> None:
         totals: dict[int, list[Decimal]] = {}
         links: list[tuple[str, PlaidHolding | None, int, int]] = []
+        # A null quantity is missing data, not a sale: its linked holding stays as it is.
+        unreported: set[int] = set()
         for entry in holdings:
             if entry.quantity is None:
+                skipped = self._plaid_holdings.get((pa.id, f"security:{entry.security_id}"))
+                if skipped is not None:
+                    unreported.add(skipped.holding_id)
                 continue
             security = securities.get(entry.security_id)
             asset = self._security_asset(entry.security_id, security)
@@ -647,9 +649,16 @@ class _SyncApplier:
             linked = ph or self._plaid_holdings.get((pa.id, key))
             self._link(pa, key, linked, self._holdings[account.id][target_asset], imported)
 
+        kept = present | unreported
         for holding in list(self._holdings.get(account.id, {}).values()):
-            if holding.source == "plaid" and holding.id not in present and holding.quantity != "0":
+            if holding.source == "plaid" and holding.id not in kept and holding.quantity != "0":
                 self._set_quantity(holding, "0", note=CLOSED_POSITION_NOTE)
+
+    def _has_synced_positions(self, pa: PlaidAccount) -> bool:
+        return any(
+            plaid_account_id == pa.id and key.startswith("security:")
+            for plaid_account_id, key in self._plaid_holdings
+        )
 
     def _sync_rates(self, holdings: list[HoldingData], securities: dict[str, SecurityData]) -> None:
         candidates: dict[tuple[int, int], tuple[str, str]] = {}
@@ -939,8 +948,16 @@ class _SyncApplier:
             if data.type == "investment" and fetched.holdings is not None:
                 positions = holdings_by_account.get(data.account_id, [])
                 self._sync_positions(pa, account, positions, fetched.securities)
-                priced.extend(positions)
+                priced.extend(p for p in positions if p.quantity is not None)
+            elif data.type == "investment" and self._has_synced_positions(pa):
+                # Recording the balance on top of the positions would count the account twice.
+                self.warn(f"Plaid account {pa.plaid_name!r} kept its previously synced positions")
             else:
+                if data.type == "investment":
+                    self.warn(
+                        f"Plaid account {pa.plaid_name!r} recorded its reported balance "
+                        "instead of positions"
+                    )
                 self._sync_balance(pa, account, data)
         self._sync_rates(priced, fetched.securities)
 
