@@ -188,7 +188,7 @@ def test_active_expenses_in_group_and_category_order_with_default_zeros(
     electricity = _category(client, first, "electricity", order=5)
     waste = _category(client, first, "Waste", order=1)
     before = _head(client)
-    report = _month(client, "2024-01")
+    report = _month(client, "2023-01")
     assert report["quote_asset_id"] == base
     expected = [waste, electricity, water, food, last]
     visible = [
@@ -231,6 +231,8 @@ def test_override_replaces_asset_and_reverts_to_baseline_or_zero(
 ) -> None:
     cat = _category(client, _group(client, "Travel"), "Flights")
     miles = _create(client, "assets", name="Air miles")
+    account = _create(client, "accounts", name="Travel card")
+    _tx(client, account, "2040-06-01", "-125", cat)
     before = _head(client)
     result = _put(client, "2040-06", cat, "450", "onward", reason="Summer flights")
     baseline = _target("450", base, "onward", "2040-06")
@@ -261,6 +263,9 @@ def test_override_replaces_asset_and_reverts_to_baseline_or_zero(
     before = _head(client)
     assert client.delete(path).status_code == 204
     _assert_target(client, "2040-07", cat, baseline)
+    assert _rows(_month(client, "2040-06"))[cat]["remaining"] == "325"
+    # Unspent June money does not roll over after removing the July override.
+    assert _rows(_month(client, "2040-07"))[cat]["remaining"] == "450"
     assert _head(client) == before
 
     _put(client, "2040-05", cat, "12", "this_month")
@@ -616,6 +621,7 @@ def test_account_settings_default_include_exclude_and_reinclude(
     }
     disabled = {**enabled, "included": False}
     settings = _ok(client.get(path))
+    _put(client, "2025-05", cat, "20", "this_month")
     assert enabled in settings
     assert {
         "account_id": wallet,
@@ -638,6 +644,7 @@ def test_account_settings_default_include_exclude_and_reinclude(
     assert disabled in _ok(client.get(path))
     report = _month(client, "2025-05")
     assert _rows(report)[cat]["spent"] == "5"
+    assert _rows(report)[cat]["remaining"] == "15"
     assert report["summary"]["actual_income"] == "0"
     assert report["summary"]["actual_net_cash_flow"] == "-5"
     before = _head(client)
