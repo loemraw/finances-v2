@@ -1029,6 +1029,8 @@ def test_report_uses_one_snapshot_and_preserves_outer_transactions(
             writer.add(Category(id=6, group_id=1, name="Utilities", **STAMPS))
             writer.flush()
             _tx(writer, "-123", 6)
+            _tx(writer, "-10", FOOD)
+            _tx(writer, "-7", None)
 
     event.listen(engine, "before_cursor_execute", create_category_between_reads)
     try:
@@ -1043,6 +1045,6 @@ def test_report_uses_one_snapshot_and_preserves_outer_transactions(
         _tx(usd, "-1", 6)
         usd.flush()
         second = budget_report.get_monthly_budget(usd, MONTH)
-        assert second.summary.outflow == "-124"
+        assert second.summary.outflow == "-141"
         _tx(usd, "-2", 6)
-    assert budget_report.get_monthly_budget(usd, MONTH).summary.outflow == "-126"
+    assert budget_report.get_monthly_budget(usd, MONTH).summary.outflow == "-143"
