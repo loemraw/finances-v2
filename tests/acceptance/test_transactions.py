@@ -35,7 +35,6 @@ CATEGORY_KEYS = {
     "id",
     "group_id",
     "group_name",
-    "group_kind",
     "name",
     "sort_order",
     "status",
@@ -46,7 +45,6 @@ CATEGORY_KEYS = {
 CATEGORY_GROUP_KEYS = {
     "id",
     "name",
-    "kind",
     "sort_order",
     "status",
     "archived_at",
@@ -229,7 +227,6 @@ def _assert_category_shape(data: dict[str, Any]) -> None:
     assert _is_strict_int(data["id"])
     assert _is_strict_int(data["group_id"])
     assert isinstance(data["group_name"], str) and data["group_name"] != ""
-    assert data["group_kind"] in {"expense", "income"}
     assert isinstance(data["name"], str) and 1 <= len(data["name"]) <= 80
     assert _is_strict_int(data["sort_order"])
     assert data["status"] in {"active", "archived"}
@@ -245,7 +242,6 @@ def _assert_category_group_shape(data: dict[str, Any]) -> None:
     assert set(data.keys()) == CATEGORY_GROUP_KEYS
     assert _is_strict_int(data["id"])
     assert isinstance(data["name"], str) and 1 <= len(data["name"]) <= 80
-    assert data["kind"] in {"expense", "income"}
     assert _is_strict_int(data["sort_order"])
     assert data["status"] in {"active", "archived"}
     if data["status"] == "active":
@@ -260,7 +256,6 @@ def _assert_category_group_shape(data: dict[str, Any]) -> None:
         _assert_category_shape(cat)
         assert cat["group_id"] == data["id"]
         assert cat["group_name"] == data["name"]
-        assert cat["group_kind"] == data["kind"]
     cat_sort_keys = [(c["sort_order"], c["name"].lower(), c["id"]) for c in categories]
     assert cat_sort_keys == sorted(cat_sort_keys)
 
@@ -576,13 +571,11 @@ def _create_group(
     client: httpx.Client,
     *,
     name: str | None = None,
-    kind: str = "expense",
     sort_order: int | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "name": name if name is not None else _next_name("Group"),
-        "kind": kind,
     }
     if sort_order is not None:
         body["sort_order"] = sort_order
@@ -776,8 +769,8 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
         acct_savings = _create_account(c, name="Listing Savings")
         acct_eur = _create_account(c, name="Listing EUR Card")
 
-        grp_living = _create_group(c, name="Living", kind="expense", sort_order=10)
-        grp_income = _create_group(c, name="Earnings", kind="income", sort_order=20)
+        grp_living = _create_group(c, name="Living", sort_order=10)
+        grp_income = _create_group(c, name="Earnings", sort_order=20)
 
         cat_groceries = _create_category(
             c, grp_living["id"], name="Groceries", sort_order=1
@@ -1094,7 +1087,7 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
         ).json()
         assert len(all_accounts) >= 5
 
-        # Category groups & categories: both expense and income, plus "Reimbursable".
+        # Category groups & categories, including "Income" and "Reimbursable".
         groups_resp = seed_client.get(
             "/api/category-groups", params={"include_archived": "true"}
         )
@@ -1105,8 +1098,7 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
             _assert_category_group_shape(group)
         group_keys = [(g["sort_order"], g["name"].lower(), g["id"]) for g in groups]
         assert group_keys == sorted(group_keys)
-        kinds = {g["kind"] for g in groups}
-        assert {"expense", "income"}.issubset(kinds)
+        assert "Income" in {g["name"] for g in groups}
 
         cats_resp = seed_client.get(
             "/api/categories", params={"include_archived": "true"}
@@ -1190,14 +1182,14 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
             not tx["is_transfer"]
             and Decimal(tx["amount"]) < 0
             and tx["category"] is not None
-            and tx["category"]["group_kind"] == "expense"
+            and tx["category"]["group_name"] != "Income"
             for tx in leaf_items
         )
         assert any(
             not tx["is_transfer"]
             and Decimal(tx["amount"]) > 0
             and tx["category"] is not None
-            and tx["category"]["group_kind"] == "income"
+            and tx["category"]["group_name"] == "Income"
             for tx in leaf_items
         )
         assert any(tx["note"] is not None for tx in leaf_items)
@@ -1365,7 +1357,6 @@ def test_category_groups_crud_sorting_uniqueness_archive_and_noop(
         "/api/category-groups",
         json={
             "name": f"  {base_name} B  ",
-            "kind": "expense",
             "sort_order": 50,
             "reason": "  Create expense group  ",
         },
@@ -1374,19 +1365,16 @@ def test_category_groups_crud_sorting_uniqueness_archive_and_noop(
     grp_b = create_resp.json()
     _assert_category_group_shape(grp_b)
     assert grp_b["name"] == f"{base_name} B"
-    assert grp_b["kind"] == "expense"
     assert grp_b["sort_order"] == 50
     assert grp_b["status"] == "active"
     assert grp_b["archived_at"] is None
     assert grp_b["categories"] == []
     _assert_new_commit(client, prev_head, expected_reason="Create expense group")
 
-    # Default sort_order == 0, income kind, and tie-breaking groups
-    grp_a = _create_group(client, name=f"{base_name} a", kind="income", sort_order=50)
-    grp_early = _create_group(
-        client, name=f"{base_name} Z", kind="expense", sort_order=-10
-    )
-    grp_default = _create_group(client, name=f"{base_name} Default", kind="expense")
+    # Default sort_order == 0 and tie-breaking groups
+    grp_a = _create_group(client, name=f"{base_name} a", sort_order=50)
+    grp_early = _create_group(client, name=f"{base_name} Z", sort_order=-10)
+    grp_default = _create_group(client, name=f"{base_name} Default")
     assert grp_default["sort_order"] == 0
 
     # Sorting check: sort_order ASC, LOWER(name) ASC, id ASC
@@ -1406,7 +1394,7 @@ def test_category_groups_crud_sorting_uniqueness_archive_and_noop(
     prev_head = _head_commit_id(client)
     dup_resp = client.post(
         "/api/category-groups",
-        json={"name": f"  {base_name.upper()} b  ", "kind": "income"},
+        json={"name": f"  {base_name.upper()} b  "},
     )
     assert dup_resp.status_code == 409
     assert _head_commit_id(client) == prev_head
@@ -1429,7 +1417,6 @@ def test_category_groups_crud_sorting_uniqueness_archive_and_noop(
     grp_a = casing_resp.json()
     _assert_category_group_shape(grp_a)
     assert grp_a["name"] == f"{base_name} A"
-    assert grp_a["kind"] == "income"
     assert grp_a["sort_order"] == 50
     _assert_new_commit(client, prev_head, expected_reason="Fix group casing")
 
@@ -1504,7 +1491,6 @@ def test_category_groups_crud_sorting_uniqueness_archive_and_noop(
         f"/api/category-groups/{grp_b['id']}",
         json={
             "name": archived_grp["name"],
-            "kind": archived_grp["kind"],
             "sort_order": archived_grp["sort_order"],
             "status": "archived",
             "reason": "Should be a no-op",
@@ -1538,7 +1524,7 @@ def test_category_groups_crud_sorting_uniqueness_archive_and_noop(
     max_name = ("G" + _next_name("")).ljust(80, "x")[:80]
     max_resp = client.post(
         "/api/category-groups",
-        json={"name": max_name, "kind": "expense", "sort_order": INT64_MAX},
+        json={"name": max_name, "sort_order": INT64_MAX},
     )
     assert max_resp.status_code == 201
     assert max_resp.json()["name"] == max_name
@@ -1561,28 +1547,23 @@ def test_category_groups_validation_errors_create_zero_commits(
     prev_head = _head_commit_id(client)
 
     bad_creates: list[dict[str, Any]] = [
-        {"kind": "expense"},
-        {"name": "MissingKind"},
-        {"name": "", "kind": "expense"},
-        {"name": "   \t  ", "kind": "expense"},
-        {"name": "x" * 81, "kind": "expense"},
-        {"name": _next_name("BadKind"), "kind": "transfer"},
-        {"name": _next_name("BadKindUpper"), "kind": "EXPENSE"},
-        {"name": _next_name("BoolOrder"), "kind": "expense", "sort_order": True},
-        {"name": _next_name("FloatOrder"), "kind": "expense", "sort_order": 1.5},
+        {},
+        {"name": ""},
+        {"name": "   \t  "},
+        {"name": "x" * 81},
+        {"name": _next_name("BoolOrder"), "sort_order": True},
+        {"name": _next_name("FloatOrder"), "sort_order": 1.5},
         {
             "name": _next_name("BigOrder"),
-            "kind": "expense",
             "sort_order": INT64_MAX + 1,
         },
         {
             "name": _next_name("SmallOrder"),
-            "kind": "expense",
             "sort_order": INT64_MIN - 1,
         },
-        {"name": _next_name("Extra"), "kind": "expense", "unknown_field": 123},
-        {"name": _next_name("BlankReason"), "kind": "expense", "reason": "   "},
-        {"name": _next_name("LongReason"), "kind": "expense", "reason": "r" * 201},
+        {"name": _next_name("Extra"), "unknown_field": 123},
+        {"name": _next_name("BlankReason"), "reason": "   "},
+        {"name": _next_name("LongReason"), "reason": "r" * 201},
     ]
     for payload in bad_creates:
         resp = client.post("/api/category-groups", json=payload)
@@ -1592,12 +1573,10 @@ def test_category_groups_validation_errors_create_zero_commits(
 
     bad_patches: list[dict[str, Any]] = [
         {"name": None},
-        {"kind": None},
         {"sort_order": None},
         {"status": None},
         {"name": "   "},
         {"name": "x" * 81},
-        {"kind": "other"},
         {"status": "deleted"},
         {"sort_order": False},
         {"sort_order": INT64_MAX + 1},
@@ -1614,6 +1593,42 @@ def test_category_groups_validation_errors_create_zero_commits(
     assert _head_commit_id(client) == prev_head
 
 
+def test_category_groups_reject_removed_kind_and_change_nothing(
+    client: httpx.Client,
+) -> None:
+    group = _create_group(client, sort_order=3)
+    group_url = f"/api/category-groups/{group['id']}"
+    groups_before = client.get(
+        "/api/category-groups", params={"include_archived": "true"}
+    ).json()
+    prev_head = _head_commit_id(client)
+
+    create_body = {"name": _next_name("RemovedKindCreate")}
+    patch_body = {"name": _next_name("RemovedKindRename"), "sort_order": 9}
+    for value in ("expense", "income", "transfer", None):
+        removed = {"kind": value}
+        create_resp = client.post(
+            "/api/category-groups", json={**create_body, **removed}
+        )
+        assert create_resp.status_code == 422, create_resp.text
+        for payload in (removed, {**patch_body, **removed}):
+            patch_resp = client.patch(group_url, json=payload)
+            assert patch_resp.status_code == 422, (payload, patch_resp.text)
+
+        # Rejected requests create no group, change no field, and append no commit.
+        assert _head_commit_id(client) == prev_head
+        assert (
+            client.get(
+                "/api/category-groups", params={"include_archived": "true"}
+            ).json()
+            == groups_before
+        )
+
+    # The same bodies without the removed field are valid.
+    assert client.post("/api/category-groups", json=create_body).status_code == 201
+    assert client.patch(group_url, json=patch_body).status_code == 200
+
+
 # ---------------------------------------------------------------------------
 # 3. Categories CRUD, sorting, per-group uniqueness, archived group guards
 # ---------------------------------------------------------------------------
@@ -1623,12 +1638,8 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     client: httpx.Client,
 ) -> None:
     prefix = _next_name("CatSuite")
-    g1 = _create_group(
-        client, name=f"{prefix} Group Alpha", kind="expense", sort_order=10
-    )
-    g2 = _create_group(
-        client, name=f"{prefix} Group Beta", kind="income", sort_order=20
-    )
+    g1 = _create_group(client, name=f"{prefix} Group Alpha", sort_order=10)
+    g2 = _create_group(client, name=f"{prefix} Group Beta", sort_order=20)
 
     # Create categories in g1 and g2, including same name across DIFFERENT groups!
     shared_cat_name = _next_name("SharedName")
@@ -1648,7 +1659,6 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     assert c1["name"] == shared_cat_name
     assert c1["group_id"] == g1["id"]
     assert c1["group_name"] == g1["name"]
-    assert c1["group_kind"] == "expense"
     assert c1["sort_order"] == 5
     _assert_new_commit(client, prev_head, expected_reason="Create shared-name category")
 
@@ -1657,7 +1667,6 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
         client, g2["id"], name=shared_cat_name, sort_order=1
     )
     assert c2_same_name["group_id"] == g2["id"]
-    assert c2_same_name["group_kind"] == "income"
 
     c1_earlier = _create_category(client, g1["id"], name=f"{prefix} AAA", sort_order=5)
     c1_first = _create_category(client, g1["id"], name=f"{prefix} ZZZ", sort_order=1)
@@ -1736,7 +1745,6 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     moved = move_ok.json()
     assert moved["group_id"] == g2["id"]
     assert moved["group_name"] == g2["name"]
-    assert moved["group_kind"] == "income"
     assert moved["sort_order"] == 8
     _assert_new_commit(client, prev_head, expected_reason="Move to income")
 
@@ -2194,7 +2202,7 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
         f"/api/accounts/{acct['id']}/holdings/{holding_before['id']}/snapshots"
     ).json()
 
-    grp = _create_group(client, kind="expense")
+    grp = _create_group(client)
     cat = _create_category(client, grp["id"])
     t_z = _create_tag(client, name=_next_name("z-tag"))
     t_a = _create_tag(client, name=_next_name("A-tag"))
@@ -2714,11 +2722,11 @@ def test_transactions_archived_account_category_group_and_tag_guards(
     acct_active = _create_account(client, name=_next_name("ActiveAcct"))
     acct_will_archive = _create_account(client, name=_next_name("ArchAcct"))
 
-    grp_active = _create_group(client, kind="expense")
+    grp_active = _create_group(client)
     cat_will_archive = _create_category(client, grp_active["id"])
     cat_active = _create_category(client, grp_active["id"])
 
-    grp_will_archive = _create_group(client, kind="expense")
+    grp_will_archive = _create_group(client)
     cat_in_archived_grp = _create_category(client, grp_will_archive["id"])
 
     tag_will_archive = _create_tag(client)
@@ -3127,11 +3135,11 @@ def test_splits_regular_and_mixed_sign_paycheck_with_transfer_leg(
         client, name=_next_name("SplitEUR"), symbol=_next_symbol("SEUR")
     )
 
-    grp_exp = _create_group(client, kind="expense")
+    grp_exp = _create_group(client)
     cat_groc = _create_category(client, grp_exp["id"])
     cat_health = _create_category(client, grp_exp["id"])
     cat_tax = _create_category(client, grp_exp["id"])
-    grp_inc = _create_group(client, kind="income")
+    grp_inc = _create_group(client)
     cat_gross = _create_category(client, grp_inc["id"])
 
     tag_parent = _create_tag(client)
@@ -5125,7 +5133,7 @@ def test_transfer_net_counts_only_transfers_across_views_and_mixed_splits(
     acct = _create_account(client, name=_next_name("TransferNetAcct"))
     acct_other = _create_account(client, name=_next_name("TransferNetOther"))
     cat_expense = _create_category(client, _create_group(client)["id"])
-    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+    cat_income = _create_category(client, _create_group(client)["id"])
 
     def _tx(amount: str, **extra: Any) -> dict[str, Any]:
         return _create_tx(
@@ -5281,7 +5289,7 @@ def test_top_level_transfer_filters_total_all_children_of_matched_split_parents(
     acct = _create_account(client, name=_next_name("TransferFilterAcct"))
     acct_other = _create_account(client, name=_next_name("TransferFilterOther"))
     cat_expense = _create_category(client, _create_group(client)["id"])
-    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+    cat_income = _create_category(client, _create_group(client)["id"])
 
     def _tx(
         amount: str, account: dict[str, Any] = acct, **extra: Any
@@ -5399,7 +5407,7 @@ def test_top_level_totals_include_soft_deleted_mixed_split_parent_only_on_reques
     asset = _create_asset(client, name=_next_name("DeletedSplitAsset"))
     acct = _create_account(client, name=_next_name("DeletedSplitAcct"))
     cat_expense = _create_category(client, _create_group(client)["id"])
-    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+    cat_income = _create_category(client, _create_group(client)["id"])
 
     kept_expense = _create_tx(
         client,
