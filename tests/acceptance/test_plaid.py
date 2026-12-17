@@ -4720,3 +4720,212 @@ def test_sync_moved_plaid_link_closes_old_plaid_holding(
             (inv1["id"], old_sweep["id"]),
         ):
             assert len(_get_snapshots(api, account_id, holding_id)) == 2
+
+
+# ---------------------------------------------------------------------------
+# 16. Two cash securities sharing one Unknown Currency holding resolve separately
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("listing_order", ["a_first", "b_first"])
+def test_sync_shared_unknown_holding_resolves_each_security_separately(
+    tmp_path_factory: pytest.TempPathFactory,
+    listing_order: str,
+) -> None:
+    with _plaid_env(
+        tmp_path_factory,
+        seed_profile="realistic",
+        log_filename=f"plaid-shared-unknown-{listing_order}.log",
+    ) as (_, api, fake):
+        seeded = _get_assets_by_symbol(api)
+        seeded_usd = seeded["USD"][0]
+        seeded_eur = seeded["EUR"][0]
+
+        def ordered(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            # entries are [cur-usd, sweep-a, sweep-b]; only the two sweeps swap.
+            cur, sweep_a, sweep_b = entries
+            if listing_order == "a_first":
+                return [cur, sweep_a, sweep_b]
+            return [cur, sweep_b, sweep_a]
+
+        def securities(
+            a_currency: str | None, b_currency: str | None
+        ) -> list[dict[str, Any]]:
+            return ordered(
+                [
+                    _plaid_security(
+                        "sec-sh-cur-usd",
+                        name="U S Dollar",
+                        ticker_symbol="CUR:USD",
+                        plaid_type="cash",
+                        is_cash_equivalent=True,
+                        iso_currency_code="USD",
+                    ),
+                    _plaid_security(
+                        "sec-sh-sweep-a",
+                        name="Mystery Sweep A",
+                        ticker_symbol=None,
+                        plaid_type="cash",
+                        is_cash_equivalent=True,
+                        iso_currency_code=a_currency,
+                        unofficial_currency_code=None,
+                    ),
+                    _plaid_security(
+                        "sec-sh-sweep-b",
+                        name="Mystery Sweep B",
+                        ticker_symbol=None,
+                        plaid_type="cash",
+                        is_cash_equivalent=True,
+                        iso_currency_code=b_currency,
+                        unofficial_currency_code=None,
+                    ),
+                ]
+            )
+
+        def holdings(
+            a_currency: str | None, b_currency: str | None
+        ) -> list[dict[str, Any]]:
+            return ordered(
+                [
+                    # Occupies USD on the account, so sweep B cannot upgrade in place.
+                    _plaid_holding(
+                        "sh-inv",
+                        "sec-sh-cur-usd",
+                        quantity=1000.0,
+                        iso_currency_code="USD",
+                    ),
+                    _plaid_holding(
+                        "sh-inv",
+                        "sec-sh-sweep-a",
+                        quantity=30.0,
+                        iso_currency_code=a_currency,
+                        unofficial_currency_code=None,
+                    ),
+                    _plaid_holding(
+                        "sh-inv",
+                        "sec-sh-sweep-b",
+                        quantity=70.0,
+                        iso_currency_code=b_currency,
+                        unofficial_currency_code=None,
+                    ),
+                ]
+            )
+
+        tok = "access-sandbox-shared-unk"
+        fake.register_item(
+            public_token="pub-shared-unk",
+            access_token=tok,
+            external_item_id="item-shared-unk",
+            products=["investments"],
+            available_products=["investments"],
+            accounts=[
+                _plaid_account(
+                    "sh-inv",
+                    "Shared Unknown Brokerage",
+                    plaid_type="investment",
+                    subtype="brokerage",
+                    current=9999.00,
+                    iso_currency_code="USD",
+                )
+            ],
+            securities=securities(None, None),
+            holdings=holdings(None, None),
+        )
+        fake.apply()
+
+        # Sync 1: both sweeps lack a currency and share one Unknown Currency holding.
+        ex = _exchange(api, "pub-shared-unk", initial_sync=True)
+        item_id = ex["item"]["id"]
+        assert ex["sync"]["status"] == "ok"
+        assert len(ex["sync"]["warnings"]) >= 1
+        acct_id = ex["item"]["accounts"][0]["account_id"]
+
+        acct1 = _get_account(api, acct_id)
+        assert len(acct1["holdings"]) == 2
+        usd_h = next(h for h in acct1["holdings"] if h["asset"]["symbol"] == "USD")
+        unk_h = next(h for h in acct1["holdings"] if h["asset"]["is_unknown"])
+        assert usd_h["asset"]["id"] == seeded_usd["id"]
+        assert usd_h["quantity"] == "1000"
+        assert unk_h["source"] == "plaid"
+        assert unk_h["quantity"] == "100"
+        unknown_asset_id = unk_h["asset"]["id"]
+        assert unknown_asset_id == _get_unknown_asset(api)["id"]
+
+        # Sync 2: sweep A resolves to EUR. The Unknown holding is still linked by
+        # sweep B, so it keeps its Unknown asset and sweep B's quantity alone,
+        # while sweep A moves to a new EUR holding.
+        fake.items[tok]["securities"] = securities("EUR", None)
+        fake.items[tok]["holdings"] = holdings("EUR", None)
+        fake.apply()
+
+        time.sleep(1.1)
+        sync2_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync2_resp.status_code == 200, sync2_resp.text
+        sync2 = sync2_resp.json()
+        _assert_sync_result_shape(sync2)
+        assert sync2["status"] == "ok"
+
+        acct2 = _get_account(api, acct_id)
+        assert len(acct2["holdings"]) == 3
+        acct2_by_id = _holdings_by_id(acct2)
+        assert acct2_by_id[usd_h["id"]]["asset"]["id"] == seeded_usd["id"]
+        assert acct2_by_id[usd_h["id"]]["quantity"] == "1000"
+        unk2 = acct2_by_id[unk_h["id"]]
+        assert unk2["asset"]["id"] == unknown_asset_id
+        assert unk2["asset"]["is_unknown"] is True
+        assert unk2["quantity"] == "70"
+        unk_snaps2 = _get_snapshots(api, acct_id, unk_h["id"])
+        assert [s["quantity"] for s in unk_snaps2] == ["70", "100"]
+        assert unk_snaps2[0]["note"] != "Position closed in Plaid sync"
+        eur_h = next(
+            h for h in acct2["holdings"] if h["id"] not in {usd_h["id"], unk_h["id"]}
+        )
+        assert eur_h["asset"]["id"] == seeded_eur["id"]
+        assert eur_h["source"] == "plaid"
+        assert eur_h["quantity"] == "30"
+        assert [s["quantity"] for s in _get_snapshots(api, acct_id, eur_h["id"])] == [
+            "30"
+        ]
+
+        # Sync 3: sweep B resolves to USD, which the account already holds.
+        # Its quantity joins the USD holding, and the Unknown holding (now linked
+        # by nothing) is closed to "0".
+        fake.items[tok]["securities"] = securities("EUR", "USD")
+        fake.items[tok]["holdings"] = holdings("EUR", "USD")
+        fake.apply()
+
+        time.sleep(1.1)
+        sync3_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync3_resp.status_code == 200, sync3_resp.text
+        sync3 = sync3_resp.json()
+        _assert_sync_result_shape(sync3)
+        assert sync3["status"] == "ok"
+
+        acct3 = _get_account(api, acct_id)
+        assert set(_holdings_by_id(acct3)) == {usd_h["id"], unk_h["id"], eur_h["id"]}
+        acct3_by_id = _holdings_by_id(acct3)
+        assert acct3_by_id[usd_h["id"]]["asset"]["id"] == seeded_usd["id"]
+        assert acct3_by_id[usd_h["id"]]["quantity"] == "1070"
+        assert acct3_by_id[eur_h["id"]]["asset"]["id"] == seeded_eur["id"]
+        assert acct3_by_id[eur_h["id"]]["quantity"] == "30"
+        assert acct3_by_id[unk_h["id"]]["asset"]["id"] == unknown_asset_id
+        _assert_closed_by_plaid(
+            api,
+            acct_id,
+            acct3_by_id[unk_h["id"]],
+            synced_at=sync3["synced_at"],
+            prior_snapshots=2,
+        )
+        assert [s["quantity"] for s in _get_snapshots(api, acct_id, unk_h["id"])] == [
+            "0",
+            "70",
+            "100",
+        ]
+
+        # Sync 4, unchanged: nothing moves or closes again.
+        sync4 = api.post(f"/api/plaid/items/{item_id}/sync", json={}).json()
+        _assert_sync_result_shape(sync4)
+        assert sync4["status"] == "ok"
+        assert sync4["holdings_updated"] == 0
+        assert sync4["snapshots_created"] == 0
+        assert len(_get_snapshots(api, acct_id, unk_h["id"])) == 3
