@@ -5,7 +5,7 @@ from __future__ import annotations
 import itertools
 import re
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, TypeGuard
 
@@ -686,10 +686,12 @@ def test_post_asset_rates_defaults_explicit_quote_self_rate_and_ledger_history(
 
     # Default quote_asset_id, default as_of (server UTC now), default reason.
     prev_head = _head_commit_id(client)
+    before = datetime.now(UTC).replace(microsecond=0)
     default_resp = client.post(
         f"/api/assets/{btc['id']}/rates",
         json={"rate": "95000.50"},
     )
+    after = datetime.now(UTC)
     assert default_resp.status_code == 201, default_resp.text
     created = default_resp.json()
     _assert_asset_rate_shape(created, expected_source="manual")
@@ -697,13 +699,8 @@ def test_post_asset_rates_defaults_explicit_quote_self_rate_and_ledger_history(
     assert created["quote_asset_id"] == usd["id"]
     assert created["rate"] == "95000.5"
     assert created["note"] is None
-    delta_s = abs(
-        (
-            datetime.fromisoformat(created["as_of"])
-            - datetime.fromisoformat(created["created_at"])
-        ).total_seconds()
-    )
-    assert delta_s <= 5.0
+    assert before <= datetime.fromisoformat(created["as_of"]) <= after
+    assert before <= datetime.fromisoformat(created["created_at"]) <= after
 
     commit = _assert_new_commit(client, prev_head, expected_reason="Record asset rate")
     assert _has_patch(
@@ -1135,6 +1132,31 @@ def test_get_asset_rates_ordering_tiebreaking_filtering_limit_and_errors(
             ).status_code
             == 404
         )
+
+
+def test_get_asset_rates_defaults_to_newest_100(client: httpx.Client) -> None:
+    asset = _create_asset(client, name=_next_tag("PageAsset"))
+    quote = _create_asset(client, name=_next_tag("PageQuote"))
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    created_ids = [
+        _create_rate(
+            client,
+            asset["id"],
+            str(day + 1),
+            quote_asset_id=quote["id"],
+            as_of=(start + timedelta(days=day)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )["id"]
+        for day in range(101)
+    ]
+    newest_first = created_ids[::-1]
+
+    default_resp = client.get(f"/api/assets/{asset['id']}/rates")
+    assert default_resp.status_code == 200
+    assert [row["id"] for row in default_resp.json()] == newest_first[:100]
+
+    max_resp = client.get(f"/api/assets/{asset['id']}/rates", params={"limit": 500})
+    assert max_resp.status_code == 200
+    assert [row["id"] for row in max_resp.json()] == newest_first
 
 
 # ---------------------------------------------------------------------------
