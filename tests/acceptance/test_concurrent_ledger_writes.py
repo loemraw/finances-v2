@@ -21,6 +21,8 @@ MUTATION_ROUNDS = 3
 # Unknown-asset rounds each need a stack with no unknown asset yet.
 UNKNOWN_ASSET_ROUNDS = 2
 REQUEST_TIMEOUT = 30.0
+# Simultaneous read-only rounds sent before each burst of writes.
+WARM_UP_ROUNDS = 3
 
 Outcome = httpx.Response | httpx.HTTPError | threading.BrokenBarrierError
 RequestFn = Callable[[httpx.Client], httpx.Response]
@@ -43,6 +45,19 @@ def _open_warm_clients(
         assert warm.status_code == 200, warm.text
         clients.append(client)
     return clients
+
+
+def _warm_server_concurrently(clients: list[httpx.Client]) -> None:
+    """Send rounds of simultaneous read-only requests so the server is ready for parallel work."""
+    for _ in range(WARM_UP_ROUNDS):
+        outcomes = _send_together(
+            clients,
+            [lambda c: c.get("/api/assets", params={"include_unknown": "true"})]
+            * len(clients),
+        )
+        assert all(r.status_code == 200 for r in _responses(outcomes)), _describe(
+            outcomes
+        )
 
 
 def _send_together(
@@ -154,6 +169,8 @@ def test_concurrent_unknown_asset_requests_create_it_once_with_one_commit(
         assert before["commit_count"] == 0
 
         clients = _open_warm_clients(clients_stack, stack.app_url, CONCURRENT_REQUESTS)
+        _warm_server_concurrently(clients)
+        assert _health(client)["commit_count"] == 0
         outcomes = _send_together(
             clients,
             [lambda c: c.post("/api/assets/unknown")] * CONCURRENT_REQUESTS,
@@ -222,6 +239,7 @@ def test_concurrent_independent_mutations_all_persist_on_one_linear_chain(
             clients_stack, concurrency_stack.app_url, CONCURRENT_REQUESTS
         )
         for round_number in range(1, MUTATION_ROUNDS + 1):
+            _warm_server_concurrently(clients)
             before = _health(client)
             assets = [
                 (
