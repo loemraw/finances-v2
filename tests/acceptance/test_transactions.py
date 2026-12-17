@@ -1794,8 +1794,6 @@ def test_manual_transactions_crud_normalization_soft_delete_and_holding_decoupli
             {
                 "asset_id": asset["id"],
                 "quantity": "5000",
-                "market_value_cents": 500000,
-                "valuation_currency": "USD",
                 "as_of": "2026-03-01T00:00:00Z",
             }
         ],
