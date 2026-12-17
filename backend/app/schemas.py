@@ -82,6 +82,10 @@ def _validate_amount(value: str) -> str:
     return canonicalize_amount(value, field="amount")
 
 
+def _validate_percent(value: str) -> str:
+    return canonicalize_amount(value, field="percent")
+
+
 def _validate_optional_counterpart_amount(value: str | None) -> str | None:
     if value is None:
         return None
@@ -112,6 +116,7 @@ CategoryNameStr = Annotated[StrictStr, AfterValidator(_validate_category_name)]
 TagNameStr = Annotated[StrictStr, AfterValidator(_validate_tag_name)]
 DateStr = Annotated[StrictStr, AfterValidator(_validate_iso_date)]
 AmountStr = Annotated[StrictStr, AfterValidator(_validate_amount)]
+PercentStr = Annotated[StrictStr, AfterValidator(_validate_percent)]
 OptionalCounterpartAmountStr = Annotated[
     StrictStr | None, AfterValidator(_validate_optional_counterpart_amount)
 ]
@@ -847,7 +852,7 @@ class AllocationRuleIn(BaseModel):
     rule_kind: RuleKind
     asset_id: StrictInt | None = None
     quantity: QuantityStr | None = None
-    percent: QuantityStr | None = None
+    percent: PercentStr | None = None
     note: OptionalShortNoteStr = None
 
     @model_validator(mode="after")
@@ -917,7 +922,7 @@ class EvaluatedNodeOut(BasketOut):
 
 
 class EvaluatedEdgeOut(EvaluatedNodeOut):
-    shortfall_quantity: str | None = None
+    shortfall_quantity: str | None
 
 
 class UnallocatedSourceOut(BaseModel):

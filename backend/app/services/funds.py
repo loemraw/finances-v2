@@ -15,14 +15,35 @@ from .errors import ConflictError, DomainValidationError, NotFoundError
 
 
 def load_node[T: (Account, Fund, AllocationPool)](
-    db: Session, model: type[T], key: int, *, active: bool = False
+    db: Session,
+    model: type[T],
+    key: int,
+    *,
+    active: bool = False,
+    refresh: bool = False,
 ) -> T:
-    node = db.get(model, key) if in_int64_range(key) else None
+    node = db.get(model, key, populate_existing=refresh) if in_int64_range(key) else None
     if node is None:
         raise NotFoundError(f"{model.__name__} {key} not found")
     if active and node.status != "active":
         raise ConflictError(f"{model.__name__} {key} is archived")
     return node
+
+
+def _require_rule_source(
+    db: Session,
+    *,
+    account_id: int | None,
+    pool_id: int | None,
+    refresh: bool = False,
+) -> None:
+    if account_id is not None:
+        load_node(db, Account, account_id, active=True, refresh=refresh)
+        if db.get(FundExcludedAccount, account_id, populate_existing=refresh) is not None:
+            raise ConflictError("Account excluded from Funds")
+    else:
+        assert pool_id is not None
+        load_node(db, AllocationPool, pool_id, active=True, refresh=refresh)
 
 
 def list_nodes[T: (Fund, AllocationPool)](
@@ -40,6 +61,20 @@ def save_node[T: (Fund, AllocationPool)](
     body: s.AllocationNodeCreateIn | s.AllocationNodeUpdateIn,
     key: int | None = None,
 ) -> T:
+    if isinstance(body, s.AllocationNodeUpdateIn):
+        assert key is not None
+        node = load_node(db, model, key)
+        next_name = body.name if body.name is not None else node.name
+        next_notes = body.notes if "notes" in body.model_fields_set else node.notes
+        next_sort_order = body.sort_order if body.sort_order is not None else node.sort_order
+        next_status = body.status if body.status is not None else node.status
+        if (
+            next_name == node.name
+            and next_notes == node.notes
+            and next_sort_order == node.sort_order
+            and next_status == node.status
+        ):
+            return node
     with ledger_commit(
         db, actor="user", reason=body.reason, metadata={"entity": model.__tablename__, "id": key}
     ):
@@ -54,7 +89,7 @@ def save_node[T: (Fund, AllocationPool)](
             )
         else:
             assert key is not None
-            node = load_node(db, model, key)
+            node = load_node(db, model, key, refresh=True)
         if body.name is not None:
             # SQLite lower() only folds ASCII. The ledger transaction serializes writers.
             names = select(model.name)
@@ -73,7 +108,7 @@ def save_node[T: (Fund, AllocationPool)](
                     else (AllocationEdge.source_pool_id == key)
                     | (AllocationEdge.target_pool_id == key)
                 )
-                if db.scalar(select(AllocationEdge.id).where(linked)) is not None:
+                if db.scalar(select(AllocationEdge.id).where(linked).limit(1)) is not None:
                     raise ConflictError("Remove allocation edges before archiving")
             if body.status is not None and node.status != body.status:
                 node.status = body.status
@@ -102,14 +137,20 @@ def account_settings(db: Session) -> list[s.FundAccountSettingOut]:
 
 
 def set_inclusion(db: Session, key: int, body: s.FundAccountSettingIn) -> s.FundAccountSettingOut:
+    account = load_node(db, Account, key, active=True)
+    exclusion = db.get(FundExcludedAccount, key)
+    if (exclusion is None) == body.included:
+        return s.FundAccountSettingOut(
+            account_id=key, account_name=account.name, included=body.included
+        )
     with ledger_commit(
         db,
         actor="user",
         reason=body.reason,
         metadata={"entity": "fund_excluded_account", "account_id": key},
     ):
-        account = load_node(db, Account, key, active=True)
-        exclusion = db.get(FundExcludedAccount, key)
+        account = load_node(db, Account, key, active=True, refresh=True)
+        exclusion = db.get(FundExcludedAccount, key, populate_existing=True)
         if not body.included:
             require_no_allocations(db, key)
             if exclusion is None:
@@ -150,16 +191,14 @@ def replace_rules(
     pool_id: int | None = None,
 ) -> list[s.AllocationEdgeOut]:
     source = {"source_account_id": account_id, "source_pool_id": pool_id}
+    if not body.rules:
+        _require_rule_source(db, account_id=account_id, pool_id=pool_id)
+        if db.scalar(select(AllocationEdge.id).filter_by(**source).limit(1)) is None:
+            return []
     with ledger_commit(
         db, actor="user", reason=body.reason, metadata={"entity": "allocation_edge", **source}
     ):
-        if account_id is not None:
-            load_node(db, Account, account_id, active=True)
-            if db.get(FundExcludedAccount, account_id) is not None:
-                raise ConflictError("Account excluded from Funds")
-        else:
-            assert pool_id is not None
-            load_node(db, AllocationPool, pool_id, active=True)
+        _require_rule_source(db, account_id=account_id, pool_id=pool_id, refresh=True)
         now = utc_now_iso()
         edges = []
         priority = 0

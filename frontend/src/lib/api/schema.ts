@@ -1193,7 +1193,7 @@ export interface components {
             /** Missing Rate Asset Ids */
             missing_rate_asset_ids: number[];
             /** Shortfall Quantity */
-            shortfall_quantity?: string | null;
+            shortfall_quantity: string | null;
             /** Valued Total */
             valued_total: string;
         };

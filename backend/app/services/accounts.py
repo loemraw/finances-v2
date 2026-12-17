@@ -608,7 +608,7 @@ def delete_holding_snapshot(
 def require_no_allocations(session: Session, account_id: int) -> None:
     if (
         session.scalar(
-            select(AllocationEdge.id).where(AllocationEdge.source_account_id == account_id)
+            select(AllocationEdge.id).where(AllocationEdge.source_account_id == account_id).limit(1)
         )
         is not None
     ):

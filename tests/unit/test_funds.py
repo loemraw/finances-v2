@@ -285,3 +285,83 @@ def test_casefolded_name_conflicts(db: Session, save) -> None:
         save(db, s.AllocationNodeUpdateIn(name="épargne"), original.id).name
         == "épargne"
     )
+
+
+def test_noop_mutations_do_not_commit(db: Session) -> None:
+    fund = funds.save_fund(
+        db, s.AllocationNodeCreateIn(name="Reserve", notes="Cash buffer", sort_order=2)
+    )
+    pool = funds.save_pool(
+        db, s.AllocationNodeCreateIn(name="Hub", notes="Router", sort_order=1)
+    )
+    before = get_health(db, version="test").head_commit_id
+
+    for save, node in ((funds.save_fund, fund), (funds.save_pool, pool)):
+        unchanged = save(db, s.AllocationNodeUpdateIn(), node.id)
+        assert unchanged.updated_at == node.updated_at
+        same_values = save(
+            db,
+            s.AllocationNodeUpdateIn(
+                name=node.name,
+                notes=node.notes,
+                sort_order=node.sort_order,
+                status=node.status,
+            ),
+            node.id,
+        )
+        assert same_values.updated_at == node.updated_at
+    assert get_health(db, version="test").head_commit_id == before
+
+    assert funds.set_inclusion(db, 1, s.FundAccountSettingIn(included=True)).included
+    assert get_health(db, version="test").head_commit_id == before
+
+    assert not funds.set_inclusion(
+        db, 1, s.FundAccountSettingIn(included=False)
+    ).included
+    excluded_head = get_health(db, version="test").head_commit_id
+    assert excluded_head != before
+    assert not funds.set_inclusion(
+        db, 1, s.FundAccountSettingIn(included=False)
+    ).included
+    assert get_health(db, version="test").head_commit_id == excluded_head
+
+    funds.set_inclusion(db, 1, s.FundAccountSettingIn(included=True))
+    re_included_head = get_health(db, version="test").head_commit_id
+    assert funds.replace_rules(db, rules(), account_id=1) == []
+    assert funds.replace_rules(db, rules(), pool_id=pool.id) == []
+    assert get_health(db, version="test").head_commit_id == re_included_head
+
+
+def test_unarchive_clear_notes_and_error_guards(db: Session) -> None:
+    for save in (funds.save_fund, funds.save_pool):
+        node = save(db, s.AllocationNodeCreateIn(name="Temp", notes="Keep"))
+        cleared = save(
+            db, s.AllocationNodeUpdateIn.model_validate({"notes": None}), node.id
+        )
+        assert cleared.notes is None
+        archived = save(db, s.AllocationNodeUpdateIn(status="archived"), node.id)
+        assert archived.status == "archived" and archived.archived_at is not None
+        reactivated = save(db, s.AllocationNodeUpdateIn(status="active"), node.id)
+        assert reactivated.status == "active" and reactivated.archived_at is None
+
+    fund = funds.save_fund(db, s.AllocationNodeCreateIn(name="Target"))
+    for bad_rule in (
+        {"rule_kind": "asset", "asset_id": 9999, "target_fund_id": fund.id},
+        {
+            "rule_kind": "fixed",
+            "asset_id": 9999,
+            "quantity": "10",
+            "target_fund_id": fund.id,
+        },
+    ):
+        with pytest.raises(NotFoundError):
+            funds.replace_rules(db, rules(bad_rule), account_id=1)
+
+    with pytest.raises(NotFoundError):
+        funds.set_inclusion(db, 9999, s.FundAccountSettingIn(included=False))
+    accounts.update_account(db, 2, s.AccountUpdateIn(status="archived"))
+    with pytest.raises(ConflictError):
+        funds.set_inclusion(db, 2, s.FundAccountSettingIn(included=False))
+
+    with pytest.raises(ValidationError, match="percent"):
+        rules({"rule_kind": "percent", "percent": "abc", "target_fund_id": fund.id})

@@ -3,8 +3,8 @@
 from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from .. import schemas as s
 from ..models import (
@@ -127,20 +127,24 @@ def _accounts(db: Session, cutoff: str | None) -> dict[int, Basket]:
 
 
 def _rates(db: Session, cutoff: str | None, quote: int, base: int | None) -> Rates:
-    targets = [quote] if base is None else [quote, base]
-    latest = select(AssetRate.id).where(AssetRate.quote_asset_id.in_(targets))
-    if cutoff is not None:
-        latest = latest.where(AssetRate.as_of <= cutoff)
-
-    rate = aliased(AssetRate)
-    latest = (
-        latest.where(
-            AssetRate.asset_id == rate.asset_id, AssetRate.quote_asset_id == rate.quote_asset_id
+    targets = [quote] if base is None or base == quote else [quote, base]
+    recency = (
+        func.row_number()
+        .over(
+            partition_by=(AssetRate.asset_id, AssetRate.quote_asset_id),
+            order_by=(AssetRate.as_of.desc(), AssetRate.id.desc()),
         )
-        .order_by(AssetRate.as_of.desc(), AssetRate.id.desc())
-        .limit(1)
+        .label("recency")
     )
-    stmt = select(rate).where(rate.id == latest.scalar_subquery())
+    ranked = select(AssetRate.id, recency).where(AssetRate.quote_asset_id.in_(targets))
+    if cutoff is not None:
+        ranked = ranked.where(AssetRate.as_of <= cutoff)
+    ranked_sub = ranked.subquery()
+    stmt = (
+        select(AssetRate)
+        .join(ranked_sub, ranked_sub.c.id == AssetRate.id)
+        .where(ranked_sub.c.recency == 1)
+    )
     return {(r.asset_id, r.quote_asset_id): Decimal(r.rate) for r in db.scalars(stmt)}
 
 
