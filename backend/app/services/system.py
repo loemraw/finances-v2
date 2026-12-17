@@ -52,12 +52,12 @@ def _canonical_setting_value(session: Session, key: str, value: str) -> str:
     return str(asset_id)
 
 
-def get_base_asset_id(session: Session) -> int:
+def get_base_asset_id(session: Session, *, explicit_field: str = "quote_asset_id") -> int:
     """Return the configured base reporting asset ID; DomainValidationError when unset."""
     setting = session.get(AppSetting, BASE_ASSET_ID_KEY)
     if setting is None:
         raise DomainValidationError(
-            f"{BASE_ASSET_ID_KEY} is not configured; set it or pass quote_asset_id explicitly"
+            f"{BASE_ASSET_ID_KEY} is not configured; set it or pass {explicit_field} explicitly"
         )
     return _parse_base_asset_id(setting.value)
 

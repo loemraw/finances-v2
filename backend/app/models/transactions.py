@@ -16,7 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..db import Base
-from .accounts import Account
+from .accounts import Account, Asset
 
 
 class CategoryGroup(Base):
@@ -159,10 +159,13 @@ class Transaction(Base):
         Boolean, nullable=False, default=False, server_default=text("0")
     )
     date: Mapped[str] = mapped_column(String(10), nullable=False)
-    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
-    currency: Mapped[str] = mapped_column(
-        String(3), nullable=False, default="USD", server_default=text("'USD'")
+    asset_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("asset.id", name="fk_transaction_asset_id"),
+        nullable=False,
+        index=True,
     )
+    amount: Mapped[str] = mapped_column(Text, nullable=False)
     payee: Mapped[str | None] = mapped_column(String(160), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     category_id: Mapped[int | None] = mapped_column(
@@ -196,6 +199,7 @@ class Transaction(Base):
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
     account: Mapped[Account] = relationship(foreign_keys=[account_id])
+    asset: Mapped[Asset] = relationship(foreign_keys=[asset_id])
     category: Mapped[Category | None] = relationship(foreign_keys=[category_id])
 
 

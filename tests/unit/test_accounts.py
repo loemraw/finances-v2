@@ -1434,6 +1434,7 @@ def test_seed_realistic_is_single_commit_idempotent_and_consistent(
             # Verify required assets exist.
             assets = {a.name: a for a in session.scalars(select(Asset)).all()}
             assert assets["US Dollar"].symbol == "USD"
+            assert assets["Euro"].symbol == "EUR"
             assert assets["Vanguard Total Stock Market ETF"].symbol == "VTI"
             assert assets["123 Main St"].symbol is None
 
@@ -1446,10 +1447,14 @@ def test_seed_realistic_is_single_commit_idempotent_and_consistent(
                 "base_asset_id": str(assets["US Dollar"].id),
             }
 
-            # Asset rates: VTI and 123 Main St quoted in USD at two points in time each.
+            # Asset rates: VTI and 123 Main St quoted in USD at two points in time each (no EUR rate).
             rates = session.scalars(
                 select(AssetRate).order_by(AssetRate.asset_id, AssetRate.as_of)
             ).all()
+            eur_id = assets["Euro"].id
+            assert all(
+                r.asset_id != eur_id and r.quote_asset_id != eur_id for r in rates
+            )
             usd_id = assets["US Dollar"].id
             vti_id = assets["Vanguard Total Stock Market ETF"].id
             house_id = assets["123 Main St"].id

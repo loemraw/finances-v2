@@ -42,6 +42,7 @@ _ = models.__all__
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent.parent / "backend"
 REV_0003 = "0003_transactions_categories_tags"
+REV_0004 = "0004_asset_rates_and_base_asset"
 NOW = "2026-12-01T12:00:00Z"
 
 _HOLDING_COLUMNS = (
@@ -72,6 +73,10 @@ def _migrate(db_path: Path, step: Callable[[Config, str], None], revision: str) 
 
 
 def _upgrade(db_path: Path) -> None:
+    _migrate(db_path, command.upgrade, REV_0004)
+
+
+def _upgrade_head(db_path: Path) -> None:
     _migrate(db_path, command.upgrade, "head")
 
 
@@ -442,7 +447,7 @@ def test_fresh_database_has_head_schema_and_full_trigger_capture(
 ) -> None:
     db_path = tmp_path / f"fresh_{builder}.db"
     if builder == "alembic":
-        _upgrade(db_path)
+        _upgrade_head(db_path)
     engine = build_engine(f"sqlite:///{db_path}")
     try:
         if builder == "create_all":
