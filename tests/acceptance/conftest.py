@@ -56,11 +56,19 @@ def run_live_stack(
     *,
     seed_profile: str = "realistic",
     log_filename: str = "acceptance-backend.log",
+    plaid_configured: bool = True,
+    workdir: Path | None = None,
 ) -> Iterator[LiveStack]:
-    workdir = tmp_path_factory.mktemp(f"acceptance_stack_{seed_profile}")
+    is_reused = workdir is not None
+    if workdir is None:
+        workdir = tmp_path_factory.mktemp(f"acceptance_stack_{seed_profile}")
     db_path = workdir / "app.db"
+    db_existed = is_reused and db_path.exists()
     key_path = workdir / "fernet.key"
-    key_path.write_text(Fernet.generate_key().decode("utf-8") + "\n", encoding="utf-8")
+    if not key_path.exists():
+        key_path.write_text(
+            Fernet.generate_key().decode("utf-8") + "\n", encoding="utf-8"
+        )
 
     # Save backend logs in a predictable path so CI can upload them on failure.
     log_dir = ROOT / ".local" / "ci-artifacts"
@@ -79,6 +87,9 @@ def run_live_stack(
 
     app_port = _free_port()
     env = os.environ.copy()
+    env.pop("PLAID_CLIENT_ID_FILE", None)
+    env.pop("PLAID_SECRET_FILE", None)
+    env.pop("PLAID_REDIRECT_URI", None)
     env.update(
         {
             "PYTHONPATH": str(ROOT),
@@ -89,6 +100,21 @@ def run_live_stack(
             "WEB_DIR": str(FRONTEND_BUILD),
         }
     )
+    if plaid_configured:
+        plaid_client_id_path = workdir / "plaid_client_id"
+        plaid_secret_path = workdir / "plaid_secret"
+        if not plaid_client_id_path.exists():
+            plaid_client_id_path.write_text(
+                "acceptance-plaid-client-id\n", encoding="utf-8"
+            )
+            plaid_client_id_path.chmod(0o600)
+        if not plaid_secret_path.exists():
+            plaid_secret_path.write_text(
+                "acceptance-plaid-secret-key\n", encoding="utf-8"
+            )
+            plaid_secret_path.chmod(0o600)
+        env["PLAID_CLIENT_ID_FILE"] = str(plaid_client_id_path)
+        env["PLAID_SECRET_FILE"] = str(plaid_secret_path)
 
     subprocess.run(
         ["uv", "run", "--project", str(BACKEND_DIR), "alembic", "upgrade", "head"],
@@ -96,22 +122,23 @@ def run_live_stack(
         env=env,
         check=True,
     )
-    subprocess.run(
-        [
-            "uv",
-            "run",
-            "--project",
-            str(BACKEND_DIR),
-            "python",
-            "-m",
-            "app.services.seed",
-            "--profile",
-            seed_profile,
-        ],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        check=True,
-    )
+    if not db_existed:
+        subprocess.run(
+            [
+                "uv",
+                "run",
+                "--project",
+                str(BACKEND_DIR),
+                "python",
+                "-m",
+                "app.services.seed",
+                "--profile",
+                seed_profile,
+            ],
+            cwd=str(BACKEND_DIR),
+            env=env,
+            check=True,
+        )
 
     log_fh = log_path.open("wb")
     proc = subprocess.Popen(
