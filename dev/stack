@@ -215,9 +215,7 @@ def run_seed(profile: str, seed_profile: str, env: dict[str, str]) -> None:
     )
 
 
-def spawn_bg(
-    profile: str, name: str, cmd: list[str], *, cwd: Path, env: dict[str, str]
-) -> int:
+def spawn_bg(profile: str, name: str, cmd: list[str], *, cwd: Path, env: dict[str, str]) -> int:
     pfile = pid_file(profile, name)
     lfile = log_file(profile, name)
     pfile.parent.mkdir(parents=True, exist_ok=True)
@@ -256,9 +254,7 @@ def cmd_reset(profile: str, seed_profile: str, mode: str) -> None:
     pdir.mkdir(parents=True, exist_ok=True)
     env = stack_env(profile, mode=mode)
     run_seed(profile, seed_profile, env)
-    print(
-        f"[{profile}] isolated database & fake state reset and seeded ({seed_profile})."
-    )
+    print(f"[{profile}] isolated database & fake state reset and seeded ({seed_profile}).")
 
 
 def cmd_seed(profile: str, seed_profile: str, mode: str) -> None:
@@ -379,17 +375,11 @@ def cmd_logs(profile: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Manage finances-v2 isolated local stack."
-    )
-    parser.add_argument(
-        "action", choices=["up", "down", "reset", "seed", "status", "logs"]
-    )
+    parser = argparse.ArgumentParser(description="Manage finances-v2 isolated local stack.")
+    parser.add_argument("action", choices=["up", "down", "reset", "seed", "status", "logs"])
     parser.add_argument("--profile", choices=list(PROFILES), default="dev")
     parser.add_argument("--mode", choices=["dev", "spa"], default=None)
-    parser.add_argument(
-        "--seed-profile", choices=["realistic", "empty"], default="realistic"
-    )
+    parser.add_argument("--seed-profile", choices=["realistic", "empty"], default="realistic")
     args = parser.parse_args()
 
     mode = args.mode or ("spa" if args.profile == "explore" else "dev")
