@@ -63,6 +63,7 @@ _BASE_ASSET_NAME = "US Dollar"
 
 _REALISTIC_ASSETS: tuple[tuple[str, str | None, str | None], ...] = (
     (_BASE_ASSET_NAME, "USD", "United States Dollar"),
+    ("Euro", "EUR", "Eurozone currency"),
     ("Vanguard Total Stock Market ETF", "VTI", "Total US stock market index ETF"),
     ("123 Main St", None, "Primary single-family residence"),
 )
@@ -260,7 +261,7 @@ class _CategoryGroupSeed:
 
 @dataclass(frozen=True)
 class _SplitChildSeed:
-    amount_cents: int
+    amount: str
     category_name: str | None
     payee: str | None
     note: str | None
@@ -273,8 +274,8 @@ class _SplitChildSeed:
 class _TransactionSeed:
     account_name: str
     date: str
-    amount_cents: int
-    currency: str
+    asset_name: str
+    amount: str
     payee: str | None
     note: str | None
     category_name: str | None
@@ -336,8 +337,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-01",
-        amount_cents=350000,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="3500",
         payee="Acme Corp Payroll",
         note="Bi-weekly paycheck net deposit",
         category_name=None,
@@ -345,7 +346,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
         reviewed=True,
         splits=(
             _SplitChildSeed(
-                amount_cents=500000,
+                amount="5000",
                 category_name="Salary",
                 payee="Acme Corp Payroll",
                 note="Gross salary",
@@ -353,7 +354,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
                 tags=("recurring",),
             ),
             _SplitChildSeed(
-                amount_cents=-115000,
+                amount="-1150",
                 category_name="Taxes",
                 payee="Acme Corp Payroll",
                 note="Federal and state withholding",
@@ -361,7 +362,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
                 tags=("tax-deductible",),
             ),
             _SplitChildSeed(
-                amount_cents=-35000,
+                amount="-350",
                 category_name="Health & Benefits",
                 payee="Acme Corp Payroll",
                 note="Health insurance and benefits",
@@ -373,8 +374,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-03",
-        amount_cents=-185000,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-1850",
         payee="City Property Mgmt",
         note="December apartment rent",
         category_name="Housing & Utilities",
@@ -385,8 +386,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Taxable Brokerage",
         date="2026-12-04",
-        amount_cents=12550,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="125.5",
         payee="Vanguard VTI Dividend",
         note="Q4 ETF distribution",
         category_name="Interest & Dividends",
@@ -397,8 +398,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-05",
-        amount_cents=-1500,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-15",
         payee="Duplicate Coffee Charge",
         note="Removed duplicate manual entry",
         category_name="Dining",
@@ -409,8 +410,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-06",
-        amount_cents=-14250,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-142.5",
         payee="Target",
         note="Weekend household and grocery run",
         category_name=None,
@@ -418,14 +419,14 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
         reviewed=True,
         splits=(
             _SplitChildSeed(
-                amount_cents=-8750,
+                amount="-87.5",
                 category_name="Groceries",
                 payee="Target",
                 note="Weekly produce and pantry",
                 reviewed=True,
             ),
             _SplitChildSeed(
-                amount_cents=-5500,
+                amount="-55",
                 category_name="Shopping",
                 payee="Target",
                 note="Kitchen supplies",
@@ -436,8 +437,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-08",
-        amount_cents=-6420,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-64.2",
         payee="Osteria Mozza",
         note="Dinner with friends",
         category_name="Dining",
@@ -448,8 +449,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-09",
-        amount_cents=-18900,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-189",
         payee="Delta Air Lines",
         note="Client conference flight - expense report submitted",
         category_name="Reimbursable",
@@ -460,8 +461,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
         date="2026-12-11",
-        amount_cents=-25000,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-250",
         payee="External Savings Transfer",
         note="Monthly transfer to external high-yield savings",
         category_name=None,
@@ -472,8 +473,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-12",
-        amount_cents=-4850,
-        currency="EUR",
+        asset_name="Euro",
+        amount="-48.5",
         payee="Cafe de Flore",
         note="Paris trip coffee and pastries",
         category_name="Travel",
@@ -484,8 +485,8 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Sapphire Reserve",
         date="2026-12-14",
-        amount_cents=-3299,
-        currency="USD",
+        asset_name="US Dollar",
+        amount="-32.99",
         payee="Corner Market",
         note=None,
         category_name=None,
@@ -685,8 +686,8 @@ def seed_database(
                 parent_transaction_id=None,
                 is_split_parent=is_parent,
                 date=tx_seed.date,
-                amount_cents=tx_seed.amount_cents,
-                currency=tx_seed.currency,
+                asset_id=assets_by_name[tx_seed.asset_name].id,
+                amount=tx_seed.amount,
                 payee=tx_seed.payee,
                 note=tx_seed.note,
                 category_id=(
@@ -718,8 +719,8 @@ def seed_database(
                     parent_transaction_id=tx.id,
                     is_split_parent=False,
                     date=tx.date,
-                    amount_cents=child_seed.amount_cents,
-                    currency=tx.currency,
+                    asset_id=tx.asset_id,
+                    amount=child_seed.amount,
                     payee=child_seed.payee,
                     note=child_seed.note,
                     category_id=(
@@ -753,8 +754,8 @@ def seed_database(
             parent_transaction_id=None,
             is_split_parent=False,
             date="2026-12-10",
-            amount_cents=-45000,
-            currency="USD",
+            asset_id=base_asset.id,
+            amount="-450",
             payee="Chase Card Autopay",
             note="Monthly credit card payment",
             category_id=None,
@@ -776,8 +777,8 @@ def seed_database(
             parent_transaction_id=None,
             is_split_parent=False,
             date="2026-12-10",
-            amount_cents=45000,
-            currency="USD",
+            asset_id=base_asset.id,
+            amount="450",
             payee="Chase Card Autopay",
             note="Monthly credit card payment",
             category_id=None,

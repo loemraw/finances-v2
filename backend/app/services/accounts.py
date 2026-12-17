@@ -43,7 +43,7 @@ def _is_unique_violation(exc: IntegrityError, constraint_fragment: str) -> bool:
     return constraint_fragment in str(exc.orig)
 
 
-def _to_asset_out(asset: Asset) -> AssetOut:
+def to_asset_out(asset: Asset) -> AssetOut:
     return AssetOut(
         id=asset.id,
         name=asset.name,
@@ -70,7 +70,7 @@ def _to_holding_out(holding: Holding) -> HoldingOut:
     return HoldingOut(
         id=holding.id,
         account_id=holding.account_id,
-        asset=_to_asset_out(holding.asset),
+        asset=to_asset_out(holding.asset),
         source=holding.source,
         quantity=holding.quantity,
         as_of=holding.as_of,
@@ -172,7 +172,7 @@ def _recompute_holding_from_snapshots(session: Session, holding: Holding, *, now
 
 def list_assets(session: Session) -> list[AssetOut]:
     rows = session.scalars(select(Asset).order_by(Asset.name.asc(), Asset.id.asc())).all()
-    return [_to_asset_out(a) for a in rows]
+    return [to_asset_out(a) for a in rows]
 
 
 def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user") -> AssetOut:
@@ -203,11 +203,11 @@ def create_asset(session: Session, payload: AssetCreateIn, *, actor: str = "user
             raise ConflictError(f"Asset with symbol {payload.symbol!r} already exists") from exc
         raise
 
-    return _to_asset_out(asset)
+    return to_asset_out(asset)
 
 
 def get_asset(session: Session, asset_id: int) -> AssetOut:
-    return _to_asset_out(load_asset(session, asset_id))
+    return to_asset_out(load_asset(session, asset_id))
 
 
 def update_asset(
@@ -231,7 +231,7 @@ def update_asset(
             raise ConflictError(f"Asset with symbol {next_symbol!r} already exists")
 
     if next_name == asset.name and next_symbol == asset.symbol and next_notes == asset.notes:
-        return _to_asset_out(asset)
+        return to_asset_out(asset)
 
     try:
         with ledger_commit(
@@ -249,7 +249,7 @@ def update_asset(
             raise ConflictError(f"Asset with symbol {next_symbol!r} already exists") from exc
         raise
 
-    return _to_asset_out(asset)
+    return to_asset_out(asset)
 
 
 def list_accounts(session: Session, *, include_archived: bool = False) -> list[AccountOut]:

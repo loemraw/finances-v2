@@ -314,13 +314,16 @@ def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_
         assets_resp = seed_client.get("/api/assets")
         assert assets_resp.status_code == 200
         assets = assets_resp.json()
-        assert len(assets) >= 3
+        assert len(assets) >= 4
         for asset in assets:
             _assert_asset_shape(asset)
         symbols = {asset["symbol"] for asset in assets}
         assert "USD" in symbols
+        assert "EUR" in symbols
         assert "VTI" in symbols
         assert None in symbols
+        eur = next(asset for asset in assets if asset["symbol"] == "EUR")
+        assert eur["name"] == "Euro"
 
         active_resp = seed_client.get("/api/accounts")
         assert active_resp.status_code == 200

@@ -312,10 +312,12 @@ def test_realistic_seed_settings_historical_rates_and_latest_point_in_time(
         assets_resp = seed_client.get("/api/assets")
         assert assets_resp.status_code == 200
         assets = assets_resp.json()
-        assert len(assets) >= 3
+        assert len(assets) >= 4
 
         usd = next(a for a in assets if a["symbol"] == "USD")
         assert usd["name"] == "US Dollar"
+        eur = next(a for a in assets if a["symbol"] == "EUR")
+        assert eur["name"] == "Euro"
         vti = next(a for a in assets if a["symbol"] == "VTI")
         home = next(a for a in assets if a["symbol"] is None)
         assert "123 Main St" in home["name"]
@@ -337,6 +339,10 @@ def test_realistic_seed_settings_historical_rates_and_latest_point_in_time(
         usd_rates_resp = seed_client.get(f"/api/assets/{usd['id']}/rates")
         assert usd_rates_resp.status_code == 200
         assert usd_rates_resp.json() == []
+
+        eur_rates_resp = seed_client.get(f"/api/assets/{eur['id']}/rates")
+        assert eur_rates_resp.status_code == 200
+        assert eur_rates_resp.json() == []
 
         vti_rates_resp = seed_client.get(f"/api/assets/{vti['id']}/rates")
         assert vti_rates_resp.status_code == 200
@@ -382,6 +388,14 @@ def test_realistic_seed_settings_historical_rates_and_latest_point_in_time(
             "source": "identity",
             "is_identity": True,
         }
+        assert latest_by_id[eur["id"]] == {
+            "asset_id": eur["id"],
+            "quote_asset_id": usd["id"],
+            "rate": None,
+            "as_of": None,
+            "source": None,
+            "is_identity": False,
+        }
         assert latest_by_id[vti["id"]] == {
             "asset_id": vti["id"],
             "quote_asset_id": usd["id"],
@@ -411,6 +425,14 @@ def test_realistic_seed_settings_historical_rates_and_latest_point_in_time(
         nov_by_id = {e["asset_id"]: e for e in nov_entries}
         assert nov_by_id[usd["id"]]["rate"] == "1"
         assert nov_by_id[usd["id"]]["is_identity"] is True
+        assert nov_by_id[eur["id"]] == {
+            "asset_id": eur["id"],
+            "quote_asset_id": usd["id"],
+            "rate": None,
+            "as_of": None,
+            "source": None,
+            "is_identity": False,
+        }
         assert nov_by_id[vti["id"]]["rate"] == "285"
         assert nov_by_id[vti["id"]]["as_of"] == vti_rates[1]["as_of"]
         assert nov_by_id[vti["id"]]["is_identity"] is False
@@ -444,7 +466,7 @@ def test_realistic_seed_settings_historical_rates_and_latest_point_in_time(
             "source": "identity",
             "is_identity": True,
         }
-        for non_base in (vti, home):
+        for non_base in (eur, vti, home):
             assert early_by_id[non_base["id"]] == {
                 "asset_id": non_base["id"],
                 "quote_asset_id": usd["id"],

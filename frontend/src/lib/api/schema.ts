@@ -688,6 +688,20 @@ export interface components {
             /** Source */
             source: string;
         };
+        /** AssetTotalsOut */
+        AssetTotalsOut: {
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
+            /** Excluded Net */
+            excluded_net: string;
+            /** Inflow */
+            inflow: string;
+            /** Net */
+            net: string;
+            /** Outflow */
+            outflow: string;
+        };
         /** AssetUpdateIn */
         AssetUpdateIn: {
             /** Name */
@@ -867,17 +881,6 @@ export interface components {
             sort_order?: number | null;
             /** Status */
             status?: ("active" | "archived") | null;
-        };
-        /** CurrencyTotalsOut */
-        CurrencyTotalsOut: {
-            /** Excluded Net Cents */
-            excluded_net_cents: number;
-            /** Inflow Cents */
-            inflow_cents: number;
-            /** Net Cents */
-            net_cents: number;
-            /** Outflow Cents */
-            outflow_cents: number;
         };
         /** EffectiveAssetRateOut */
         EffectiveAssetRateOut: {
@@ -1077,8 +1080,8 @@ export interface components {
         };
         /** SplitLineIn */
         SplitLineIn: {
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
             /** Category Id */
             category_id?: number | null;
             /** Id */
@@ -1141,19 +1144,16 @@ export interface components {
         TransactionCreateIn: {
             /** Account Id */
             account_id: number;
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
+            /** Asset Id */
+            asset_id?: number | null;
             /** Category Id */
             category_id?: number | null;
-            /** Counterpart Amount Cents */
-            counterpart_amount_cents?: number | null;
-            /** Counterpart Currency */
-            counterpart_currency?: string | null;
-            /**
-             * Currency
-             * @default USD
-             */
-            currency: string;
+            /** Counterpart Amount */
+            counterpart_amount?: string | null;
+            /** Counterpart Asset Id */
+            counterpart_asset_id?: number | null;
             /** Date */
             date: string;
             /**
@@ -1232,10 +1232,8 @@ export interface components {
             offset: number;
             /** Total Count */
             total_count: number;
-            /** Totals By Currency */
-            totals_by_currency: {
-                [key: string]: components["schemas"]["CurrencyTotalsOut"];
-            };
+            /** Totals By Asset */
+            totals_by_asset: components["schemas"]["AssetTotalsOut"][];
         };
         /** TransactionOut */
         TransactionOut: {
@@ -1243,15 +1241,16 @@ export interface components {
             account_id: number;
             /** Account Name */
             account_name: string;
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
             category: components["schemas"]["CategoryOut"] | null;
             /** Category Id */
             category_id: number | null;
             /** Created At */
             created_at: string;
-            /** Currency */
-            currency: string;
             /** Date */
             date: string;
             /** Deleted At */
@@ -1301,15 +1300,16 @@ export interface components {
             account_id: number;
             /** Account Name */
             account_name: string;
-            /** Amount Cents */
-            amount_cents: number;
+            /** Amount */
+            amount: string;
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
             category: components["schemas"]["CategoryOut"] | null;
             /** Category Id */
             category_id: number | null;
             /** Created At */
             created_at: string;
-            /** Currency */
-            currency: string;
             /** Date */
             date: string;
             /** Deleted At */
@@ -1402,12 +1402,12 @@ export interface components {
         TransactionUpdateIn: {
             /** Account Id */
             account_id?: number | null;
-            /** Amount Cents */
-            amount_cents?: number | null;
+            /** Amount */
+            amount?: string | null;
+            /** Asset Id */
+            asset_id?: number | null;
             /** Category Id */
             category_id?: number | null;
-            /** Currency */
-            currency?: string | null;
             /** Date */
             date?: string | null;
             /** Is Transfer */
@@ -1434,10 +1434,11 @@ export interface components {
             account_id: number;
             /** Account Name */
             account_name: string;
-            /** Amount Cents */
-            amount_cents: number;
-            /** Currency */
-            currency: string;
+            /** Amount */
+            amount: string;
+            asset: components["schemas"]["AssetOut"];
+            /** Asset Id */
+            asset_id: number;
             /** Date */
             date: string;
             /** Transaction Id */
@@ -2545,9 +2546,9 @@ export interface operations {
                 tag_match?: "all" | "any";
                 start_date?: string | null;
                 end_date?: string | null;
-                min_amount_cents?: number | null;
-                max_amount_cents?: number | null;
-                currency?: string | null;
+                min_amount?: string | null;
+                max_amount?: string | null;
+                asset_id?: number | null;
                 status?: ("pending" | "cleared" | "reconciled") | null;
                 reviewed?: boolean | null;
                 is_split?: boolean | null;

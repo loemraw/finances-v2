@@ -15,14 +15,18 @@ from pydantic import (
     model_validator,
 )
 
-from .money import canonicalize_quantity, canonicalize_rate
+from .money import (
+    amount_sign,
+    canonicalize_amount,
+    canonicalize_quantity,
+    canonicalize_rate,
+    negate_amount,
+)
 from .validation import (
     normalize_iso_date,
-    normalize_optional_currency,
     normalize_optional_symbol,
     normalize_optional_text,
     normalize_reason,
-    normalize_required_currency,
     normalize_required_text,
     normalize_utc_timestamp,
     validate_int64,
@@ -71,12 +75,14 @@ def _validate_iso_date(value: str) -> str:
     return normalize_iso_date(value, field="date")
 
 
-def _validate_required_currency(value: str) -> str:
-    return normalize_required_currency(value, field="currency")
+def _validate_amount(value: str) -> str:
+    return canonicalize_amount(value, field="amount")
 
 
-def _validate_optional_counterpart_currency(value: str | None) -> str | None:
-    return normalize_optional_currency(value, field="counterpart_currency")
+def _validate_optional_counterpart_amount(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return canonicalize_amount(value, field="counterpart_amount")
 
 
 def _validate_optional_payee(value: str | None) -> str | None:
@@ -102,9 +108,9 @@ Int64 = Annotated[StrictInt, AfterValidator(_validate_int64)]
 CategoryNameStr = Annotated[StrictStr, AfterValidator(_validate_category_name)]
 TagNameStr = Annotated[StrictStr, AfterValidator(_validate_tag_name)]
 DateStr = Annotated[StrictStr, AfterValidator(_validate_iso_date)]
-CurrencyStr = Annotated[StrictStr, AfterValidator(_validate_required_currency)]
-OptionalCounterpartCurrencyStr = Annotated[
-    StrictStr | None, AfterValidator(_validate_optional_counterpart_currency)
+AmountStr = Annotated[StrictStr, AfterValidator(_validate_amount)]
+OptionalCounterpartAmountStr = Annotated[
+    StrictStr | None, AfterValidator(_validate_optional_counterpart_amount)
 ]
 OptionalPayeeStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_payee)]
 OptionalTxNoteStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_tx_note)]
@@ -457,8 +463,9 @@ class TransferCounterpartOut(BaseModel):
     transaction_id: int
     account_id: int
     account_name: str
-    amount_cents: int
-    currency: str
+    asset_id: int
+    asset: AssetOut
+    amount: str
     date: str
 
 
@@ -469,8 +476,9 @@ class TransactionSplitOut(BaseModel):
     parent_transaction_id: int | None
     is_split_parent: bool
     date: str
-    amount_cents: int
-    currency: str
+    asset_id: int
+    asset: AssetOut
+    amount: str
     payee: str | None
     note: str | None
     category_id: int | None
@@ -491,11 +499,13 @@ class TransactionOut(TransactionSplitOut):
     splits: list[TransactionSplitOut]
 
 
-class CurrencyTotalsOut(BaseModel):
-    net_cents: int
-    inflow_cents: int
-    outflow_cents: int
-    excluded_net_cents: int
+class AssetTotalsOut(BaseModel):
+    asset_id: int
+    asset: AssetOut
+    net: str
+    inflow: str
+    outflow: str
+    excluded_net: str
 
 
 class TransactionListOut(BaseModel):
@@ -503,7 +513,7 @@ class TransactionListOut(BaseModel):
     total_count: int
     limit: int
     offset: int
-    totals_by_currency: dict[str, CurrencyTotalsOut]
+    totals_by_asset: list[AssetTotalsOut]
 
 
 class TransactionCreateIn(BaseModel):
@@ -511,8 +521,8 @@ class TransactionCreateIn(BaseModel):
 
     account_id: StrictInt
     date: DateStr
-    amount_cents: Int64
-    currency: CurrencyStr = "USD"
+    asset_id: StrictInt | None = None
+    amount: AmountStr
     payee: OptionalPayeeStr = None
     note: OptionalTxNoteStr = None
     category_id: StrictInt | None = None
@@ -520,8 +530,8 @@ class TransactionCreateIn(BaseModel):
     reviewed: StrictBool = False
     is_transfer: StrictBool = False
     transfer_account_id: StrictInt | None = None
-    counterpart_amount_cents: Int64 | None = None
-    counterpart_currency: OptionalCounterpartCurrencyStr = None
+    counterpart_asset_id: StrictInt | None = None
+    counterpart_amount: OptionalCounterpartAmountStr = None
     tag_ids: list[StrictInt] = Field(default_factory=list)
     reason: ReasonStr = "Create transaction"
 
@@ -537,29 +547,24 @@ class TransactionCreateIn(BaseModel):
                 raise ValueError("Transfers cannot have a category_id")
             if self.transfer_account_id == self.account_id:
                 raise ValueError("transfer_account_id must differ from account_id")
-            if self.amount_cents == 0:
-                raise ValueError("Paired transfer amount_cents must be non-zero")
-            cp_currency = self.counterpart_currency or self.currency
-            if cp_currency != self.currency and self.counterpart_amount_cents is None:
-                raise ValueError(
-                    "counterpart_amount_cents is required for cross-currency transfers"
+            primary_sign = amount_sign(self.amount)
+            if primary_sign == 0:
+                raise ValueError("Paired transfer amount must be non-zero")
+            if self.counterpart_amount is not None:
+                cp_sign = amount_sign(self.counterpart_amount)
+                if cp_sign == 0 or primary_sign * cp_sign >= 0:
+                    raise ValueError(
+                        "Paired transfer amounts must have strictly opposite non-zero signs"
+                    )
+                definitely_same_asset = self.counterpart_asset_id is None or (
+                    self.asset_id is not None and self.counterpart_asset_id == self.asset_id
                 )
-            cp_amount = (
-                self.counterpart_amount_cents
-                if self.counterpart_amount_cents is not None
-                else -self.amount_cents
-            )
-            validate_int64(cp_amount, field="counterpart_amount_cents")
-            if self.amount_cents * cp_amount >= 0:
-                raise ValueError(
-                    "Paired transfer amounts must have strictly opposite non-zero signs"
-                )
-            if cp_currency == self.currency and cp_amount != -self.amount_cents:
-                raise ValueError("Same-currency paired transfer amounts must be exact opposites")
+                if definitely_same_asset and self.counterpart_amount != negate_amount(self.amount):
+                    raise ValueError("Same-asset paired transfer amounts must be exact opposites")
         else:
-            if self.counterpart_amount_cents is not None or self.counterpart_currency is not None:
+            if self.counterpart_amount is not None or self.counterpart_asset_id is not None:
                 raise ValueError(
-                    "counterpart_amount_cents and counterpart_currency require transfer_account_id"
+                    "counterpart_amount and counterpart_asset_id require transfer_account_id"
                 )
             if self.is_transfer and self.category_id is not None:
                 raise ValueError("Transfers cannot have a category_id")
@@ -572,8 +577,8 @@ class TransactionUpdateIn(BaseModel):
 
     account_id: StrictInt | None = None
     date: DateStr | None = None
-    amount_cents: Int64 | None = None
-    currency: CurrencyStr | None = None
+    asset_id: StrictInt | None = None
+    amount: AmountStr | None = None
     payee: OptionalPayeeStr = None
     note: OptionalTxNoteStr = None
     category_id: StrictInt | None = None
@@ -588,8 +593,8 @@ class TransactionUpdateIn(BaseModel):
         for field_name in (
             "account_id",
             "date",
-            "amount_cents",
-            "currency",
+            "asset_id",
+            "amount",
             "status",
             "reviewed",
             "is_transfer",
@@ -627,7 +632,7 @@ class SplitLineIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: StrictInt | None = None
-    amount_cents: Int64
+    amount: AmountStr
     category_id: StrictInt | None = None
     payee: OptionalPayeeStr = None
     note: OptionalTxNoteStr = None
@@ -639,8 +644,8 @@ class SplitLineIn(BaseModel):
     def _validate_split_line(self) -> SplitLineIn:
         if "reviewed" in self.model_fields_set and self.reviewed is None:
             raise ValueError("reviewed cannot be null")
-        if self.amount_cents == 0:
-            raise ValueError("Split line amount_cents must be non-zero")
+        if amount_sign(self.amount) == 0:
+            raise ValueError("Split line amount must be non-zero")
         if len(set(self.tag_ids)) != len(self.tag_ids):
             raise ValueError("Duplicate tag_ids are not allowed in a split line")
         if self.is_transfer and self.category_id is not None:

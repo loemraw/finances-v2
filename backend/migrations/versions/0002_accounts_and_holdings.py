@@ -12,11 +12,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-from app import models
-from app.db import Base
-from app.ledger import install_ledger_triggers
-
-_ = models.__all__
+from app.ledger import install_ledger_triggers_for_current_schema
 
 revision: str = "0002_accounts_and_holdings"
 down_revision: str | Sequence[str] | None = "0001_initial_schema"
@@ -25,12 +21,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def _install_triggers_for_existing_tables(bind: sa.Connection) -> None:
-    existing_tables = set(sa.inspect(bind).get_table_names())
-    filtered_meta = sa.MetaData()
-    for table in Base.metadata.sorted_tables:
-        if table.name in existing_tables:
-            table.to_metadata(filtered_meta)
-    install_ledger_triggers(bind, filtered_meta)
+    install_ledger_triggers_for_current_schema(bind)
 
 
 def upgrade() -> None:

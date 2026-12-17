@@ -6,17 +6,40 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, case, delete, exists, func, or_, select, union_all
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    SQLColumnExpression,
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    union_all,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, joinedload
 
 from ..ledger import ledger_commit
-from ..models import Account, Category, Tag, Transaction, TransactionTag
+from ..models import Account, Asset, Category, Tag, Transaction, TransactionTag
+from ..money import (
+    MAX_DECIMAL_TOTAL_DIGITS,
+    amount_abs_sort_key,
+    amount_sign,
+    amount_to_scaled_int,
+    canonicalize_amount,
+    negate_amount,
+    scaled_int_to_canonical_str,
+)
 from ..schemas import (
+    AssetOut,
+    AssetTotalsOut,
     BulkTransactionIn,
     BulkTransactionResultOut,
     CategoryOut,
-    CurrencyTotalsOut,
     TagMatchMode,
     TagOut,
     TransactionCreateIn,
@@ -39,12 +62,13 @@ from ..validation import (
     in_int64_range,
     normalize_iso_date,
     normalize_reason,
-    normalize_required_currency,
     utc_now_iso,
     validate_int64,
 )
+from .accounts import load_asset, to_asset_out
 from .categories import to_category_out, to_tag_out
 from .errors import ConflictError, DomainValidationError, NotFoundError
+from .system import get_base_asset_id
 
 
 def _load_account_or_404(session: Session, account_id: int) -> Account:
@@ -257,6 +281,7 @@ def _hydrate_transactions(
 
     all_row_ids = {row.id for row in all_rows}
     account_ids = {row.account_id for row in all_rows}
+    asset_ids = {row.asset_id for row in all_rows}
     category_ids = {row.category_id for row in all_rows if row.category_id is not None}
     counterpart_ids = {
         row.transfer_transaction_id for row in all_rows if row.transfer_transaction_id is not None
@@ -270,11 +295,17 @@ def _hydrate_transactions(
         for cp in cp_rows:
             counterparts_by_id[cp.id] = cp
             account_ids.add(cp.account_id)
+            asset_ids.add(cp.asset_id)
 
     accounts_by_id: dict[int, Account] = {}
     if account_ids:
         acct_rows = session.scalars(select(Account).where(Account.id.in_(account_ids))).all()
         accounts_by_id = {acct.id: acct for acct in acct_rows}
+
+    assets_by_id: dict[int, AssetOut] = {}
+    if asset_ids:
+        asset_rows = session.scalars(select(Asset).where(Asset.id.in_(asset_ids))).all()
+        assets_by_id = {asset.id: to_asset_out(asset) for asset in asset_rows}
 
     categories_by_id: dict[int, CategoryOut] = {}
     if category_ids:
@@ -311,8 +342,9 @@ def _hydrate_transactions(
             transaction_id=cp.id,
             account_id=cp.account_id,
             account_name=cp_acct.name,
-            amount_cents=cp.amount_cents,
-            currency=cp.currency,
+            asset_id=cp.asset_id,
+            asset=assets_by_id[cp.asset_id],
+            amount=cp.amount,
             date=cp.date,
         )
 
@@ -326,8 +358,9 @@ def _hydrate_transactions(
             parent_transaction_id=row.parent_transaction_id,
             is_split_parent=row.is_split_parent,
             date=row.date,
-            amount_cents=row.amount_cents,
-            currency=row.currency,
+            asset_id=row.asset_id,
+            asset=assets_by_id[row.asset_id],
+            amount=row.amount,
             payee=row.payee,
             note=row.note,
             category_id=row.category_id,
@@ -361,6 +394,34 @@ def _build_transaction_out(session: Session, transaction_id: int) -> Transaction
     return _hydrate_transactions(session, [tx])[0]
 
 
+def _validate_transfer_amounts(
+    *,
+    primary_asset_id: int,
+    primary_amount: str,
+    counterpart_asset_id: int,
+    counterpart_amount: str | None,
+) -> str:
+    """Validate paired transfer amount rules and return canonical counterpart amount."""
+    primary_sign = amount_sign(primary_amount)
+    if primary_sign == 0:
+        raise DomainValidationError("Transfer amounts must be non-zero")
+    if counterpart_asset_id != primary_asset_id and counterpart_amount is None:
+        raise DomainValidationError("counterpart_amount is required for cross-asset transfers")
+    resolved_cp_amount = (
+        counterpart_amount if counterpart_amount is not None else negate_amount(primary_amount)
+    )
+    cp_sign = amount_sign(resolved_cp_amount)
+    if cp_sign == 0:
+        raise DomainValidationError("Transfer amounts must be non-zero")
+    if primary_sign * cp_sign >= 0:
+        raise DomainValidationError("Transfer amounts must have strictly opposite signs")
+    if counterpart_asset_id == primary_asset_id and resolved_cp_amount != negate_amount(
+        primary_amount
+    ):
+        raise DomainValidationError("Same-asset paired transfer amounts must be exact opposites")
+    return resolved_cp_amount
+
+
 def create_transaction(
     session: Session, payload: TransactionCreateIn, *, actor: str = "user"
 ) -> TransactionOut:
@@ -370,6 +431,26 @@ def create_transaction(
     if payload.transfer_account_id is not None:
         transfer_account = _load_account_or_404(session, payload.transfer_account_id)
         _require_active_account(transfer_account)
+
+    if payload.asset_id is not None:
+        primary_asset_id = load_asset(session, payload.asset_id).id
+    else:
+        primary_asset_id = get_base_asset_id(session, explicit_field="asset_id")
+        load_asset(session, primary_asset_id)
+
+    cp_asset_id: int | None = None
+    cp_amount: str | None = None
+    if payload.transfer_account_id is not None:
+        if payload.counterpart_asset_id is not None:
+            cp_asset_id = load_asset(session, payload.counterpart_asset_id).id
+        else:
+            cp_asset_id = primary_asset_id
+        cp_amount = _validate_transfer_amounts(
+            primary_asset_id=primary_asset_id,
+            primary_amount=payload.amount,
+            counterpart_asset_id=cp_asset_id,
+            counterpart_amount=payload.counterpart_amount,
+        )
 
     if payload.category_id is not None:
         category = _load_category_with_group_or_404(session, payload.category_id)
@@ -395,8 +476,8 @@ def create_transaction(
             parent_transaction_id=None,
             is_split_parent=False,
             date=payload.date,
-            amount_cents=payload.amount_cents,
-            currency=payload.currency,
+            asset_id=primary_asset_id,
+            amount=payload.amount,
             payee=payload.payee,
             note=payload.note,
             category_id=None if effective_is_transfer else payload.category_id,
@@ -414,19 +495,15 @@ def create_transaction(
         session.flush()
 
         if payload.transfer_account_id is not None:
-            cp_currency = payload.counterpart_currency or payload.currency
-            cp_amount = (
-                payload.counterpart_amount_cents
-                if payload.counterpart_amount_cents is not None
-                else -payload.amount_cents
-            )
+            assert cp_asset_id is not None
+            assert cp_amount is not None
             counterpart = Transaction(
                 account_id=payload.transfer_account_id,
                 parent_transaction_id=None,
                 is_split_parent=False,
                 date=payload.date,
-                amount_cents=cp_amount,
-                currency=cp_currency,
+                asset_id=cp_asset_id,
+                amount=cp_amount,
                 payee=payload.payee,
                 note=payload.note,
                 category_id=None,
@@ -477,9 +554,9 @@ def update_transaction(
             raise DomainValidationError("Split parent transactions cannot have a category_id")
         if "is_transfer" in fields_set and payload.is_transfer is True:
             raise DomainValidationError("Split parent transactions cannot be transfers")
-        if "amount_cents" in fields_set and payload.amount_cents != tx.amount_cents:
+        if "amount" in fields_set and payload.amount != tx.amount:
             raise DomainValidationError(
-                "Cannot change amount_cents directly on a split parent; update splits instead"
+                "Cannot change amount directly on a split parent; update splits instead"
             )
 
     next_account_id = (
@@ -488,15 +565,13 @@ def update_transaction(
         else tx.account_id
     )
     next_date = payload.date if "date" in fields_set and payload.date is not None else tx.date
-    next_amount_cents = (
-        payload.amount_cents
-        if "amount_cents" in fields_set and payload.amount_cents is not None
-        else tx.amount_cents
+    next_asset_id = (
+        payload.asset_id
+        if "asset_id" in fields_set and payload.asset_id is not None
+        else tx.asset_id
     )
-    next_currency = (
-        payload.currency
-        if "currency" in fields_set and payload.currency is not None
-        else tx.currency
+    next_amount = (
+        payload.amount if "amount" in fields_set and payload.amount is not None else tx.amount
     )
     next_payee = payload.payee if "payee" in fields_set else tx.payee
     next_note = payload.note if "note" in fields_set else tx.note
@@ -516,18 +591,21 @@ def update_transaction(
 
     if tx.parent_transaction_id is not None and (
         next_account_id != tx.account_id
-        or next_currency != tx.currency
+        or next_asset_id != tx.asset_id
         or next_date != tx.date
-        or next_amount_cents != tx.amount_cents
+        or next_amount != tx.amount
         or next_status != tx.status
     ):
         raise DomainValidationError(
-            "Cannot change account_id, currency, date, amount_cents, or status on a split child"
+            "Cannot change account_id, asset_id, date, amount, or status on a split child"
         )
 
     if next_account_id != tx.account_id:
         target_account = _load_account_or_404(session, next_account_id)
         _require_active_account(target_account)
+
+    if next_asset_id != tx.asset_id:
+        load_asset(session, next_asset_id)
 
     if "category_id" in fields_set:
         if payload.category_id is not None and next_is_transfer:
@@ -546,25 +624,25 @@ def update_transaction(
         cp = session.get(Transaction, tx.transfer_transaction_id)
         if not next_is_transfer:
             raise ConflictError("Cannot clear is_transfer on a paired transfer; unlink first")
-        if next_amount_cents != tx.amount_cents:
-            raise ConflictError("Cannot change amount_cents on a paired transfer; unlink first")
-        if next_currency != tx.currency:
-            raise ConflictError("Cannot change currency on a paired transfer; unlink first")
+        if next_amount != tx.amount:
+            raise ConflictError("Cannot change amount on a paired transfer; unlink first")
+        if next_asset_id != tx.asset_id:
+            raise ConflictError("Cannot change asset_id on a paired transfer; unlink first")
         if cp is not None and next_account_id == cp.account_id:
             raise ConflictError("Cannot move a paired transfer to its counterpart's account")
 
     active_children: list[Transaction] = []
     if tx.is_split_parent:
         active_children = _load_active_children(session, tx.id)
-        if next_currency != tx.currency or next_account_id != tx.account_id:
+        if next_asset_id != tx.asset_id or next_account_id != tx.account_id:
             paired_cp_ids = {
                 child.transfer_transaction_id
                 for child in active_children
                 if child.transfer_transaction_id is not None
             }
-            if paired_cp_ids and next_currency != tx.currency:
+            if paired_cp_ids and next_asset_id != tx.asset_id:
                 raise ConflictError(
-                    "Cannot change currency of a split parent with a paired transfer child"
+                    "Cannot change asset_id of a split parent with a paired transfer child"
                 )
             if paired_cp_ids and next_account_id != tx.account_id:
                 cp_acct_ids = set(
@@ -593,8 +671,8 @@ def update_transaction(
     tx_columns_changed = (
         next_account_id != tx.account_id
         or next_date != tx.date
-        or next_amount_cents != tx.amount_cents
-        or next_currency != tx.currency
+        or next_asset_id != tx.asset_id
+        or next_amount != tx.amount
         or next_payee != tx.payee
         or next_note != tx.note
         or next_category_id != tx.category_id
@@ -608,7 +686,7 @@ def update_transaction(
 
     propagate_to_children = tx.is_split_parent and (
         next_account_id != tx.account_id
-        or next_currency != tx.currency
+        or next_asset_id != tx.asset_id
         or next_date != tx.date
         or next_status != tx.status
     )
@@ -624,8 +702,8 @@ def update_transaction(
             if tx_columns_changed:
                 tx.account_id = next_account_id
                 tx.date = next_date
-                tx.amount_cents = next_amount_cents
-                tx.currency = next_currency
+                tx.asset_id = next_asset_id
+                tx.amount = next_amount
                 tx.payee = next_payee
                 tx.note = next_note
                 tx.category_id = next_category_id
@@ -637,7 +715,7 @@ def update_transaction(
             if propagate_to_children:
                 for child in active_children:
                     child.account_id = next_account_id
-                    child.currency = next_currency
+                    child.asset_id = next_asset_id
                     child.date = next_date
                     child.status = next_status
                     child.updated_at = now
@@ -843,7 +921,7 @@ def remove_transaction_tag(
 @dataclass(frozen=True)
 class _ResolvedSplitLine:
     id: int | None
-    amount_cents: int
+    amount: str
     category_id: int | None
     payee: str | None
     note: str | None
@@ -871,10 +949,11 @@ def replace_transaction_splits(
     if parent.transfer_transaction_id is not None:
         raise ConflictError("Cannot split a paired transfer; unlink transfer first")
 
-    total_split = sum(line.amount_cents for line in payload.splits)
-    if total_split != parent.amount_cents:
+    total_split_scaled = sum(amount_to_scaled_int(line.amount) for line in payload.splits)
+    if total_split_scaled != amount_to_scaled_int(parent.amount):
+        total_split_str = scaled_int_to_canonical_str(total_split_scaled)
         raise DomainValidationError(
-            f"Split amounts ({total_split}) must equal parent amount ({parent.amount_cents})"
+            f"Split amounts ({total_split_str}) must equal parent amount ({parent.amount})"
         )
 
     existing_children = _load_active_children(session, parent.id)
@@ -902,9 +981,9 @@ def replace_transaction_splits(
             kept_ids.add(line.id)
             existing = existing_by_id[line.id]
             if existing.transfer_transaction_id is not None:
-                if line.amount_cents != existing.amount_cents:
+                if line.amount != existing.amount:
                     raise ConflictError(
-                        f"Cannot change amount_cents on paired transfer split child {existing.id}"
+                        f"Cannot change amount on paired transfer split child {existing.id}"
                     )
                 if not line.is_transfer:
                     raise ConflictError(
@@ -928,7 +1007,7 @@ def replace_transaction_splits(
             resolved_lines.append(
                 _ResolvedSplitLine(
                     id=existing.id,
-                    amount_cents=line.amount_cents,
+                    amount=line.amount,
                     category_id=line.category_id,
                     payee=resolved_payee,
                     note=line.note,
@@ -953,7 +1032,7 @@ def replace_transaction_splits(
             resolved_lines.append(
                 _ResolvedSplitLine(
                     id=None,
-                    amount_cents=line.amount_cents,
+                    amount=line.amount,
                     category_id=line.category_id,
                     payee=resolved_payee,
                     note=line.note,
@@ -978,7 +1057,7 @@ def replace_transaction_splits(
             assert rl.id is not None
             ex = existing_by_id[rl.id]
             if (
-                ex.amount_cents != rl.amount_cents
+                ex.amount != rl.amount
                 or ex.category_id != rl.category_id
                 or ex.payee != rl.payee
                 or ex.note != rl.note
@@ -1024,7 +1103,7 @@ def replace_transaction_splits(
                 if rl.id is not None:
                     child = existing_by_id[rl.id]
                     child_cols_changed = (
-                        child.amount_cents != rl.amount_cents
+                        child.amount != rl.amount
                         or child.category_id != rl.category_id
                         or child.payee != rl.payee
                         or child.note != rl.note
@@ -1032,7 +1111,7 @@ def replace_transaction_splits(
                         or child.is_transfer != rl.is_transfer
                     )
                     if child_cols_changed:
-                        child.amount_cents = rl.amount_cents
+                        child.amount = rl.amount
                         child.category_id = rl.category_id
                         child.payee = rl.payee
                         child.note = rl.note
@@ -1058,8 +1137,8 @@ def replace_transaction_splits(
                         parent_transaction_id=parent.id,
                         is_split_parent=False,
                         date=parent.date,
-                        amount_cents=rl.amount_cents,
-                        currency=parent.currency,
+                        asset_id=parent.asset_id,
+                        amount=rl.amount,
                         payee=rl.payee,
                         note=rl.note,
                         category_id=rl.category_id,
@@ -1161,12 +1240,12 @@ def link_transfer(
         raise DomainValidationError("Transfer counterpart must belong to a different account")
     if tx.is_split_parent or cp.is_split_parent:
         raise DomainValidationError("Split parent transactions cannot be linked as transfers")
-    if tx.amount_cents == 0 or cp.amount_cents == 0:
-        raise DomainValidationError("Transfer amounts must be non-zero")
-    if tx.amount_cents * cp.amount_cents >= 0:
-        raise DomainValidationError("Transfer amounts must have strictly opposite signs")
-    if tx.currency == cp.currency and tx.amount_cents != -cp.amount_cents:
-        raise DomainValidationError("Same-currency paired transfer amounts must be exact opposites")
+    _validate_transfer_amounts(
+        primary_asset_id=tx.asset_id,
+        primary_amount=tx.amount,
+        counterpart_asset_id=cp.asset_id,
+        counterpart_amount=cp.amount,
+    )
 
     if tx.deleted_at is not None or cp.deleted_at is not None:
         raise ConflictError("Cannot link a soft-deleted transaction")
@@ -1359,14 +1438,141 @@ def _build_leaf_filter_clauses(
     return clauses
 
 
-def _order_by_for_sort(sort: TransactionSort) -> tuple[ColumnElement[Any], ColumnElement[Any]]:
+_ZERO_PAD_38 = "0" * MAX_DECIMAL_TOTAL_DIGITS
+
+
+def _pos_abs_key_expr(col: SQLColumnExpression[str]) -> ColumnElement[str]:
+    """Exact lexicographical sort/compare key for a non-negative canonical decimal column."""
+    dot = func.instr(col, ".")
+    zero_pad = literal(_ZERO_PAD_38)
+    return case(
+        (dot == 0, func.substr(zero_pad.concat(col), -MAX_DECIMAL_TOTAL_DIGITS).concat(".")),
+        else_=func.substr(
+            zero_pad.concat(func.substr(col, 1, dot - 1)), -MAX_DECIMAL_TOTAL_DIGITS
+        ).concat(func.substr(col, dot)),
+    )
+
+
+def _neg_abs_key_expr(col: SQLColumnExpression[str]) -> ColumnElement[str]:
+    """Exact lexicographical sort/compare key for |col| when col is a negative canonical decimal."""
+    dot = func.instr(col, ".")
+    zero_pad = literal(_ZERO_PAD_38)
+    return case(
+        (
+            dot == 0,
+            func.substr(zero_pad.concat(func.substr(col, 2)), -MAX_DECIMAL_TOTAL_DIGITS).concat(
+                "."
+            ),
+        ),
+        else_=func.substr(
+            zero_pad.concat(func.substr(col, 2, dot - 2)), -MAX_DECIMAL_TOTAL_DIGITS
+        ).concat(func.substr(col, dot)),
+    )
+
+
+def _amount_sign_expr(col: SQLColumnExpression[str]) -> ColumnElement[int]:
+    return case(
+        (func.substr(col, 1, 1) == "-", -1),
+        (col == "0", 0),
+        else_=1,
+    )
+
+
+def _amount_gte_clause(col: SQLColumnExpression[str], min_canonical: str) -> ColumnElement[bool]:
+    sign = amount_sign(min_canonical)
+    if sign == 0:
+        return func.substr(col, 1, 1) != "-"
+    min_key = amount_abs_sort_key(min_canonical)
+    if sign > 0:
+        return and_(func.substr(col, 1, 1) != "-", col != "0", _pos_abs_key_expr(col) >= min_key)
+    return or_(func.substr(col, 1, 1) != "-", _neg_abs_key_expr(col) <= min_key)
+
+
+def _amount_lte_clause(col: SQLColumnExpression[str], max_canonical: str) -> ColumnElement[bool]:
+    sign = amount_sign(max_canonical)
+    if sign == 0:
+        return or_(func.substr(col, 1, 1) == "-", col == "0")
+    max_key = amount_abs_sort_key(max_canonical)
+    if sign > 0:
+        return or_(func.substr(col, 1, 1) == "-", col == "0", _pos_abs_key_expr(col) <= max_key)
+    return and_(func.substr(col, 1, 1) == "-", _neg_abs_key_expr(col) >= max_key)
+
+
+def _order_by_for_sort(sort: TransactionSort) -> tuple[ColumnElement[Any], ...]:
     if sort == "date_asc":
         return (Transaction.date.asc(), Transaction.id.asc())
     if sort == "amount_desc":
-        return (Transaction.amount_cents.desc(), Transaction.id.desc())
+        sign_expr = _amount_sign_expr(Transaction.amount)
+        pos_key = case(
+            (
+                and_(func.substr(Transaction.amount, 1, 1) != "-", Transaction.amount != "0"),
+                _pos_abs_key_expr(Transaction.amount),
+            ),
+            else_=None,
+        )
+        neg_key = case(
+            (func.substr(Transaction.amount, 1, 1) == "-", _neg_abs_key_expr(Transaction.amount)),
+            else_=None,
+        )
+        return (sign_expr.desc(), pos_key.desc(), neg_key.asc(), Transaction.id.desc())
     if sort == "amount_asc":
-        return (Transaction.amount_cents.asc(), Transaction.id.asc())
+        sign_expr = _amount_sign_expr(Transaction.amount)
+        neg_key = case(
+            (func.substr(Transaction.amount, 1, 1) == "-", _neg_abs_key_expr(Transaction.amount)),
+            else_=None,
+        )
+        pos_key = case(
+            (
+                and_(func.substr(Transaction.amount, 1, 1) != "-", Transaction.amount != "0"),
+                _pos_abs_key_expr(Transaction.amount),
+            ),
+            else_=None,
+        )
+        return (sign_expr.asc(), neg_key.desc(), pos_key.asc(), Transaction.id.asc())
     return (Transaction.date.desc(), Transaction.id.desc())
+
+
+def _compute_totals_by_asset(
+    session: Session, stmt: Select[int, str, bool]
+) -> list[AssetTotalsOut]:
+    buckets: dict[int, list[int]] = {}
+    for asset_id_raw, amount_raw, is_excluded in session.execute(stmt):
+        asset_id = int(asset_id_raw)
+        scaled = amount_to_scaled_int(str(amount_raw))
+        bucket = buckets.get(asset_id)
+        if bucket is None:
+            bucket = [0, 0, 0, 0]
+            buckets[asset_id] = bucket
+        if is_excluded:
+            bucket[3] += scaled
+        else:
+            bucket[0] += scaled
+            if scaled > 0:
+                bucket[1] += scaled
+            elif scaled < 0:
+                bucket[2] += scaled
+
+    if not buckets:
+        return []
+
+    asset_ids = list(buckets)
+    assets: list[Asset] = []
+    for idx in range(0, len(asset_ids), 500):
+        chunk = asset_ids[idx : idx + 500]
+        assets.extend(session.scalars(select(Asset).where(Asset.id.in_(chunk))).all())
+    assets.sort(key=lambda a: (a.name, a.id))
+
+    return [
+        AssetTotalsOut(
+            asset_id=asset.id,
+            asset=to_asset_out(asset),
+            net=scaled_int_to_canonical_str(buckets[asset.id][0]),
+            inflow=scaled_int_to_canonical_str(buckets[asset.id][1]),
+            outflow=scaled_int_to_canonical_str(buckets[asset.id][2]),
+            excluded_net=scaled_int_to_canonical_str(buckets[asset.id][3]),
+        )
+        for asset in assets
+    ]
 
 
 def list_transactions(
@@ -1381,9 +1587,9 @@ def list_transactions(
     tag_match: TagMatchMode = "all",
     start_date: str | None = None,
     end_date: str | None = None,
-    min_amount_cents: int | None = None,
-    max_amount_cents: int | None = None,
-    currency: str | None = None,
+    min_amount: str | None = None,
+    max_amount: str | None = None,
+    asset_id: int | None = None,
     status: TransactionStatus | None = None,
     reviewed: bool | None = None,
     is_split: bool | None = None,
@@ -1415,39 +1621,34 @@ def list_transactions(
         )
         clean_end = normalize_iso_date(end_date, field="end_date") if end_date is not None else None
         clean_min = (
-            validate_int64(min_amount_cents, field="min_amount_cents")
-            if min_amount_cents is not None
-            else None
+            canonicalize_amount(min_amount, field="min_amount") if min_amount is not None else None
         )
         clean_max = (
-            validate_int64(max_amount_cents, field="max_amount_cents")
-            if max_amount_cents is not None
-            else None
-        )
-        clean_currency = (
-            normalize_required_currency(currency, field="currency")
-            if currency is not None
-            else None
+            canonicalize_amount(max_amount, field="max_amount") if max_amount is not None else None
         )
     except ValueError as exc:
         raise DomainValidationError(str(exc)) from exc
 
     if clean_start is not None and clean_end is not None and clean_start > clean_end:
         raise DomainValidationError("start_date must be less than or equal to end_date")
-    if clean_min is not None and clean_max is not None and clean_min > clean_max:
-        raise DomainValidationError(
-            "min_amount_cents must be less than or equal to max_amount_cents"
-        )
+    if (
+        clean_min is not None
+        and clean_max is not None
+        and amount_to_scaled_int(clean_min) > amount_to_scaled_int(clean_max)
+    ):
+        raise DomainValidationError("min_amount must be less than or equal to max_amount")
 
     empty_out = TransactionListOut(
         items=[],
         total_count=0,
         limit=limit,
-        offset=offset,
-        totals_by_currency={},
+        offset=clean_offset,
+        totals_by_asset=[],
     )
 
     if account_id is not None and not in_int64_range(account_id):
+        return empty_out
+    if asset_id is not None and not in_int64_range(asset_id):
         return empty_out
     if category_id is not None and not in_int64_range(category_id):
         return empty_out
@@ -1478,11 +1679,11 @@ def list_transactions(
     if clean_end is not None:
         clauses.append(Transaction.date <= clean_end)
     if clean_min is not None:
-        clauses.append(Transaction.amount_cents >= clean_min)
+        clauses.append(_amount_gte_clause(Transaction.amount, clean_min))
     if clean_max is not None:
-        clauses.append(Transaction.amount_cents <= clean_max)
-    if clean_currency is not None:
-        clauses.append(Transaction.currency == clean_currency)
+        clauses.append(_amount_lte_clause(Transaction.amount, clean_max))
+    if asset_id is not None:
+        clauses.append(Transaction.asset_id == asset_id)
     if status is not None:
         clauses.append(Transaction.status == status)
     if reviewed is not None:
@@ -1573,63 +1774,22 @@ def list_transactions(
     if total_count == 0:
         return empty_out
 
-    totals_by_currency: dict[str, CurrencyTotalsOut] = {}
     if view == "leaf":
         leaf_cat = aliased(Category)
         is_excluded_expr = or_(
             Transaction.is_transfer.is_(True),
             func.coalesce(leaf_cat.exclude_from_totals, False).is_(True),
         )
-        agg_rows = session.execute(
-            select(
-                Transaction.currency,
-                func.coalesce(
-                    func.sum(case((is_excluded_expr, 0), else_=Transaction.amount_cents)), 0
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                and_(~is_excluded_expr, Transaction.amount_cents > 0),
-                                Transaction.amount_cents,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                and_(~is_excluded_expr, Transaction.amount_cents < 0),
-                                Transaction.amount_cents,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(case((is_excluded_expr, Transaction.amount_cents), else_=0)), 0
-                ),
-            )
+        leaf_totals_stmt = (
+            select(Transaction.asset_id, Transaction.amount, is_excluded_expr)
             .outerjoin(leaf_cat, Transaction.category_id == leaf_cat.id)
             .where(*clauses)
-            .group_by(Transaction.currency)
-            .order_by(Transaction.currency.asc())
-        ).all()
-        for ccy, net_c, in_c, out_c, excl_c in agg_rows:
-            totals_by_currency[str(ccy)] = CurrencyTotalsOut(
-                net_cents=int(net_c),
-                inflow_cents=int(in_c),
-                outflow_cents=int(out_c),
-                excluded_net_cents=int(excl_c),
-            )
+        )
+        totals_by_asset = _compute_totals_by_asset(session, leaf_totals_stmt)
     else:
         regular_branch = select(
-            Transaction.currency.label("currency"),
-            Transaction.amount_cents.label("amount_cents"),
+            Transaction.asset_id.label("asset_id"),
+            Transaction.amount.label("amount"),
             Transaction.is_transfer.label("is_transfer"),
             Transaction.category_id.label("category_id"),
         ).where(*clauses, Transaction.is_split_parent.is_(False))
@@ -1645,8 +1805,8 @@ def list_transactions(
         child_tx = aliased(Transaction)
         child_branch = (
             select(
-                child_tx.currency.label("currency"),
-                child_tx.amount_cents.label("amount_cents"),
+                child_tx.asset_id.label("asset_id"),
+                child_tx.amount.label("amount"),
                 child_tx.is_transfer.label("is_transfer"),
                 child_tx.category_id.label("category_id"),
             )
@@ -1672,65 +1832,23 @@ def list_transactions(
             top_leaves_sq.c.is_transfer.is_(True),
             func.coalesce(leaf_cat.exclude_from_totals, False).is_(True),
         )
-        top_agg_stmt = (
-            select(
-                top_leaves_sq.c.currency,
-                func.coalesce(
-                    func.sum(case((is_excluded_expr, 0), else_=top_leaves_sq.c.amount_cents)), 0
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                and_(~is_excluded_expr, top_leaves_sq.c.amount_cents > 0),
-                                top_leaves_sq.c.amount_cents,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                and_(~is_excluded_expr, top_leaves_sq.c.amount_cents < 0),
-                                top_leaves_sq.c.amount_cents,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(case((is_excluded_expr, top_leaves_sq.c.amount_cents), else_=0)), 0
-                ),
-            )
+        top_totals_stmt = (
+            select(top_leaves_sq.c.asset_id, top_leaves_sq.c.amount, is_excluded_expr)
             .select_from(top_leaves_sq)
             .outerjoin(leaf_cat, top_leaves_sq.c.category_id == leaf_cat.id)
         )
         if not include_excluded:
-            top_agg_stmt = top_agg_stmt.where(~is_excluded_expr)
-        top_agg_stmt = top_agg_stmt.group_by(top_leaves_sq.c.currency).order_by(
-            top_leaves_sq.c.currency.asc()
-        )
-        for ccy, net_c, in_c, out_c, excl_c in session.execute(top_agg_stmt).all():
-            totals_by_currency[str(ccy)] = CurrencyTotalsOut(
-                net_cents=int(net_c),
-                inflow_cents=int(in_c),
-                outflow_cents=int(out_c),
-                excluded_net_cents=int(excl_c),
-            )
+            top_totals_stmt = top_totals_stmt.where(~is_excluded_expr)
+        totals_by_asset = _compute_totals_by_asset(session, top_totals_stmt)
 
     if clean_offset >= total_count:
         items: list[TransactionOut] = []
     else:
-        order_primary, order_secondary = _order_by_for_sort(sort)
         page_rows = list(
             session.scalars(
                 select(Transaction)
                 .where(*clauses)
-                .order_by(order_primary, order_secondary)
+                .order_by(*_order_by_for_sort(sort))
                 .offset(clean_offset)
                 .limit(limit)
             ).all()
@@ -1742,7 +1860,7 @@ def list_transactions(
         total_count=total_count,
         limit=limit,
         offset=clean_offset,
-        totals_by_currency=totals_by_currency,
+        totals_by_asset=totals_by_asset,
     )
 
 
