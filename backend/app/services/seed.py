@@ -202,12 +202,12 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-06-01T12:00:00Z",
                         quantity="1",
-                        note="Mid-year property valuation",
+                        note="Mid-year ownership check",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="1",
-                        note="Year-end property valuation",
+                        note="Year-end ownership check",
                     ),
                 ),
             ),

@@ -9,7 +9,7 @@ from ..ledger import ledger_commit
 from ..models import Asset, AssetRate
 from ..schemas import AssetRateCreateIn, AssetRateOut, EffectiveAssetRateOut
 from ..validation import in_int64_range, normalize_reason, normalize_utc_timestamp, utc_now_iso
-from .accounts import load_asset
+from .accounts import load_asset, normalize_history_window
 from .errors import DomainValidationError, NotFoundError
 from .system import get_base_asset_id
 
@@ -25,15 +25,6 @@ def _to_rate_out(rate: AssetRate) -> AssetRateOut:
         note=rate.note,
         created_at=rate.created_at,
     )
-
-
-def _normalize_optional_timestamp(raw: str | None, *, field: str) -> str | None:
-    if raw is None:
-        return None
-    try:
-        return normalize_utc_timestamp(raw, field=field)
-    except ValueError as exc:
-        raise DomainValidationError(str(exc)) from exc
 
 
 def create_asset_rate(
@@ -80,13 +71,7 @@ def list_asset_rates(
     start: str | None = None,
     end: str | None = None,
 ) -> list[AssetRateOut]:
-    if limit < 1 or limit > 500:
-        raise DomainValidationError("limit must be between 1 and 500")
-    start_utc = _normalize_optional_timestamp(start, field="start")
-    end_utc = _normalize_optional_timestamp(end, field="end")
-    if start_utc is not None and end_utc is not None and start_utc > end_utc:
-        raise DomainValidationError("start must be less than or equal to end")
-
+    start_utc, end_utc = normalize_history_window(limit=limit, start=start, end=end)
     load_asset(session, asset_id)
     stmt = select(AssetRate).where(AssetRate.asset_id == asset_id)
     if quote_asset_id is not None:
@@ -135,7 +120,10 @@ def list_effective_asset_rates(
     session: Session, *, quote_asset_id: int | None = None, as_of: str | None = None
 ) -> list[EffectiveAssetRateOut]:
     """Latest rate per catalog asset into the quote asset, optionally as of a UTC cutoff."""
-    cutoff = _normalize_optional_timestamp(as_of, field="as_of")
+    try:
+        cutoff = normalize_utc_timestamp(as_of, field="as_of") if as_of is not None else None
+    except ValueError as exc:
+        raise DomainValidationError(str(exc)) from exc
     if quote_asset_id is None:
         quote_asset_id = get_base_asset_id(session)
     load_asset(session, quote_asset_id)

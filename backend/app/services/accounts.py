@@ -494,6 +494,22 @@ def update_holding(
     return _to_holding_out(holding)
 
 
+def normalize_history_window(
+    *, limit: int, start: str | None, end: str | None
+) -> tuple[str | None, str | None]:
+    """Validate a point-in-time history query and return its bounds as canonical UTC strings."""
+    if limit < 1 or limit > 500:
+        raise DomainValidationError("limit must be between 1 and 500")
+    try:
+        start_utc = normalize_utc_timestamp(start, field="start") if start is not None else None
+        end_utc = normalize_utc_timestamp(end, field="end") if end is not None else None
+    except ValueError as exc:
+        raise DomainValidationError(str(exc)) from exc
+    if start_utc is not None and end_utc is not None and start_utc > end_utc:
+        raise DomainValidationError("start must be less than or equal to end")
+    return start_utc, end_utc
+
+
 def list_holding_snapshots(
     session: Session,
     account_id: int,
@@ -503,17 +519,7 @@ def list_holding_snapshots(
     start: str | None = None,
     end: str | None = None,
 ) -> list[HoldingSnapshotOut]:
-    if limit < 1 or limit > 500:
-        raise DomainValidationError("limit must be between 1 and 500")
-    try:
-        start_utc = normalize_utc_timestamp(start, field="start") if start is not None else None
-        end_utc = normalize_utc_timestamp(end, field="end") if end is not None else None
-    except ValueError as exc:
-        raise DomainValidationError(str(exc)) from exc
-
-    if start_utc is not None and end_utc is not None and start_utc > end_utc:
-        raise DomainValidationError("start must be less than or equal to end")
-
+    start_utc, end_utc = normalize_history_window(limit=limit, start=start, end=end)
     _load_holding(session, account_id, holding_id)
 
     stmt = select(HoldingSnapshot).where(HoldingSnapshot.holding_id == holding_id)

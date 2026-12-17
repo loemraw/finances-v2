@@ -152,8 +152,22 @@ def _install_triggers_for_current_schema(bind: sa.Connection) -> None:
     install_ledger_triggers(bind, metadata)
 
 
+def _begin_revision_transaction(bind: sa.Connection) -> None:
+    """Run this whole revision, including Alembic's version stamp, in one SQLite transaction.
+
+    Alembic treats SQLite DDL as non-transactional, and the sqlite3 driver only opens a
+    transaction before DML, so without this each CREATE/DROP/ALTER autocommits and a failure
+    part-way leaves a half-migrated database. Alembic's per-migration commit or rollback ends the
+    transaction opened here. IMMEDIATE takes the write lock up front so the schema inspected below
+    cannot change before it is rewritten.
+    """
+    if not bind.connection.driver_connection.in_transaction:
+        bind.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def upgrade() -> None:
     bind = op.get_bind()
+    _begin_revision_transaction(bind)
 
     if "asset_rate" not in set(sa.inspect(bind).get_table_names()):
         op.create_table(
@@ -191,6 +205,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
+    _begin_revision_transaction(bind)
 
     if "asset_rate" in set(sa.inspect(bind).get_table_names()):
         op.drop_table("asset_rate")
