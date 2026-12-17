@@ -6,6 +6,7 @@ import itertools
 import re
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from decimal import Decimal, localcontext
 from typing import Any, TypeGuard
@@ -1460,7 +1461,14 @@ def test_category_groups_crud_sorting_uniqueness_archive_and_noop(
         cat_active["id"],
     ]
 
-    # Archive group -> sets archived_at, omits from default list, includes in include_archived=true
+    # Archive group, once its last active category is archived -> sets archived_at,
+    # omits from default list, includes in include_archived=true
+    assert (
+        client.patch(
+            f"/api/categories/{cat_active['id']}", json={"status": "archived"}
+        ).status_code
+        == 200
+    )
     prev_head = _head_commit_id(client)
     arch_resp = client.patch(
         f"/api/category-groups/{grp_b['id']}",
@@ -1629,6 +1637,101 @@ def test_category_groups_reject_removed_kind_and_change_nothing(
     assert client.patch(group_url, json=patch_body).status_code == 200
 
 
+def test_category_group_archives_only_without_active_categories(
+    client: httpx.Client,
+) -> None:
+    group = _create_group(client)
+    other = _create_group(client)
+    group_url = f"/api/category-groups/{group['id']}"
+    stays = _create_category(client, group["id"])
+    leaves = _create_category(client, group["id"])
+
+    def _assert_archive_refused(url: str) -> None:
+        saved = client.get(url).json()
+        prev_head = _head_commit_id(client)
+        for extra in ({}, {"name": _next_name("Refused"), "sort_order": 9}):
+            resp = client.patch(url, json={"status": "archived", **extra})
+            assert resp.status_code == 409, (extra, resp.text)
+        assert _head_commit_id(client) == prev_head
+        assert client.get(url).json() == saved
+
+    # One active category is enough, whether or not others are archived.
+    _assert_archive_refused(group_url)
+    archive_resp = client.patch(
+        f"/api/categories/{stays['id']}", json={"status": "archived"}
+    )
+    assert archive_resp.status_code == 200
+    _assert_archive_refused(group_url)
+
+    # With one category archived and the other moved out, the group can be archived.
+    move_resp = client.patch(
+        f"/api/categories/{leaves['id']}", json={"group_id": other["id"]}
+    )
+    assert move_resp.status_code == 200
+    prev_head = _head_commit_id(client)
+    group_resp = client.patch(group_url, json={"status": "archived"})
+    assert group_resp.status_code == 200, group_resp.text
+    archived = group_resp.json()
+    _assert_category_group_shape(archived)
+    assert archived["status"] == "archived"
+    assert archived["categories"] == [archive_resp.json()]
+    commit = _assert_new_commit(client, prev_head)
+    assert [p["table_name"] for p in commit["patches"]] == ["category_group"]
+
+    # Sending "archived" again changes nothing.
+    prev_head = _head_commit_id(client)
+    again_resp = client.patch(group_url, json={"status": "archived"})
+    assert again_resp.status_code == 200
+    assert again_resp.json() == archived
+    assert _head_commit_id(client) == prev_head
+
+    # The moved category now keeps its new group active.
+    _assert_archive_refused(f"/api/category-groups/{other['id']}")
+
+
+@pytest.mark.parametrize("change", ["create", "move", "reactivate"])
+def test_category_group_archive_cannot_race_with_a_new_active_category(
+    client: httpx.Client, change: str
+) -> None:
+    source = _create_group(client)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for attempt in range(12):
+            group = _create_group(client)
+            group_url = f"/api/category-groups/{group['id']}"
+            request: tuple[str, str, dict[str, Any]]
+            if change == "create":
+                body = {"group_id": group["id"], "name": _next_name("Raced")}
+                request = ("POST", "/api/categories", body)
+            else:
+                home = source if change == "move" else group
+                category = _create_category(client, home["id"])
+                category_url = f"/api/categories/{category['id']}"
+                body = {"group_id": group["id"]}
+                if change == "reactivate":
+                    body = {"status": "active"}
+                    resp = client.patch(category_url, json={"status": "archived"})
+                    assert resp.status_code == 200
+                request = ("PATCH", category_url, body)
+
+            # Take turns going first, so that both outcomes are likely.
+            calls = [("PATCH", group_url, {"status": "archived"}), request]
+            step = 1 if attempt % 2 == 0 else -1
+            futures = [
+                pool.submit(client.request, method, url, json=payload)
+                for method, url, payload in calls[::step]
+            ]
+            archive_resp, change_resp = [f.result() for f in futures][::step]
+
+            # Whichever runs second is refused.
+            statuses = (archive_resp.status_code, change_resp.status_code)
+            succeeded = 201 if change == "create" else 200
+            assert statuses in {(200, 409), (409, succeeded)}, statuses
+            final = client.get(group_url).json()
+            active = [c for c in final["categories"] if c["status"] == "active"]
+            assert final["status"] == ("archived" if statuses[0] == 200 else "active")
+            assert len(active) == (0 if statuses[0] == 200 else 1)
+
+
 # ---------------------------------------------------------------------------
 # 3. Categories CRUD, sorting, per-group uniqueness, archived group guards
 # ---------------------------------------------------------------------------
@@ -1748,7 +1851,18 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     assert moved["sort_order"] == 8
     _assert_new_commit(client, prev_head, expected_reason="Move to income")
 
-    # Archive g2 while c2_same_name is still active
+    # Archive g2, once its categories are archived
+    arch_c2 = client.patch(
+        f"/api/categories/{c2_same_name['id']}", json={"status": "archived"}
+    )
+    assert arch_c2.status_code == 200
+    assert arch_c2.json()["status"] == "archived"
+    assert (
+        client.patch(
+            f"/api/categories/{moved['id']}", json={"status": "archived"}
+        ).status_code
+        == 200
+    )
     assert (
         client.patch(
             f"/api/category-groups/{g2['id']}", json={"status": "archived"}
@@ -1794,14 +1908,7 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     )
     assert _head_commit_id(client) == prev_head
 
-    # Archiving c2_same_name inside archived g2 works, then re-activating while g2 is archived -> 409
-    arch_c2 = client.patch(
-        f"/api/categories/{c2_same_name['id']}", json={"status": "archived"}
-    )
-    assert arch_c2.status_code == 200
-    assert arch_c2.json()["status"] == "archived"
-
-    prev_head = _head_commit_id(client)
+    # Re-activating c2_same_name while g2 is archived -> 409
     reactivate_blocked = client.patch(
         f"/api/categories/{c2_same_name['id']}", json={"status": "active"}
     )
@@ -2763,6 +2870,13 @@ def test_transactions_archived_account_category_group_and_tag_guards(
     assert (
         client.patch(
             f"/api/categories/{cat_will_archive['id']}", json={"status": "archived"}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/categories/{cat_in_archived_grp['id']}",
+            json={"status": "archived"},
         ).status_code
         == 200
     )

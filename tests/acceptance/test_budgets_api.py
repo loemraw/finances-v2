@@ -301,18 +301,22 @@ def test_targets_and_report_without_a_base_asset(
         rent = _category(client, group, "Rent")
         repairs = _category(client, group, "Repairs")
         path = "/api/budgets/2025-12"
+        no_asset = {"asset_id": None}
         before = _head(client)
         assert client.get(path).status_code == 422
-        for amount in ["-700", "0"]:
+        for target in [
+            {"amount": "-700"},
+            {"amount": "0"},
+            {"amount": "0", **no_asset},
+        ]:
             response = client.put(
-                f"{path}/categories/{rent}",
-                json={"amount": amount, "applies": "onward"},
+                f"{path}/categories/{rent}", json={**target, "applies": "onward"}
             )
-            assert response.status_code == 422, amount
+            assert response.status_code == 422, target
         assert _head(client) == before
 
         # Marking a category as not budgeted needs no asset.
-        unset = _put(client, "2025-12", repairs, None, "onward")
+        unset = _put(client, "2025-12", repairs, None, "onward", **no_asset)
         assert unset == {
             "month": "2025-12",
             "category_id": repairs,
@@ -627,6 +631,52 @@ def test_invalid_target_requests_write_nothing(client: httpx.Client, base: int) 
     _assert_targets(client, cat, {"2042-01": NO_TARGET})
 
 
+def test_null_asset_id_is_the_same_as_leaving_it_out(
+    client: httpx.Client, base: int
+) -> None:
+    cat = _category(client, _group(client, "Null asset"), "Anything")
+    path = "/api/budgets/2042-02"
+    for amount, asset in [("-5", base), ("0", base), (None, None)]:
+        saved = _put(client, "2042-02", cat, amount, "this_month", asset_id=None)
+        expected = _target(amount, asset, "this_month")
+        assert saved == {"month": "2042-02", "category_id": cat, **expected}
+        before = _head(client)
+        entry = {"category_id": cat, "amount": amount, "applies": "this_month"}
+        for target in [entry, {**entry, "asset_id": None}]:
+            response = client.put(f"{path}/targets", json={"targets": [target]})
+            assert _ok(response) == [saved]
+        assert _put(client, "2042-02", cat, amount, "this_month") == saved
+        assert _head(client) == before
+
+
+def test_reasons_are_trimmed_and_limited_on_every_write(client: httpx.Client) -> None:
+    cat = _category(client, _group(client, "Reasons"), "Explained")
+    account = _account(client, "Explained card")
+    month = "/api/budgets/2042-03"
+    target = {"amount": "-5", "applies": "this_month"}
+    later = {"category_id": cat, "amount": "-6", "applies": "onward"}
+    long = "r" * 200
+
+    def send(method: str, url: str, body: dict[str, Any], reason: str) -> int:
+        fields = {**body, "reason": reason}
+        sent = {"params": fields} if method == "DELETE" else {"json": fields}
+        return client.request(method, url, **sent).status_code
+
+    for method, url, body in [
+        ("PUT", f"{month}/categories/{cat}", target),
+        ("DELETE", f"{month}/categories/{cat}/override", {}),
+        ("PUT", f"{month}/targets", {"targets": [later]}),
+        ("PUT", f"{SETTINGS}/{account}", {"included": False}),
+    ]:
+        before = _head(client)
+        for reason in ["", " \t ", long + "r"]:
+            assert send(method, url, body, reason) == 422, (method, url, reason)
+        assert _head(client) == before
+        # Each request is a real change, so a rejected one left it to be made.
+        assert send(method, url, body, f"  {long}  ") in {200, 204}, (method, url)
+        _patches(client, before, long)
+
+
 def test_bulk_request_order_single_commit_and_noop(
     client: httpx.Client, base: int
 ) -> None:
@@ -737,11 +787,12 @@ def test_bulk_fails_as_a_whole(client: httpx.Client, base: int) -> None:
     _assert_targets(client, pool, {"2046-03": NO_TARGET})
 
 
-def test_archived_category_or_group_rejects_targets(client: httpx.Client) -> None:
+def test_archived_category_rejects_targets(client: httpx.Client) -> None:
     archived = _category(client, _group(client, "Pets"), "Grooming")
     group = _group(client, "Books")
     in_archived_group = _category(client, group, "Textbooks")
-    _set_status(client, "categories", archived, "archived")
+    for category in [archived, in_archived_group]:
+        _set_status(client, "categories", category, "archived")
     _set_status(client, "category-groups", group, "archived")
     before = _head(client)
     for category in [archived, in_archived_group]:
@@ -755,6 +806,34 @@ def test_archived_category_or_group_rejects_targets(client: httpx.Client) -> Non
                     f"/api/budgets/{month}/categories/{category}", json=payload
                 )
                 assert response.status_code == 409, response.text
+    assert _head(client) == before
+
+
+def test_reverting_an_override_does_not_check_the_category(
+    client: httpx.Client, base: int, this_month: str
+) -> None:
+    earlier, last = _shift(this_month, -2), _shift(this_month, -1)
+    group = _group(client, "Closed shop")
+    cats = [_category(client, group, "Stock")]
+    cats.append(_category(client, _group(client, "Old shop"), "Stock"))
+    for cat in cats:
+        _put(client, earlier, cat, "-100", "onward")
+        _put(client, earlier, cat, "-30", "this_month")
+        _put(client, last, cat, "-80", "this_month")
+        _set_status(client, "categories", cat, "archived")
+    _set_status(client, "category-groups", group, "archived")
+    for cat in cats:
+        before = _head(client)
+        _revert(client, last, cat, reason="Drop override")
+        patches = _patches(client, before, "Drop override")
+        assert _changes(patches, cat) == [("delete", last, "this_month", "-80")]
+        baseline = _target("-100", base, "onward", earlier)
+        override = _target("-30", base, "this_month", earlier)
+        _assert_targets(client, cat, {earlier: override, last: baseline})
+
+    before = _head(client)
+    for cat in [*cats, MISSING_ID]:
+        _revert(client, last, cat)
     assert _head(client) == before
 
 
@@ -910,7 +989,7 @@ def test_stop_month_depends_only_on_counted_transactions(
     excluded = _account(client, "Ignored card")
     _ok(client.put(f"{SETTINGS}/{excluded}", json={"included": False}))
     group = _group(client, "Stop month")
-    names = ["Deleted", "Excluded", "Split", "Next", "Child", "Unrated"]
+    names = ["Deleted", "Excluded", "Split", "Next", "Child", "Unrated", "Zero"]
     cats = {name: _category(client, group, name) for name in names}
 
     _delete_tx(client, _tx(client, account, today, "-1", cats["Deleted"]))
@@ -925,9 +1004,10 @@ def test_stop_month_depends_only_on_counted_transactions(
     _tx(client, account, f"{following}-01", "-4", cats["Next"])
     unrated = _asset(client, "Unrated stop month asset")
     _tx(client, account, today, "-1", cats["Unrated"], asset_id=unrated)
+    _tx(client, account, today, "0", cats["Zero"])
 
     for name, cat in cats.items():
-        counted = name in {"Child", "Unrated"}
+        counted = name in {"Child", "Unrated", "Zero"}
         stop = following if counted else this_month
         # A plan to net zero is stopped like any other target.
         _put(client, last, cat, "0", "onward")
@@ -1003,62 +1083,43 @@ def test_archiving_without_a_running_budget(
         _assert_targets(client, cat, expected)
 
 
-def test_archiving_group_stops_each_category_in_its_own_month(
+def test_archiving_group_never_changes_a_budget(
     client: httpx.Client, base: int, this_month: str
 ) -> None:
-    last, following, after = [_shift(this_month, offset) for offset in [-1, 1, 2]]
+    last, following = _shift(this_month, -1), _shift(this_month, 1)
+    months = [last, this_month, following]
     group = _group(client, "Second home")
     used = _category(client, group, "Utilities")
     unused = _category(client, group, "Rent received")
-    plain = _category(client, group, "Furniture")
-    outside = _category(client, _group(client, "First home"), "Utilities")
     account = _account(client, "Home card")
-    _tx(client, account, f"{this_month}-01", "-20", used)
-    _tx(client, account, f"{this_month}-01", "-2", plain)
+    paid = _tx(client, account, f"{this_month}-01", "-20", used)
     _put(client, last, used, "-100", "onward")
-    _put(client, after, used, "-40", "this_month")
     _put(client, last, unused, "3000", "onward")
-    _put(client, this_month, unused, "2500", "this_month")
-    _put(client, last, outside, "-5", "onward")
 
-    patches = _set_status(client, "category-groups", group, "archived")
-    assert _changes(patches, used) == [
-        ("delete", after, "this_month", "-40"),
-        ("insert", following, "onward", None),
-    ]
-    assert _changes(patches, unused) == [
-        ("delete", this_month, "this_month", "2500"),
-        ("insert", this_month, "onward", None),
-    ]
-    assert len(patches) == 5
-    previous = _rows(_month(client, last))
-    assert _amounts(previous[used]) == ("-100", "0", "100")
-    assert _amounts(previous[unused]) == ("3000", "0", "-3000")
-    assert plain not in previous
-    current = _rows(_month(client, this_month))
-    assert _amounts(current[used]) == ("-100", "-20", "80")
-    assert _amounts(current[plain]) == ("0", "-2", "-2")
-    assert unused not in current
-    for month in [following, after]:
-        rows = _rows(_month(client, month))
-        assert {used, unused, plain}.isdisjoint(rows)
-        assert rows[outside]["planned"] == "-5"
+    def reports() -> list[dict[str, Any]]:
+        return [_month(client, month) for month in months]
 
-    assert len(_set_status(client, "category-groups", group, "active")) == 1
-    _assert_targets(
-        client,
-        used,
-        {
-            this_month: _target("-100", base, "onward", last),
-            after: _target(None, None, "onward", following),
-        },
-    )
-    stopped = _target(None, None, "onward", this_month)
-    _assert_targets(client, unused, {this_month: stopped, after: stopped})
-    _assert_targets(client, plain, {this_month: NO_TARGET})
-    _put(client, this_month, unused, "2000", "onward")
-    resumed = _target("2000", base, "onward", this_month)
-    _assert_targets(client, unused, {this_month: resumed, after: resumed})
+    # An active category keeps its group, and so its budget, from being archived.
+    _set_status(client, "categories", unused, "archived")
+    before, planned = _head(client), reports()
+    refused = client.patch(f"/api/category-groups/{group}", json={"status": "archived"})
+    assert refused.status_code == 409, refused.text
+    assert _head(client) == before
+    assert reports() == planned
+
+    # `used` stops next month. Without its transaction it would stop this month, but
+    # archiving the group does not look at it again.
+    _set_status(client, "categories", used, "archived")
+    _delete_tx(client, paid)
+    planned = reports()
+    assert _amounts(_rows(planned[1])[used]) == ("-100", "0", "100")
+    for status in ["archived", "active"]:
+        assert len(_set_status(client, "category-groups", group, status)) == 1
+        assert reports() == planned
+    _set_status(client, "categories", used, "active")
+    kept = _target("-100", base, "onward", last)
+    stopped = _target(None, None, "onward", following)
+    _assert_targets(client, used, {last: kept, this_month: kept, following: stopped})
 
 
 def test_concurrent_target_write_never_survives_archiving(
@@ -1283,9 +1344,9 @@ def test_archived_categories_listed_only_with_a_target_or_counted_transaction(
     active = _month(client, month)
     assert everything <= set(_rows(active))
 
-    # Archive the first group's categories one by one, and the second as a group.
-    for first, _ in cats.values():
-        _set_status(client, "categories", first, "archived")
+    # One group stays active with its archived categories, the other is archived too.
+    for cat in everything:
+        _set_status(client, "categories", cat, "archived")
     _set_status(client, "category-groups", groups[1], "archived")
     report = _month(client, month)
     rows = _rows(report)
@@ -1377,9 +1438,10 @@ def test_account_settings_list_changes_and_errors(client: httpx.Client) -> None:
         _ok(client.patch(f"/api/accounts/{account}", json={"status": "archived"}))
     assert listed() == [(first, names[first], True)]
     before = _head(client)
-    for account, included in [(second, True), (third, False)]:
-        response = client.put(f"{SETTINGS}/{account}", json={"included": included})
-        assert response.status_code == 409, response.text
+    for account in [second, third]:
+        for included in [True, False]:
+            response = client.put(f"{SETTINGS}/{account}", json={"included": included})
+            assert response.status_code == 409, (account, included)
     assert _head(client) == before
     for account in [second, third]:
         _ok(client.patch(f"/api/accounts/{account}", json={"status": "active"}))
@@ -1388,6 +1450,21 @@ def test_account_settings_list_changes_and_errors(client: httpx.Client) -> None:
         (second, names[second], False),
         (third, names[third], True),
     ]
+
+
+def test_account_settings_are_ordered_like_funds(client: httpx.Client) -> None:
+    names = ["order b", "Order a", "ORDER C", "Order a", "order A"]
+    accounts = {_account(client, name) for name in names}
+    budgets, funds = [
+        [
+            row["account_id"]
+            for row in _ok(client.get(path))
+            if row["account_id"] in accounts
+        ]
+        for path in [SETTINGS, "/api/funds/settings/accounts"]
+    ]
+    assert set(budgets) == accounts
+    assert budgets == funds
 
 
 def test_excluded_accounts_leave_the_report_and_archived_ones_stay(
@@ -1668,6 +1745,29 @@ def test_missing_rates_count_as_zero_and_are_listed(
     unrated = _rows(_month(client, month, idle))
     assert _valuation(unrated[complete]) == (False, [base], [])
     assert _valuation(unrated[zero]) == (True, [], [])
+
+
+def test_zero_transactions_need_no_rate_but_still_count(client: httpx.Client) -> None:
+    account = _account(client, "Waived fees")
+    unrated = _asset(client, "Unrated fees")
+    group = _group(client, "Fees")
+    active, archived = [_category(client, group, name) for name in ["Bank", "Broker"]]
+    day = "2018-04-05"
+    for asset in [unrated, _unknown_asset(client)]:
+        for cat in [active, archived, None]:
+            _tx(client, account, day, "0", cat, asset_id=asset)
+    _tx(client, account, day, "-5", active)
+    report = _month(client, "2018-04")
+    rows = _rows(report)
+    assert _amounts(rows[active]) == ("0", "-5", "-5")
+    assert _amounts(rows[archived]) == ("0", "0", "0")
+    for cat in [active, archived]:
+        assert _valuation(rows[cat]) == (True, [], [])
+    assert report["summary"] == _summary(
+        outflow="-5", net="-5", outflow_difference="-5"
+    )
+    _set_status(client, "categories", archived, "archived")
+    assert _month(client, "2018-04") == report
 
 
 def test_unknown_asset_counts_as_zero_and_is_listed_separately(
