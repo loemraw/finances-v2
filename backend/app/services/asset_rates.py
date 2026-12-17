@@ -30,7 +30,12 @@ def _to_rate_out(rate: AssetRate) -> AssetRateOut:
 def create_asset_rate(
     session: Session, asset_id: int, payload: AssetRateCreateIn, *, actor: str = "user"
 ) -> AssetRateOut:
-    load_asset(session, asset_id)
+    load_asset(
+        session,
+        asset_id,
+        allow_unknown=False,
+        unknown_error="Cannot record exchange rates for the system unknown placeholder asset",
+    )
     quote_asset_id = (
         payload.quote_asset_id if payload.quote_asset_id is not None else get_base_asset_id(session)
     )
@@ -38,7 +43,12 @@ def create_asset_rate(
         raise DomainValidationError(
             f"Asset {asset_id} cannot be quoted in itself (its implicit rate is 1)"
         )
-    load_asset(session, quote_asset_id)
+    load_asset(
+        session,
+        quote_asset_id,
+        allow_unknown=False,
+        unknown_error="Cannot quote exchange rates in the system unknown placeholder asset",
+    )
 
     now = utc_now_iso()
     with ledger_commit(
@@ -126,7 +136,12 @@ def list_effective_asset_rates(
         raise DomainValidationError(str(exc)) from exc
     if quote_asset_id is None:
         quote_asset_id = get_base_asset_id(session)
-    load_asset(session, quote_asset_id)
+    load_asset(
+        session,
+        quote_asset_id,
+        allow_unknown=False,
+        unknown_error="quote_asset_id cannot be the system unknown placeholder asset",
+    )
 
     recency = (
         func.row_number()
@@ -148,7 +163,11 @@ def list_effective_asset_rates(
     latest_by_asset = {r.asset_id: r for r in latest_rows}
 
     out: list[EffectiveAssetRateOut] = []
-    for asset_id in session.scalars(select(Asset.id).order_by(Asset.name.asc(), Asset.id.asc())):
+    for asset_id in session.scalars(
+        select(Asset.id)
+        .where(Asset.is_unknown.is_(False))
+        .order_by(Asset.name.asc(), Asset.id.asc())
+    ):
         if asset_id == quote_asset_id:
             out.append(
                 EffectiveAssetRateOut(

@@ -24,9 +24,7 @@ from app.ledger import (
     verify_ledger_triggers,
 )
 from app.models import Asset, Transaction
-from app.schemas import TransactionUpdateIn
 from app.services.transaction_history import get_transaction_history
-from app.services.transactions import update_transaction
 from app.validation import MIN_INT64
 from sqlalchemy import (
     Connection,
@@ -685,17 +683,21 @@ def test_0005_upgrades_populated_0004_preserves_history_and_enforces_triggers(
             assert mig_commit.parent_id == head_before
 
             # Existing USD & EUR reused; missing GBP & JPY created with name == symbol == code.
-            assets = session.scalars(select(Asset).order_by(Asset.id)).all()
-            assets_by_symbol = {a.symbol: a for a in assets if a.symbol is not None}
-            assert assets_by_symbol["USD"].id == 1
-            assert assets_by_symbol["USD"].name == "US Dollar"
-            assert assets_by_symbol["EUR"].id == 2
-            assert assets_by_symbol["EUR"].name == "Euro"
-            assert assets_by_symbol["GBP"].name == "GBP"
+            assets = session.execute(
+                text("SELECT id, name, symbol FROM asset ORDER BY id")
+            ).all()
+            assets_by_symbol = {
+                row.symbol: (row.id, row.name)
+                for row in assets
+                if row.symbol is not None
+            }
+            assert assets_by_symbol["USD"] == (1, "US Dollar")
+            assert assets_by_symbol["EUR"] == (2, "Euro")
+            assert assets_by_symbol["GBP"][1] == "GBP"
             assert (
-                assets_by_symbol["GBP"].id != 3
+                assets_by_symbol["GBP"][0] != 3
             )  # did not collide with symbol=None "GBP"
-            assert assets_by_symbol["JPY"].name == "JPY"
+            assert assets_by_symbol["JPY"][1] == "JPY"
             assert len(assets) == 5
 
             # Verify every transaction's converted asset_id, exact amount, and unchanged timestamps.
@@ -707,20 +709,20 @@ def test_0005_upgrades_populated_0004_preserves_history_and_enforces_triggers(
             }
             assert len(txs) == 14
             expected_conversions = {
-                1: (assets_by_symbol["EUR"].id, "-14.75"),
-                2: (assets_by_symbol["EUR"].id, "-48.5"),
-                3: (assets_by_symbol["JPY"].id, "-5"),
-                4: (assets_by_symbol["GBP"].id, "-100"),
-                5: (assets_by_symbol["GBP"].id, "-60.05"),
-                6: (assets_by_symbol["GBP"].id, "-39.95"),
-                7: (assets_by_symbol["GBP"].id, "-40"),
-                8: (assets_by_symbol["USD"].id, "-250"),
-                9: (assets_by_symbol["USD"].id, "250"),
-                10: (assets_by_symbol["USD"].id, "0"),
-                11: (assets_by_symbol["USD"].id, "0.05"),
-                12: (assets_by_symbol["EUR"].id, "-2"),
-                13: (assets_by_symbol["EUR"].id, "-2"),
-                14: (assets_by_symbol["USD"].id, "-92233720368547758.08"),
+                1: (assets_by_symbol["EUR"][0], "-14.75"),
+                2: (assets_by_symbol["EUR"][0], "-48.5"),
+                3: (assets_by_symbol["JPY"][0], "-5"),
+                4: (assets_by_symbol["GBP"][0], "-100"),
+                5: (assets_by_symbol["GBP"][0], "-60.05"),
+                6: (assets_by_symbol["GBP"][0], "-39.95"),
+                7: (assets_by_symbol["GBP"][0], "-40"),
+                8: (assets_by_symbol["USD"][0], "-250"),
+                9: (assets_by_symbol["USD"][0], "250"),
+                10: (assets_by_symbol["USD"][0], "0"),
+                11: (assets_by_symbol["USD"][0], "0.05"),
+                12: (assets_by_symbol["EUR"][0], "-2"),
+                13: (assets_by_symbol["EUR"][0], "-2"),
+                14: (assets_by_symbol["USD"][0], "-92233720368547758.08"),
             }
             for tx_id, (exp_asset_id, exp_amount) in expected_conversions.items():
                 tx = txs[tx_id]
@@ -755,7 +757,7 @@ def test_0005_upgrades_populated_0004_preserves_history_and_enforces_triggers(
             mig_change = hist_1[0].changes[0]
             assert mig_change.kind == "transaction"
             assert mig_change.fields["asset_id"].old is None
-            assert mig_change.fields["asset_id"].new == assets_by_symbol["EUR"].id
+            assert mig_change.fields["asset_id"].new == assets_by_symbol["EUR"][0]
             assert mig_change.fields["asset_id"].old_label is None
             assert mig_change.fields["asset_id"].new_label == "Euro"
             assert mig_change.fields["amount"].old is None
@@ -780,7 +782,7 @@ def test_0005_upgrades_populated_0004_preserves_history_and_enforces_triggers(
             assert migrated_ids_4 == {4, 5, 6, 7}
             for ch in mig_entry_4.changes:
                 assert ch.kind == "transaction"
-                assert ch.fields["asset_id"].new == assets_by_symbol["GBP"].id
+                assert ch.fields["asset_id"].new == assets_by_symbol["GBP"][0]
                 assert ch.fields["asset_id"].new_label == "GBP"
 
             # History on deleted tx #3 shows migration commit with "JPY" label.
@@ -800,17 +802,14 @@ def test_0005_upgrades_populated_0004_preserves_history_and_enforces_triggers(
             session.rollback()
 
             # Tracked post-migration update works, records 19-column snapshot, and shows up in history.
-            updated = update_transaction(
-                session,
-                1,
-                TransactionUpdateIn(
-                    asset_id=assets_by_symbol["USD"].id,
-                    amount="-16.25",
-                    reason="Post-migration edit",
-                ),
-            )
-            assert updated.asset_id == assets_by_symbol["USD"].id
-            assert updated.amount == "-16.25"
+            with ledger_commit(session, actor="user", reason="Post-migration edit"):
+                tx_1 = session.get(Transaction, 1)
+                assert tx_1 is not None
+                tx_1.asset_id = assets_by_symbol["USD"][0]
+                tx_1.amount = "-16.25"
+                tx_1.updated_at = T3
+            assert tx_1.asset_id == assets_by_symbol["USD"][0]
+            assert tx_1.amount == "-16.25"
             latest_after = json.loads(
                 session.scalars(
                     select(LedgerPatch.after_json)
@@ -821,7 +820,7 @@ def test_0005_upgrades_populated_0004_preserves_history_and_enforces_triggers(
                 or "{}"
             )
             assert set(latest_after) == set(_columns(_TX_COLUMNS))
-            assert latest_after["asset_id"] == assets_by_symbol["USD"].id
+            assert latest_after["asset_id"] == assets_by_symbol["USD"][0]
             assert latest_after["amount"] == "-16.25"
 
             post_hist_1 = get_transaction_history(session, 1)
@@ -1017,14 +1016,13 @@ def test_0005_downgrade_and_reupgrade_roundtrip(
                 session, actor="test", reason="Add non-ISO asset transactions"
             ),
         ):
-            usdt = Asset(
-                name="Tether",
-                symbol="USDT",
-                created_at=T3,
-                updated_at=T3,
-            )
-            session.add(usdt)
-            session.flush()
+            usdt_id = session.execute(
+                text(
+                    "INSERT INTO asset (name, symbol, created_at, updated_at) "
+                    "VALUES (:name, :symbol, :t, :t) RETURNING id"
+                ),
+                {"name": "Tether", "symbol": "USDT", "t": T3},
+            ).scalar_one()
             tx_no_sym = Transaction(
                 account_id=1,
                 date="2026-12-01",
@@ -1037,7 +1035,7 @@ def test_0005_downgrade_and_reupgrade_roundtrip(
             tx_usdt = Transaction(
                 account_id=1,
                 date="2026-12-02",
-                asset_id=usdt.id,
+                asset_id=usdt_id,
                 amount="25.5",
                 payee="Four-Letter Symbol Asset",
                 created_at=T3,

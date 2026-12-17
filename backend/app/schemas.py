@@ -187,9 +187,16 @@ class AssetOut(BaseModel):
     id: int
     name: str
     symbol: str | None
+    is_unknown: bool
     notes: str | None
     created_at: str
     updated_at: str
+
+
+class UnknownAssetEnsureIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: ReasonStr = "Ensure unknown currency asset"
 
 
 class AssetCreateIn(BaseModel):
@@ -294,8 +301,15 @@ class HoldingCreateIn(InitialHoldingIn):
 class HoldingUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    asset_id: StrictInt | None = None
     notes: OptionalNotesStr = None
     reason: ReasonStr = "Update holding"
+
+    @model_validator(mode="after")
+    def _reject_null_non_nullable(self) -> HoldingUpdateIn:
+        if "asset_id" in self.model_fields_set and self.asset_id is None:
+            raise ValueError("asset_id cannot be null")
+        return self
 
 
 class AccountOut(BaseModel):
@@ -915,6 +929,7 @@ class BasketOut(BaseModel):
     valued_total: str
     is_valuation_complete: bool
     missing_rate_asset_ids: list[int]
+    unknown_asset_ids: list[int]
 
 
 class EvaluatedNodeOut(BasketOut):

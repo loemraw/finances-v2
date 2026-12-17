@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -10,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,11 +22,26 @@ class Asset(Base):
     """Universal catalog entry for anything that can be held (currency, ETF, property, etc.)."""
 
     __tablename__ = "asset"
-    __table_args__ = (UniqueConstraint("symbol", name="uq_asset_symbol"),)
+    __table_args__ = (
+        UniqueConstraint("symbol", name="uq_asset_symbol"),
+        CheckConstraint(
+            "NOT (is_unknown = 1 AND symbol IS NOT NULL)",
+            name="ck_asset_unknown_no_symbol",
+        ),
+        Index(
+            "uq_asset_single_unknown",
+            "is_unknown",
+            unique=True,
+            sqlite_where=text("is_unknown = 1"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    is_unknown: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False)

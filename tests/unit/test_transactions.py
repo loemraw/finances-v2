@@ -3350,3 +3350,70 @@ def test_50k_transactions_listing_filters_sorting_and_exact_totals(
         assert f_body["total_count"] == 2
         assert [i["amount"] for i in f_body["items"]] == ["9", "10"]
         assert _totals_map(f_body)[usd["id"]]["net"] == "19"
+
+
+def test_transactions_accept_unknown_asset_and_surface_is_unknown(
+    api_client: SyncAsgiClient,
+) -> None:
+    usd = api_client.post(
+        "/api/assets", json={"name": "US Dollar", "symbol": "USD"}
+    ).json()
+    unknown = api_client.post("/api/assets/unknown").json()
+    acct1 = api_client.post("/api/accounts", json={"name": "Checking"}).json()
+    acct2 = api_client.post("/api/accounts", json={"name": "Savings"}).json()
+
+    # POST /api/transactions accepts unknown asset and surfaces asset.is_unknown == True.
+    created_resp = api_client.post(
+        "/api/transactions",
+        json={
+            "account_id": acct1["id"],
+            "date": "2026-12-15",
+            "asset_id": unknown["id"],
+            "amount": "-42.50",
+            "payee": "Mystery Merchant",
+        },
+    )
+    assert created_resp.status_code == 201
+    created = created_resp.json()
+    assert created["asset_id"] == unknown["id"]
+    assert created["asset"] == unknown
+    assert created["asset"]["is_unknown"] is True
+
+    # Paired transfer with unknown asset surfaces asset.is_unknown on both transaction and counterpart.
+    transfer_resp = api_client.post(
+        "/api/transactions",
+        json={
+            "account_id": acct1["id"],
+            "transfer_account_id": acct2["id"],
+            "date": "2026-12-16",
+            "asset_id": unknown["id"],
+            "amount": "-100",
+        },
+    )
+    assert transfer_resp.status_code == 201
+    transfer = transfer_resp.json()
+    assert transfer["asset"]["is_unknown"] is True
+    assert transfer["transfer_counterpart"]["asset"]["is_unknown"] is True
+
+    # GET /api/transactions totals_by_asset includes asset.is_unknown == True.
+    listed = api_client.get("/api/transactions").json()
+    by_asset = {t["asset_id"]: t for t in listed["totals_by_asset"]}
+    assert by_asset[unknown["id"]]["asset"]["is_unknown"] is True
+    assert by_asset[unknown["id"]]["net"] == "-42.5"
+
+    # PATCH /api/transactions/{id} can reassign from unknown -> USD and back -> unknown.
+    patched_usd = api_client.patch(
+        f"/api/transactions/{created['id']}",
+        json={"asset_id": usd["id"], "reason": "Identify USD"},
+    )
+    assert patched_usd.status_code == 200
+    assert patched_usd.json()["asset"] == usd
+    assert patched_usd.json()["asset"]["is_unknown"] is False
+
+    patched_back = api_client.patch(
+        f"/api/transactions/{created['id']}",
+        json={"asset_id": unknown["id"], "reason": "Revert to unknown"},
+    )
+    assert patched_back.status_code == 200
+    assert patched_back.json()["asset"] == unknown
+    assert patched_back.json()["asset"]["is_unknown"] is True

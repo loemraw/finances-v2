@@ -231,6 +231,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assets/unknown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ensure Unknown Asset */
+        post: operations["ensure_unknown_asset_api_assets_unknown_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assets/{asset_id}": {
         parameters: {
             query?: never;
@@ -936,6 +953,8 @@ export interface components {
             created_at: string;
             /** Id */
             id: number;
+            /** Is Unknown */
+            is_unknown: boolean;
             /** Name */
             name: string;
             /** Notes */
@@ -1194,6 +1213,8 @@ export interface components {
             missing_rate_asset_ids: number[];
             /** Shortfall Quantity */
             shortfall_quantity: string | null;
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
             /** Valued Total */
             valued_total: string;
         };
@@ -1209,6 +1230,8 @@ export interface components {
             is_valuation_complete: boolean;
             /** Missing Rate Asset Ids */
             missing_rate_asset_ids: number[];
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
             /** Valued Total */
             valued_total: string;
         };
@@ -1370,6 +1393,8 @@ export interface components {
         };
         /** HoldingUpdateIn */
         HoldingUpdateIn: {
+            /** Asset Id */
+            asset_id?: number | null;
             /** Notes */
             notes?: string | null;
             /**
@@ -1838,6 +1863,8 @@ export interface components {
             missing_rate_asset_ids: number[];
             /** Sources */
             sources: components["schemas"]["UnallocatedSourceOut"][];
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
             /** Valued Total */
             valued_total: string;
         };
@@ -1851,6 +1878,14 @@ export interface components {
             source_account_id: number | null;
             /** Source Pool Id */
             source_pool_id: number | null;
+        };
+        /** UnknownAssetEnsureIn */
+        UnknownAssetEnsureIn: {
+            /**
+             * Reason
+             * @default Ensure unknown currency asset
+             */
+            reason: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -2448,7 +2483,9 @@ export interface operations {
     };
     list_assets_api_assets_get: {
         parameters: {
-            query?: never;
+            query?: {
+                include_unknown?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2462,6 +2499,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AssetOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2479,6 +2525,48 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ensure_unknown_asset_api_assets_unknown_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["UnknownAssetEnsureIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Existing unknown placeholder asset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetOut"];
+                };
+            };
             /** @description Successful Response */
             201: {
                 headers: {
