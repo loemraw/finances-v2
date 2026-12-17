@@ -20,13 +20,11 @@ from ..models import (
 )
 from ..money import MAX_DECIMAL_FRACTIONAL_DIGITS
 from ..validation import normalize_utc_timestamp
-from .accounts import load_asset
+from .asset_rates import Rates, resolve_quote_asset, resolve_rate
 from .errors import DomainValidationError
 from .funds import list_nodes, pool_order
-from .system import get_base_asset_id
 
 type Basket = dict[int, Decimal]
-type Rates = dict[tuple[int, int], Decimal]
 ZERO = Decimal(0)
 UNIT = Decimal("1e-18")
 
@@ -149,20 +147,6 @@ def _rates(db: Session, cutoff: str | None, quote: int, base: int | None) -> Rat
     return {(r.asset_id, r.quote_asset_id): Decimal(r.rate) for r in db.scalars(stmt)}
 
 
-def resolve_rate(asset: int, quote: int, base: int | None, rates: Rates) -> Decimal | None:
-    if asset == quote:
-        return Decimal(1)
-    if (asset, quote) in rates:
-        return rates[asset, quote]
-    if base is None:
-        return None
-    numerator = Decimal(1) if asset == base else rates.get((asset, base))
-    denominator = rates.get((quote, base), ZERO)
-    if numerator is None or denominator <= 0:
-        return None
-    return numerator / denominator
-
-
 def value(
     basket: Basket,
     quote: int,
@@ -222,20 +206,7 @@ def _evaluate_snapshot(
         cutoff = normalize_utc_timestamp(as_of, field="as_of") if as_of is not None else None
     except ValueError as exc:
         raise DomainValidationError(str(exc)) from exc
-    try:
-        base: int | None = get_base_asset_id(db)
-    except DomainValidationError:
-        if quote_asset_id is None:
-            raise
-        base = None
-    quote = base if quote_asset_id is None else quote_asset_id
-    assert quote is not None
-    load_asset(
-        db,
-        quote,
-        allow_unknown=False,
-        unknown_error="quote_asset_id cannot be the system unknown placeholder asset",
-    )
+    quote, base = resolve_quote_asset(db, quote_asset_id)
     unknown_assets = frozenset(db.scalars(select(Asset.id).where(Asset.is_unknown.is_(True))))
     accounts = _accounts(db, cutoff)
     pools: dict[int, Basket] = {p.id: {} for p in list_nodes(db, AllocationPool)}

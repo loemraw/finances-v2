@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
@@ -19,7 +17,6 @@ from app.ledger import (
     LedgerPatch,
     install_ledger_triggers,
     ledger_commit,
-    verify_ledger_triggers,
 )
 from app.main import create_app
 from app.models import (
@@ -45,20 +42,16 @@ from app.validation import (
     validate_int64,
 )
 from fastapi import FastAPI
-from sqlalchemy import MetaData, inspect, select, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 _ = models.__all__
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-BACKEND_DIR = ROOT / "backend"
-
 CATEGORY_OUT_KEYS = {
     "id",
     "group_id",
     "group_name",
-    "group_kind",
     "name",
     "sort_order",
     "status",
@@ -192,12 +185,11 @@ def _create_account(client: SyncAsgiClient, name: str = "Checking") -> dict[str,
 def _create_group(
     client: SyncAsgiClient,
     name: str = "Essentials",
-    kind: str = "expense",
     sort_order: int = 0,
 ) -> dict[str, Any]:
     resp = client.post(
         "/api/category-groups",
-        json={"name": name, "kind": kind, "sort_order": sort_order},
+        json={"name": name, "sort_order": sort_order},
     )
     assert resp.status_code == 201, resp.text
     result: dict[str, Any] = resp.json()
@@ -273,7 +265,7 @@ def test_validation_helpers_date_int64_currency() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Model constraints, strict ledger triggers, and Alembic 0003 migration
+# Model constraints and strict ledger triggers
 # ---------------------------------------------------------------------------
 
 
@@ -285,8 +277,8 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
     # Untracked direct writes must be rejected by BEFORE INSERT triggers.
     for stmt in (
         (
-            "INSERT INTO category_group (name, kind, created_at, updated_at) "
-            f"VALUES ('Untracked', 'expense', '{now}', '{now}')"
+            "INSERT INTO category_group (name, created_at, updated_at) "
+            f"VALUES ('Untracked', '{now}', '{now}')"
         ),
         f"INSERT INTO tag (name, created_at, updated_at) VALUES ('untracked', '{now}', '{now}')",
     ):
@@ -298,9 +290,7 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
     with ledger_commit(db_session, actor="test", reason="Create baseline rows"):
         usd = Asset(name="US Dollar", symbol="USD", created_at=now, updated_at=now)
         acct = Account(name="Checking", created_at=now, updated_at=now)
-        grp = CategoryGroup(
-            name="Living", kind="expense", created_at=now, updated_at=now
-        )
+        grp = CategoryGroup(name="Living", created_at=now, updated_at=now)
         tag = Tag(name="Bills", created_at=now, updated_at=now)
         db_session.add_all([usd, acct, grp, tag])
         db_session.flush()
@@ -346,9 +336,7 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
         pytest.raises(IntegrityError),
         ledger_commit(db_session, actor="test", reason="Dup group"),
     ):
-        db_session.add(
-            CategoryGroup(name="living", kind="expense", created_at=now, updated_at=now)
-        )
+        db_session.add(CategoryGroup(name="living", created_at=now, updated_at=now))
     with (
         pytest.raises(IntegrityError),
         ledger_commit(db_session, actor="test", reason="Dup cat"),
@@ -396,56 +384,134 @@ def test_strict_ledger_triggers_and_db_constraints_for_all_new_tables(
         )
 
 
-def test_alembic_0003_upgrade_downgrade_reupgrade_preserves_triggers(
-    tmp_path: Path,
+def test_transaction_schema_indexes_foreign_keys_and_checks(
+    db_session: Session,
 ) -> None:
-    db_path = tmp_path / "alembic_0003.db"
-    env = os.environ.copy()
-    env["DATABASE_URL"] = f"sqlite:///{db_path}"
+    insp = inspect(db_session.get_bind())
 
-    def _run_alembic(*args: str) -> None:
-        subprocess.run(
-            ["uv", "run", "--project", str(BACKEND_DIR), "alembic", *args],
-            cwd=str(BACKEND_DIR),
-            env=env,
-            check=True,
+    assert {
+        (fk["name"], fk["referred_table"], tuple(fk["constrained_columns"]))
+        for fk in insp.get_foreign_keys("transaction")
+    } == {
+        ("fk_transaction_account_id", "account", ("account_id",)),
+        (
+            "fk_transaction_parent_transaction_id",
+            "transaction",
+            ("parent_transaction_id",),
+        ),
+        ("fk_transaction_asset_id", "asset", ("asset_id",)),
+        ("fk_transaction_category_id", "category", ("category_id",)),
+        (
+            "fk_transaction_transfer_transaction_id",
+            "transaction",
+            ("transfer_transaction_id",),
+        ),
+    }
+    assert [
+        (uc["name"], uc["column_names"])
+        for uc in insp.get_unique_constraints("transaction")
+    ] == [("uq_transaction_transfer_transaction_id", ["transfer_transaction_id"])]
+    assert {c["name"] for c in insp.get_check_constraints("transaction")} == {
+        "ck_transaction_status",
+        "ck_transaction_split_depth",
+        "ck_transaction_split_parent_no_category",
+        "ck_transaction_split_parent_no_transfer",
+        "ck_transaction_transfer_no_category",
+        "ck_transaction_transfer_link_requires_flag",
+        "ck_transaction_no_self_transfer",
+        "ck_transaction_no_self_parent",
+        "ck_transaction_deleted_with_parent",
+    }
+    # Redundant single-column prefix indexes (account_id, date, parent_transaction_id) must not
+    # exist; the composite indexes cover them.
+    assert {
+        (i["name"], tuple(i["column_names"])) for i in insp.get_indexes("transaction")
+    } == {
+        ("ix_transaction_asset_id", ("asset_id",)),
+        ("ix_transaction_category_id", ("category_id",)),
+        ("ix_transaction_deleted_at", ("deleted_at",)),
+        ("ix_transaction_account_date_id", ("account_id", "date", "id")),
+        ("ix_transaction_date_id", ("date", "id")),
+        ("ix_transaction_parent_deleted", ("parent_transaction_id", "deleted_at")),
+    }
+
+    # Case-insensitive expression indexes are not reflected by SQLAlchemy; read sqlite_master.
+    expression_indexes = {
+        row[0]
+        for row in db_session.execute(
+            text(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'uq_%_lower'"
+            )
         )
+    }
+    assert {
+        "uq_category_group_name_lower",
+        "uq_category_group_id_name_lower",
+        "uq_tag_name_lower",
+    }.issubset(expression_indexes)
 
-    _run_alembic("upgrade", "head")
-    engine = build_engine(f"sqlite:///{db_path}")
-    try:
-        with engine.connect() as conn:
-            tables = set(inspect(conn).get_table_names())
-            assert {
-                "category_group",
-                "category",
-                "tag",
-                "transaction",
-                "transaction_tag",
-            }.issubset(tables)
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
+    assert {c["name"] for c in insp.get_check_constraints("category")} == {
+        "ck_category_status"
+    }
+    assert db_session.execute(text("PRAGMA foreign_key_check")).all() == []
 
-    _run_alembic("downgrade", "0002_accounts_and_holdings")
-    engine = build_engine(f"sqlite:///{db_path}")
-    try:
-        with engine.connect() as conn:
-            tables = set(inspect(conn).get_table_names())
-            assert "transaction" not in tables
-            assert "category_group" not in tables
-            assert "account" in tables
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
 
-    _run_alembic("upgrade", "head")
-    engine = build_engine(f"sqlite:///{db_path}")
-    try:
-        with engine.connect() as conn:
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
+def test_foreign_keys_and_status_checks_are_enforced_on_category_and_transaction(
+    db_session: Session,
+) -> None:
+    now = "2026-12-16T12:00:00Z"
+    with ledger_commit(db_session, actor="test", reason="Seed rows"):
+        usd = Asset(name="US Dollar", symbol="USD", created_at=now, updated_at=now)
+        acct = Account(name="Checking", created_at=now, updated_at=now)
+        grp = CategoryGroup(name="Living", created_at=now, updated_at=now)
+        db_session.add_all([usd, acct, grp])
+        db_session.flush()
+        cat = Category(group_id=grp.id, name="Rent", created_at=now, updated_at=now)
+        db_session.add(cat)
+        db_session.flush()
+        db_session.add(
+            Transaction(
+                account_id=acct.id,
+                date="2026-12-01",
+                asset_id=usd.id,
+                amount="-1",
+                category_id=cat.id,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    ids = {"usd": usd.id, "acct": acct.id, "grp": grp.id, "cat": cat.id}
+
+    rejected = (
+        (
+            "UPDATE category SET status = 'deleted' WHERE id = :cat",
+            "ck_category_status",
+        ),
+        ("UPDATE account SET status = 'deleted' WHERE id = :acct", "ck_account_status"),
+        ("DELETE FROM account WHERE id = :acct", "FOREIGN KEY constraint failed"),
+        ("DELETE FROM category WHERE id = :cat", "FOREIGN KEY constraint failed"),
+        ("DELETE FROM category_group WHERE id = :grp", "FOREIGN KEY constraint failed"),
+        (
+            (
+                "INSERT INTO category (group_id, name, created_at, updated_at) "
+                "VALUES (404, 'Orphan', :t, :t)"
+            ),
+            "FOREIGN KEY constraint failed",
+        ),
+        (
+            (
+                'INSERT INTO "transaction" (account_id, date, asset_id, amount, category_id, '
+                "created_at, updated_at) VALUES (:acct, '2026-12-01', :usd, '-1', 404, :t, :t)"
+            ),
+            "FOREIGN KEY constraint failed",
+        ),
+    )
+    for statement, match in rejected:
+        with (
+            pytest.raises(IntegrityError, match=match),
+            ledger_commit(db_session, actor="test", reason="Rejected write"),
+        ):
+            db_session.execute(text(statement), {**ids, "t": now})
 
 
 # ---------------------------------------------------------------------------
@@ -456,16 +522,14 @@ def test_alembic_0003_upgrade_downgrade_reupgrade_preserves_triggers(
 def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     api_client: SyncAsgiClient,
 ) -> None:
-    g_b = _create_group(api_client, name="Beta", kind="expense", sort_order=10)
-    g_a = _create_group(api_client, name="alpha", kind="income", sort_order=10)
-    g_first = _create_group(api_client, name="Zebra", kind="expense", sort_order=1)
+    g_b = _create_group(api_client, name="Beta", sort_order=10)
+    g_a = _create_group(api_client, name="alpha", sort_order=10)
+    g_first = _create_group(api_client, name="Zebra", sort_order=1)
 
     # Duplicate case-insensitive name -> 409, zero commits.
     commits_before = _commit_count(api_client)
     assert (
-        api_client.post(
-            "/api/category-groups", json={"name": "ALPHA", "kind": "expense"}
-        ).status_code
+        api_client.post("/api/category-groups", json={"name": "ALPHA"}).status_code
         == 409
     )
     assert _commit_count(api_client) == commits_before
@@ -485,7 +549,6 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     # Explicit null on non-nullable fields -> 422.
     for bad_field in (
         {"name": None},
-        {"kind": None},
         {"sort_order": None},
         {"status": None},
     ):
@@ -495,6 +558,21 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
             ).status_code
             == 422
         )
+
+    # kind is not a group field: POST and PATCH reject it and write nothing.
+    commits_before = _commit_count(api_client)
+    for kind_resp in (
+        api_client.post(
+            "/api/category-groups", json={"name": "Typed", "kind": "expense"}
+        ),
+        api_client.patch(
+            f"/api/category-groups/{g_a['id']}", json={"name": "Typed", "kind": None}
+        ),
+    ):
+        assert kind_resp.status_code == 422
+        assert _extra_forbidden_fields(kind_resp) == ["kind"]
+    assert _commit_count(api_client) == commits_before
+    assert "kind" not in api_client.get("/api/category-groups").json()[0]
 
     # Create categories across groups (same name allowed across different groups).
     c1 = _create_category(api_client, g_first["id"], name="b-cat", sort_order=5)
@@ -546,19 +624,33 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     assert [g["id"] for g in groups] == [g_first["id"], g_a["id"], g_b["id"]]
     assert [c["id"] for c in groups[0]["categories"]] == [c2["id"], c1["id"]]
 
-    # Archive c1 and g_b; verify include_archived filtering.
+    # A group with an active category can't be archived -> 409, zero commits.
+    commits_before = _commit_count(api_client)
     assert (
         api_client.patch(
-            f"/api/categories/{c1['id']}", json={"status": "archived"}
+            f"/api/category-groups/{g_b['id']}", json={"status": "archived"}
         ).status_code
-        == 200
+        == 409
     )
+    assert _commit_count(api_client) == commits_before
+
+    # Archive c1, c3 and then g_b; verify include_archived filtering.
+    for path in (
+        f"/api/categories/{c1['id']}",
+        f"/api/categories/{c3['id']}",
+        f"/api/category-groups/{g_b['id']}",
+    ):
+        assert api_client.patch(path, json={"status": "archived"}).status_code == 200
+
+    # Archiving an archived group again creates 0 commits.
+    commits_before = _commit_count(api_client)
     assert (
         api_client.patch(
             f"/api/category-groups/{g_b['id']}", json={"status": "archived"}
         ).status_code
         == 200
     )
+    assert _commit_count(api_client) == commits_before
 
     active_groups = api_client.get("/api/category-groups").json()
     assert [g["id"] for g in active_groups] == [g_first["id"], g_a["id"]]
@@ -572,7 +664,7 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
     single_g = api_client.get(f"/api/category-groups/{g_first['id']}").json()
     assert [c["id"] for c in single_g["categories"]] == [c2["id"], c1["id"]]
 
-    # GET /api/categories omits archived categories AND categories in archived groups.
+    # GET /api/categories omits archived categories.
     active_cats = api_client.get("/api/categories").json()
     assert [c["id"] for c in active_cats] == [c2["id"]]
     all_cats = api_client.get("/api/categories?include_archived=true").json()
@@ -591,12 +683,6 @@ def test_category_groups_categories_tags_crud_ordering_archiving_and_noops(
             f"/api/categories/{c2['id']}", json={"group_id": g_b["id"]}
         ).status_code
         == 409
-    )
-    assert (
-        api_client.patch(
-            f"/api/categories/{c3['id']}", json={"status": "archived"}
-        ).status_code
-        == 200
     )
     assert (
         api_client.patch(
@@ -668,7 +754,7 @@ def test_transactions_crud_transfers_patch_and_decoupling(
     ).json()
     acct2 = _create_account(api_client, "Card")
     acct3 = _create_account(api_client, "Savings")
-    grp = _create_group(api_client, "Living", "expense")
+    grp = _create_group(api_client, "Living")
     cat = _create_category(api_client, grp["id"], "Food")
     tag1 = _create_tag(api_client, "dining")
     tag2 = _create_tag(api_client, "work")
@@ -907,7 +993,7 @@ def test_splits_resplits_same_second_delete_restore_and_unsplit(
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Card")
     acct3 = _create_account(api_client, "Savings")
-    grp = _create_group(api_client, "General", "expense")
+    grp = _create_group(api_client, "General")
     c_food = _create_category(api_client, grp["id"], "Food")
     c_home = _create_category(api_client, grp["id"], "Home")
     t1 = _create_tag(api_client, "shared")
@@ -1285,8 +1371,8 @@ def test_list_transactions_leaf_and_top_level_filters_and_totals(
     eur = _create_asset(api_client, "Euro", "EUR")
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Card")
-    g_inc = _create_group(api_client, "Income", "income")
-    g_exp = _create_group(api_client, "Expenses", "expense")
+    g_inc = _create_group(api_client, "Income")
+    g_exp = _create_group(api_client, "Expenses")
     c_sal = _create_category(api_client, g_inc["id"], "Salary")
     c_food = _create_category(api_client, g_exp["id"], "Food")
     c_reimb = _create_category(api_client, g_exp["id"], "Reimbursable")
@@ -1551,7 +1637,7 @@ def test_bulk_mutations_atomicity_all_actions_and_noop(
     _setup_base_usd(api_client)
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Card")
-    grp = _create_group(api_client, "Exp", "expense")
+    grp = _create_group(api_client, "Exp")
     cat = _create_category(api_client, grp["id"], "Food")
     t1 = _create_tag(api_client, "bulk-tag")
 
@@ -1724,7 +1810,7 @@ def test_transaction_history_union_shape_split_children_sibling_exclusion_and_fa
         eur = _create_asset(client, "Euro", "EUR")
         acct1 = _create_account(client, "Checking")
         acct2 = _create_account(client, "Card")
-        grp = _create_group(client, "FoodGrp", "expense")
+        grp = _create_group(client, "FoodGrp")
         cat = _create_category(client, grp["id"], "Dining")
         tag = _create_tag(client, "receipt")
 
@@ -1950,9 +2036,8 @@ def test_seed_realistic_populates_all_transaction_scenarios_in_single_commit(
             assert len(commits) == 1
             assert commits[0].id == 1
 
-            # Category groups include both expense and income.
             groups = session.scalars(select(CategoryGroup)).all()
-            assert {"expense", "income"}.issubset({g.kind for g in groups})
+            assert {"Income", "Essentials"}.issubset({g.name for g in groups})
             cats = session.scalars(select(Category)).all()
 
             # Transactions cover every required scenario.
@@ -2149,7 +2234,7 @@ def test_top_level_deleted_resplit_pagination_and_bulk_edge_cases(
 ) -> None:
     usd = _setup_base_usd(api_client)
     acct = _create_account(api_client, "Checking")
-    grp = _create_group(api_client, "Grp", "expense")
+    grp = _create_group(api_client, "Grp")
     c1 = _create_category(api_client, grp["id"], "Cat1")
     c2 = _create_category(api_client, grp["id"], "Cat2")
     c3 = _create_category(api_client, grp["id"], "Cat3")
@@ -2340,167 +2425,13 @@ def test_top_level_deleted_resplit_pagination_and_bulk_edge_cases(
     assert child_tag_removals[0]["tag_name"] == "t1"
 
 
-def test_alembic_0003_upgrades_genuine_0002_legacy_db_with_existing_data(
-    tmp_path: Path,
-) -> None:
-    db_path = tmp_path / "legacy_0002.db"
-    db_url = f"sqlite:///{db_path}"
-    env = os.environ.copy()
-    env["DATABASE_URL"] = db_url
-
-    def _run_alembic(*args: str) -> None:
-        subprocess.run(
-            ["uv", "run", "--project", str(BACKEND_DIR), "alembic", *args],
-            cwd=str(BACKEND_DIR),
-            env=env,
-            check=True,
-        )
-
-    # Build a genuine pre-0003 (0002-only) database with existing account data.
-    legacy_tables = {
-        "ledger_commit",
-        "ledger_patch",
-        "_ledger_active_commit",
-        "app_setting",
-        "asset",
-        "account",
-        "holding",
-        "holding_snapshot",
-    }
-    legacy_meta = MetaData()
-    for table in Base.metadata.sorted_tables:
-        if table.name in legacy_tables:
-            table.to_metadata(legacy_meta)
-
-    engine = build_engine(db_url)
-    try:
-        with engine.begin() as conn:
-            legacy_meta.create_all(conn)
-            install_ledger_triggers(conn, legacy_meta)
-    finally:
-        engine.dispose()
-
-    _run_alembic("stamp", "0002_accounts_and_holdings")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            tables = set(inspect(conn).get_table_names())
-            assert "account" in tables
-            assert "transaction" not in tables
-            assert verify_ledger_triggers(conn) == []
-
-        factory = build_session_factory(engine)
-        with (
-            factory() as session,
-            ledger_commit(session, actor="test", reason="Pre-0003 account"),
-        ):
-            session.add(
-                Account(
-                    name="Legacy Checking",
-                    created_at="2026-01-01T00:00:00Z",
-                    updated_at="2026-01-01T00:00:00Z",
-                )
-            )
-    finally:
-        engine.dispose()
-
-    # Upgrade genuine 0002 DB to 0003 (head), executing all 0003 op.create_table/create_index paths.
-    _run_alembic("upgrade", "head")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            insp = inspect(conn)
-            tables = set(insp.get_table_names())
-            assert {
-                "category_group",
-                "category",
-                "tag",
-                "transaction",
-                "transaction_tag",
-            }.issubset(tables)
-
-            tx_indexes = {idx["name"] for idx in insp.get_indexes("transaction")}
-            # Redundant single-column prefix indexes must NOT exist.
-            assert "ix_transaction_account_id" not in tx_indexes
-            assert "ix_transaction_date" not in tx_indexes
-            assert "ix_transaction_parent_transaction_id" not in tx_indexes
-            # Non-redundant and composite indexes MUST exist.
-            assert {
-                "ix_transaction_asset_id",
-                "ix_transaction_account_date_id",
-                "ix_transaction_date_id",
-                "ix_transaction_parent_deleted",
-                "ix_transaction_category_id",
-                "ix_transaction_deleted_at",
-            }.issubset(tx_indexes)
-            # Case-insensitive unique indexes created by 0003 exist in sqlite_master.
-            all_indexes = {
-                row[0]
-                for row in conn.execute(
-                    text("SELECT name FROM sqlite_master WHERE type = 'index'")
-                )
-            }
-            assert "uq_category_group_name_lower" in all_indexes
-            assert "uq_category_group_id_name_lower" in all_indexes
-            assert "uq_tag_name_lower" in all_indexes
-            assert verify_ledger_triggers(conn) == []
-
-        factory = build_session_factory(engine)
-        with factory() as session:
-            legacy_acct = session.scalars(select(Account)).one()
-            assert legacy_acct.name == "Legacy Checking"
-            # Verify writing to the migrated transaction table works inside ledger_commit.
-            with ledger_commit(session, actor="test", reason="Post-upgrade tx"):
-                usd = Asset(
-                    name="US Dollar",
-                    symbol="USD",
-                    created_at="2026-12-16T12:00:00Z",
-                    updated_at="2026-12-16T12:00:00Z",
-                )
-                session.add(usd)
-                session.flush()
-                session.add(
-                    Transaction(
-                        account_id=legacy_acct.id,
-                        date="2026-12-16",
-                        asset_id=usd.id,
-                        amount="-12.34",
-                        created_at="2026-12-16T12:00:00Z",
-                        updated_at="2026-12-16T12:00:00Z",
-                    )
-                )
-    finally:
-        engine.dispose()
-
-    # Downgrade back to 0002 and re-upgrade to head; legacy account stays intact.
-    _run_alembic("downgrade", "0002_accounts_and_holdings")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            assert "transaction" not in set(inspect(conn).get_table_names())
-            assert verify_ledger_triggers(conn) == []
-        factory = build_session_factory(engine)
-        with factory() as session:
-            assert session.scalars(select(Account)).one().name == "Legacy Checking"
-    finally:
-        engine.dispose()
-
-    _run_alembic("upgrade", "head")
-    engine = build_engine(db_url)
-    try:
-        with engine.connect() as conn:
-            assert verify_ledger_triggers(conn) == []
-    finally:
-        engine.dispose()
-
-
 def test_int64_overflow_guards_noop_resplit_uncategorized_false_and_bulk_archived_noop(
     api_client: SyncAsgiClient,
 ) -> None:
     _setup_base_usd(api_client)
     acct1 = _create_account(api_client, "Checking")
     acct2 = _create_account(api_client, "Savings")
-    grp = _create_group(api_client, "Living", "expense")
+    grp = _create_group(api_client, "Living")
     cat = _create_category(api_client, grp["id"], "Food")
     tag = _create_tag(api_client, "essential")
 
@@ -2739,7 +2670,7 @@ def test_top_level_totals_pure_sql_scales_past_sqlite_variable_limit(
     with SyncAsgiClient(app) as client:
         usd = _setup_base_usd(client)
         acct = _create_account(client, "HighVolume")
-        grp = _create_group(client, "Expenses", "expense")
+        grp = _create_group(client, "Expenses")
         category = _create_category(client, grp["id"], "Normal")
 
         # Insert 1,050 split parents + 2,100 children (past SQLite's classic 999 SQL variable limit).

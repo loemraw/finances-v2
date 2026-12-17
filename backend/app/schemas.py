@@ -125,7 +125,6 @@ OptionalTxNoteStr = Annotated[StrictStr | None, AfterValidator(_validate_optiona
 
 AccountStatus = Literal["active", "archived"]
 EntityStatus = Literal["active", "archived"]
-CategoryGroupKind = Literal["expense", "income"]
 TransactionStatus = Literal["pending", "cleared", "reconciled"]
 TransactionView = Literal["leaf", "top_level"]
 TagMatchMode = Literal["all", "any"]
@@ -369,7 +368,6 @@ class CategoryOut(BaseModel):
     id: int
     group_id: int
     group_name: str
-    group_kind: CategoryGroupKind
     name: str
     sort_order: int
     status: EntityStatus
@@ -381,7 +379,6 @@ class CategoryOut(BaseModel):
 class CategoryGroupOut(BaseModel):
     id: int
     name: str
-    kind: CategoryGroupKind
     sort_order: int
     status: EntityStatus
     archived_at: str | None
@@ -394,7 +391,6 @@ class CategoryGroupCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: CategoryNameStr
-    kind: CategoryGroupKind
     sort_order: Int64 = 0
     reason: ReasonStr = "Create category group"
 
@@ -403,14 +399,13 @@ class CategoryGroupUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: CategoryNameStr | None = None
-    kind: CategoryGroupKind | None = None
     sort_order: Int64 | None = None
     status: EntityStatus | None = None
     reason: ReasonStr = "Update category group"
 
     @model_validator(mode="after")
     def _reject_null_non_nullable(self) -> CategoryGroupUpdateIn:
-        for field_name in ("name", "kind", "sort_order", "status"):
+        for field_name in ("name", "sort_order", "status"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null")
         return self
@@ -963,3 +958,100 @@ class FundGraphEvaluationOut(BaseModel):
     edges: list[EvaluatedEdgeOut]
     unallocated: UnallocatedOut
     warnings: list[AllocationWarningOut]
+
+
+class BudgetAccountSettingOut(BaseModel):
+    account_id: int
+    account_name: str
+    included: bool
+
+
+class BudgetAccountSettingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    included: StrictBool
+    reason: ReasonStr = "Update budget account inclusion"
+
+
+class BudgetTargetFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: AmountStr | None
+    asset_id: StrictInt | None = None
+    applies: Literal["onward", "this_month"]
+    clear_future: StrictBool = False
+
+    @model_validator(mode="after")
+    def _validate_target(self) -> BudgetTargetFields:
+        if self.amount is None and self.asset_id is not None:
+            raise ValueError("asset_id requires an amount")
+        if self.clear_future and self.applies == "this_month":
+            raise ValueError("clear_future requires an onward target")
+        return self
+
+
+class BudgetTargetIn(BudgetTargetFields):
+    reason: ReasonStr = "Set budget target"
+
+
+class BudgetTargetEntryIn(BudgetTargetFields):
+    category_id: StrictInt
+
+
+class BudgetTargetsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    targets: list[BudgetTargetEntryIn] = Field(min_length=1)
+    reason: ReasonStr = "Set budget targets"
+
+    @model_validator(mode="after")
+    def _unique_categories(self) -> BudgetTargetsIn:
+        if len({t.category_id for t in self.targets}) != len(self.targets):
+            raise ValueError("Only one target per category is allowed")
+        return self
+
+
+class ResolvedBudgetTarget(BaseModel):
+    category_id: int
+    target_amount: str | None
+    target_asset_id: int | None
+    target_source: Literal["this_month", "onward", "none"]
+    baseline_effective_from: str | None
+
+
+class BudgetTargetOut(ResolvedBudgetTarget):
+    month: str
+
+
+class BudgetValuationOut(BaseModel):
+    is_valuation_complete: bool
+    missing_rate_asset_ids: list[int]
+    unknown_asset_ids: list[int]
+
+
+class BudgetCategoryOut(ResolvedBudgetTarget, BudgetValuationOut):
+    category_name: str
+    group_id: int
+    group_name: str
+    planned: str
+    actual: str
+    difference: str
+
+
+class BudgetSummaryOut(BudgetValuationOut):
+    planned_inflow: str
+    planned_outflow: str
+    planned_net: str
+    inflow: str
+    outflow: str
+    net: str
+    outflow_difference: str
+    uncategorized_inflow: str
+    uncategorized_outflow: str
+
+
+class MonthlyBudgetOut(BaseModel):
+    month: str
+    quote_asset_id: int
+    summary: BudgetSummaryOut
+    categories: list[BudgetCategoryOut]

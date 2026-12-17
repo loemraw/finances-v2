@@ -30,7 +30,8 @@ def load_state(path: Path) -> dict[str, Any]:
         state = default_state()
         save_state(path, state)
         return state
-    return json.loads(path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
@@ -63,7 +64,8 @@ def build_handler(state_path: Path) -> type[BaseHTTPRequestHandler]:
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))  # type: ignore[no-any-return]
+            body: dict[str, Any] = json.loads(raw.decode("utf-8"))
+            return body
 
         def _maybe_fail(self, state: dict[str, Any]) -> bool:
             fail = state.get("fail")

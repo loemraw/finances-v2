@@ -11,6 +11,7 @@ SQLite triggers enforce this at the database layer:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -329,12 +330,8 @@ def install_ledger_triggers(
         conn.execute(text(stmt))
 
 
-def install_ledger_triggers_for_current_schema(
-    conn: Connection,
-    *,
-    redacted_columns: frozenset[tuple[str, str]] = REDACTED_COLUMNS,
-) -> None:
-    """Reflect currently existing tables and columns on conn and reinstall all ledger triggers."""
+def _reflect_current_metadata(conn: Connection) -> MetaData:
+    """Reflect the tables and columns that currently exist on conn into fresh metadata."""
     inspector = inspect(conn)
     metadata = MetaData()
     for table_name in inspector.get_table_names():
@@ -344,30 +341,108 @@ def install_ledger_triggers_for_current_schema(
             *(Column(col["name"], col["type"]) for col in inspector.get_columns(table_name)),
             PrimaryKeyConstraint(*inspector.get_pk_constraint(table_name)["constrained_columns"]),
         )
-    install_ledger_triggers(conn, metadata, redacted_columns=redacted_columns)
+    return metadata
 
 
-def verify_ledger_triggers(conn: Connection) -> list[str]:
-    """Return a list of missing trigger or untracked table violations (empty means healthy)."""
+def install_ledger_triggers_for_current_schema(
+    conn: Connection,
+    *,
+    redacted_columns: frozenset[tuple[str, str]] = REDACTED_COLUMNS,
+) -> None:
+    """Reflect currently existing tables and columns on conn and reinstall all ledger triggers."""
+    install_ledger_triggers(
+        conn, _reflect_current_metadata(conn), redacted_columns=redacted_columns
+    )
+
+
+_CREATE_TRIGGER_RE = re.compile(
+    r'^CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"((?:[^"]|"")+)"|(\w+))', re.IGNORECASE
+)
+_IF_NOT_EXISTS_RE = re.compile(r"^(CREATE\s+TRIGGER)\s+IF\s+NOT\s+EXISTS\b", re.IGNORECASE)
+
+
+def _canonical_trigger_sql(sql: str) -> str:
+    """Normalize a CREATE TRIGGER statement to the form SQLite stores in sqlite_master."""
+    stripped = sql.strip().removesuffix(";").strip()
+    return " ".join(_IF_NOT_EXISTS_RE.sub(r"\1", stripped).split())
+
+
+def _expected_trigger_sql(statements: list[str]) -> dict[str, str]:
+    expected: dict[str, str] = {}
+    for stmt in statements:
+        match = _CREATE_TRIGGER_RE.match(stmt.strip())
+        if match is None:
+            continue
+        name = match.group(1).replace('""', '"') if match.group(1) else match.group(2)
+        expected[name] = _canonical_trigger_sql(stmt)
+    return expected
+
+
+def verify_ledger_triggers(
+    conn: Connection,
+    *,
+    redacted_columns: frozenset[tuple[str, str]] = REDACTED_COLUMNS,
+) -> list[str]:
+    """Compare installed ledger triggers with the ones the current schema requires.
+
+    Returns actionable violations (empty means healthy): missing, stale or tampered triggers,
+    orphaned `trg_ledger_*` triggers, untracked tables, and domain tables without a primary key.
+    """
     violations: list[str] = []
-    tables = {
-        row[0]
+    metadata = _reflect_current_metadata(conn)
+    fix_install = "Fix: run install_ledger_triggers_for_current_schema(conn)."
+
+    for table in list(metadata.sorted_tables):
+        if table.name not in SYSTEM_TABLES and not table.primary_key.columns:
+            violations.append(
+                f"Domain table '{table.name}' has no primary key, so ledger triggers cannot "
+                "track it. Fix: recreate the table with a primary key."
+            )
+            metadata.remove(table)
+
+    expected = _expected_trigger_sql(
+        build_ledger_trigger_statements(metadata, redacted_columns=redacted_columns)
+    )
+    installed = {
+        row[0]: _canonical_trigger_sql(row[1])
         for row in conn.execute(
-            text("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            text("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL")
         )
     }
-    triggers = {
-        row[0]
-        for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'trigger'"))
-    }
-    for guard in HISTORY_GUARD_TRIGGERS:
-        if guard not in triggers:
-            violations.append(f"Missing history guard trigger: {guard}")
 
-    for tname in sorted(tables - SYSTEM_TABLES):
-        for expected in _expected_table_triggers(tname):
-            if expected not in triggers:
-                violations.append(f"Domain table '{tname}' is missing trigger '{expected}'")
+    for guard in HISTORY_GUARD_TRIGGERS:
+        if guard not in installed:
+            violations.append(f"Missing history guard trigger: {guard}. {fix_install}")
+        elif installed[guard] != expected[guard]:
+            violations.append(
+                f"History guard trigger '{guard}' does not match its expected definition. "
+                f"Fix: run DROP TRIGGER {_quote_ident(guard)}, then "
+                "install_ledger_triggers_for_current_schema(conn) "
+                "(installing never replaces an existing guard)."
+            )
+
+    for table in metadata.sorted_tables:
+        if table.name in SYSTEM_TABLES:
+            continue
+        for name in _expected_table_triggers(table.name):
+            if name not in installed:
+                violations.append(
+                    f"Domain table '{table.name}' is missing trigger '{name}'. {fix_install}"
+                )
+            elif installed[name] != expected[name]:
+                violations.append(
+                    f"Trigger '{name}' on domain table '{table.name}' is stale: its body differs "
+                    f"from the table's current columns, primary key, or redacted columns. "
+                    f"{fix_install}"
+                )
+
+    for name in sorted(installed.keys() - expected.keys()):
+        if name.startswith("trg_ledger_"):
+            violations.append(
+                f"Unexpected orphaned trigger '{name}' (no current table or guard owns it). "
+                f"Fix: run DROP TRIGGER {_quote_ident(name)}; installers never drop orphans. "
+                "If a table was renamed, also run install_ledger_triggers_for_current_schema(conn)."
+            )
     return violations
 
 
@@ -399,17 +474,18 @@ def ledger_commit(
             f"Nested ledger_commit() is not allowed (commit #{active} is already active)"
         )
 
-    parent_id = session.execute(text("SELECT MAX(id) FROM ledger_commit")).scalar_one_or_none()
     meta_str = json.dumps(metadata or {}, sort_keys=True)
+    # This INSERT waits for SQLite's write lock, so it must also read HEAD. A parent read before
+    # it would be stale whenever another writer commits during the wait.
     commit_id = int(
         session.execute(
             text(
                 "INSERT INTO ledger_commit (parent_id, created_at, actor, reason, metadata_json) "
-                "VALUES (:parent_id, :created_at, :actor, :reason, :metadata_json) "
+                "VALUES ((SELECT MAX(id) FROM ledger_commit), "
+                ":created_at, :actor, :reason, :metadata_json) "
                 "RETURNING id"
             ),
             {
-                "parent_id": parent_id,
                 "created_at": _utc_now_iso(),
                 "actor": clean_actor,
                 "reason": clean_reason,
