@@ -371,26 +371,32 @@ def verify_ledger_triggers(conn: Connection) -> list[str]:
     return violations
 
 
-@contextmanager
-def ledger_commit(
+def _begin_immediate_if_idle(session: Session) -> bool:
+    """Take SQLite's write lock up front unless the driver connection is already in a transaction.
+
+    pysqlite's legacy transaction control defers BEGIN until the first DML statement, so
+    without this the HEAD read in `_open_commit` could go stale before the write lock is held
+    and concurrent writers would fail the parent_id chain trigger instead of waiting on
+    busy_timeout.
+    Returns True when this call issued BEGIN IMMEDIATE.
+    """
+    conn = session.connection()
+    if conn.dialect.name != "sqlite":
+        return False
+    driver_conn = conn.connection.driver_connection
+    if driver_conn is None or driver_conn.in_transaction:
+        return False
+    conn.exec_driver_sql("BEGIN IMMEDIATE")
+    return True
+
+
+def _open_commit(
     session: Session,
     *,
     actor: str,
     reason: str,
-    metadata: dict[str, Any] | None = None,
-) -> Iterator[int]:
-    """Open an atomic, trigger-enforced git-like ledger commit.
-
-    All ORM or SQL writes executed inside this context are tagged under the created
-    `ledger_commit.id`. On exception, the entire SQLite transaction rolls back atomically.
-    """
-    clean_actor = actor.strip()
-    clean_reason = reason.strip()
-    if not clean_actor:
-        raise ValueError("ledger_commit requires a non-empty actor")
-    if not clean_reason:
-        raise ValueError("ledger_commit requires a non-empty reason")
-
+    metadata: dict[str, Any] | None,
+) -> int:
     active = session.execute(
         text("SELECT commit_id FROM _ledger_active_commit WHERE singleton = 1")
     ).scalar_one_or_none()
@@ -411,8 +417,8 @@ def ledger_commit(
             {
                 "parent_id": parent_id,
                 "created_at": _utc_now_iso(),
-                "actor": clean_actor,
-                "reason": clean_reason,
+                "actor": actor,
+                "reason": reason,
                 "metadata_json": meta_str,
             },
         ).scalar_one()
@@ -421,6 +427,36 @@ def ledger_commit(
         text("INSERT INTO _ledger_active_commit (singleton, commit_id) VALUES (1, :commit_id)"),
         {"commit_id": commit_id},
     )
+    return commit_id
+
+
+@contextmanager
+def ledger_commit(
+    session: Session,
+    *,
+    actor: str,
+    reason: str,
+    metadata: dict[str, Any] | None = None,
+) -> Iterator[int]:
+    """Open an atomic, trigger-enforced git-like ledger commit.
+
+    All ORM or SQL writes executed inside this context are tagged under the created
+    `ledger_commit.id`. On exception, the entire SQLite transaction rolls back atomically.
+    """
+    clean_actor = actor.strip()
+    clean_reason = reason.strip()
+    if not clean_actor:
+        raise ValueError("ledger_commit requires a non-empty actor")
+    if not clean_reason:
+        raise ValueError("ledger_commit requires a non-empty reason")
+
+    began_write_lock = _begin_immediate_if_idle(session)
+    try:
+        commit_id = _open_commit(session, actor=clean_actor, reason=clean_reason, metadata=metadata)
+    except BaseException:
+        if began_write_lock:
+            session.rollback()
+        raise
 
     try:
         yield commit_id

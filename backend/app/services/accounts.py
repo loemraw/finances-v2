@@ -147,7 +147,10 @@ def get_or_create_unknown_asset(session: Session, *, now: str | None = None) -> 
     existing = _find_unknown_asset(session)
     if existing is not None:
         return existing
+    return _insert_unknown_asset(session, now=now)
 
+
+def _insert_unknown_asset(session: Session, *, now: str | None = None) -> Asset:
     timestamp = now if now is not None else utc_now_iso()
     asset = Asset(
         name=UNKNOWN_ASSET_NAME,
@@ -184,7 +187,7 @@ def ensure_unknown_asset(
             existing_in_tx = _find_unknown_asset(session)
             if existing_in_tx is not None:
                 raise _UnknownAssetAlreadyExistsError(existing_in_tx.id)
-            asset = get_or_create_unknown_asset(session)
+            asset = _insert_unknown_asset(session)
     except _UnknownAssetAlreadyExistsError as exc:
         return to_asset_out(load_asset(session, exc.asset_id)), False
     except IntegrityError as exc:
