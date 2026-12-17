@@ -553,11 +553,6 @@ export interface components {
     schemas: {
         /** AccountCreateIn */
         AccountCreateIn: {
-            /**
-             * Include In Net Worth
-             * @default true
-             */
-            include_in_net_worth: boolean;
             /** Initial Holdings */
             initial_holdings?: components["schemas"]["InitialHoldingIn"][];
             /** Institution Name */
@@ -584,8 +579,6 @@ export interface components {
             holdings: components["schemas"]["HoldingOut"][];
             /** Id */
             id: number;
-            /** Include In Net Worth */
-            include_in_net_worth: boolean;
             /** Institution Name */
             institution_name: string | null;
             /** Mask */
@@ -606,8 +599,6 @@ export interface components {
         };
         /** AccountUpdateIn */
         AccountUpdateIn: {
-            /** Include In Net Worth */
-            include_in_net_worth?: boolean | null;
             /** Institution Name */
             institution_name?: string | null;
             /** Mask */
@@ -693,14 +684,14 @@ export interface components {
             asset: components["schemas"]["AssetOut"];
             /** Asset Id */
             asset_id: number;
-            /** Excluded Net */
-            excluded_net: string;
             /** Inflow */
             inflow: string;
             /** Net */
             net: string;
             /** Outflow */
             outflow: string;
+            /** Transfer Net */
+            transfer_net: string;
         };
         /** AssetUpdateIn */
         AssetUpdateIn: {
@@ -750,11 +741,6 @@ export interface components {
         };
         /** CategoryCreateIn */
         CategoryCreateIn: {
-            /**
-             * Exclude From Totals
-             * @default false
-             */
-            exclude_from_totals: boolean;
             /** Group Id */
             group_id: number;
             /** Name */
@@ -839,8 +825,6 @@ export interface components {
             archived_at: string | null;
             /** Created At */
             created_at: string;
-            /** Exclude From Totals */
-            exclude_from_totals: boolean;
             /** Group Id */
             group_id: number;
             /**
@@ -866,8 +850,6 @@ export interface components {
         };
         /** CategoryUpdateIn */
         CategoryUpdateIn: {
-            /** Exclude From Totals */
-            exclude_from_totals?: boolean | null;
             /** Group Id */
             group_id?: number | null;
             /** Name */
@@ -2553,7 +2535,6 @@ export interface operations {
                 reviewed?: boolean | null;
                 is_split?: boolean | null;
                 transfer_status?: ("none" | "unlinked" | "paired" | "any_transfer") | null;
-                include_excluded?: boolean;
                 include_deleted?: boolean;
                 q?: string | null;
                 sort?: "date_desc" | "date_asc" | "amount_desc" | "amount_asc";

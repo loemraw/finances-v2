@@ -52,7 +52,6 @@ class _AccountSeed:
     mask: str | None
     status: Literal["active", "archived"]
     archived_at: str | None
-    include_in_net_worth: bool
     notes: str | None
     holdings: tuple[_HoldingSeed, ...]
 
@@ -96,7 +95,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="4821",
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Primary everyday checking account",
         holdings=(
             _HoldingSeed(
@@ -123,7 +121,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="9014",
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Primary travel credit card liability",
         holdings=(
             _HoldingSeed(
@@ -150,7 +147,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="7732",
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Individual taxable investment account",
         holdings=(
             _HoldingSeed(
@@ -193,7 +189,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask=None,
         status="active",
         archived_at=None,
-        include_in_net_worth=True,
         notes="Owner-occupied residential real estate",
         holdings=(
             _HoldingSeed(
@@ -220,7 +215,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
         mask="1102",
         status="archived",
         archived_at="2026-10-01T12:00:00Z",
-        include_in_net_worth=False,
         notes="Closed after consolidating savings",
         holdings=(
             _HoldingSeed(
@@ -247,7 +241,6 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
 @dataclass(frozen=True)
 class _CategorySeed:
     name: str
-    exclude_from_totals: bool = False
     sort_order: int = 0
 
 
@@ -322,7 +315,7 @@ _REALISTIC_CATEGORY_GROUPS: tuple[_CategoryGroupSeed, ...] = (
         name="Pass-Through",
         kind="expense",
         sort_order=40,
-        categories=(_CategorySeed(name="Reimbursable", exclude_from_totals=True, sort_order=10),),
+        categories=(_CategorySeed(name="Reimbursable", sort_order=10),),
     ),
 )
 
@@ -594,7 +587,6 @@ def seed_database(
                 mask=acct_seed.mask,
                 status=acct_seed.status,
                 archived_at=acct_seed.archived_at,
-                include_in_net_worth=acct_seed.include_in_net_worth,
                 notes=acct_seed.notes,
                 created_at=_SEED_CREATED_AT,
                 updated_at=account_updated_at,
@@ -652,7 +644,6 @@ def seed_database(
                 category = Category(
                     group_id=group.id,
                     name=cat_seed.name,
-                    exclude_from_totals=cat_seed.exclude_from_totals,
                     sort_order=cat_seed.sort_order,
                     status="active",
                     archived_at=None,

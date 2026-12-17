@@ -29,7 +29,6 @@ CATEGORY_KEYS = {
     "group_name",
     "group_kind",
     "name",
-    "exclude_from_totals",
     "sort_order",
     "status",
     "archived_at",
@@ -96,7 +95,7 @@ ASSET_TOTALS_KEYS = {
     "net",
     "inflow",
     "outflow",
-    "excluded_net",
+    "transfer_net",
 }
 TRANSACTION_LIST_KEYS = {
     "items",
@@ -223,7 +222,6 @@ def _assert_category_shape(data: dict[str, Any]) -> None:
     assert isinstance(data["group_name"], str) and data["group_name"] != ""
     assert data["group_kind"] in {"expense", "income"}
     assert isinstance(data["name"], str) and 1 <= len(data["name"]) <= 80
-    assert isinstance(data["exclude_from_totals"], bool)
     assert _is_strict_int(data["sort_order"])
     assert data["status"] in {"active", "archived"}
     if data["status"] == "active":
@@ -386,7 +384,7 @@ def _assert_asset_totals_shape(data: dict[str, Any]) -> None:
     assert isinstance(data["asset"], dict)
     _assert_asset_shape(data["asset"])
     assert data["asset"]["id"] == data["asset_id"]
-    for key in ("net", "inflow", "outflow", "excluded_net"):
+    for key in ("net", "inflow", "outflow", "transfer_net"):
         _assert_canonical_decimal(data[key])
     with localcontext() as ctx:
         ctx.prec = 100
@@ -594,7 +592,6 @@ def _create_category(
     group_id: int,
     *,
     name: str | None = None,
-    exclude_from_totals: bool | None = None,
     sort_order: int | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
@@ -602,8 +599,6 @@ def _create_category(
         "group_id": group_id,
         "name": name if name is not None else _next_name("Category"),
     }
-    if exclude_from_totals is not None:
-        body["exclude_from_totals"] = exclude_from_totals
     if sort_order is not None:
         body["sort_order"] = sort_order
     if reason is not None:
@@ -671,15 +666,12 @@ def _compute_expected_totals(
                     "net": Decimal(0),
                     "inflow": Decimal(0),
                     "outflow": Decimal(0),
-                    "excluded_net": Decimal(0),
+                    "transfer_net": Decimal(0),
                 },
             )
             amt = Decimal(item["amount"])
-            is_excluded = item["is_transfer"] or (
-                item["category"] is not None and item["category"]["exclude_from_totals"]
-            )
-            if is_excluded:
-                bucket["excluded_net"] += amt
+            if item["is_transfer"]:
+                bucket["transfer_net"] += amt
             else:
                 bucket["net"] += amt
                 if amt > 0:
@@ -697,7 +689,7 @@ def _compute_expected_totals(
                 "net": _decimal_to_canonical(b["net"]),
                 "inflow": _decimal_to_canonical(b["inflow"]),
                 "outflow": _decimal_to_canonical(b["outflow"]),
-                "excluded_net": _decimal_to_canonical(b["excluded_net"]),
+                "transfer_net": _decimal_to_canonical(b["transfer_net"]),
             }
             for b in ordered
         ]
@@ -783,11 +775,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
         )
         cat_dining = _create_category(c, grp_living["id"], name="Dining", sort_order=2)
         cat_reimbursable = _create_category(
-            c,
-            grp_living["id"],
-            name="Reimbursable",
-            exclude_from_totals=True,
-            sort_order=3,
+            c, grp_living["id"], name="Reimbursable", sort_order=3
         )
         cat_salary = _create_category(c, grp_income["id"], name="Salary", sort_order=1)
 
@@ -844,7 +832,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
             status="cleared",
             reviewed=False,
         )
-        tx_excluded_cat = _create_tx(
+        tx_reimbursable = _create_tx(
             c,
             acct_checking["id"],
             tx_date="2026-05-05",
@@ -1001,7 +989,7 @@ def listing_env(listing_stack: LiveStack) -> Iterator[dict[str, Any]]:
                 "dining_pending": tx_dining_pending,
                 "salary": tx_salary,
                 "uncat": tx_uncat,
-                "excluded_cat": tx_excluded_cat,
+                "reimbursable": tx_reimbursable,
                 "unlinked_xfer": tx_unlinked_xfer,
                 "paired_out": tx_paired_out,
                 "paired_in": tx_paired_in,
@@ -1097,7 +1085,7 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
         ).json()
         assert len(all_accounts) >= 5
 
-        # Category groups & categories: both expense and income, plus exclude_from_totals=true.
+        # Category groups & categories: both expense and income, plus "Reimbursable".
         groups_resp = seed_client.get(
             "/api/category-groups", params={"include_archived": "true"}
         )
@@ -1132,8 +1120,17 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
             for c in categories
         ]
         assert cat_order_keys == sorted(cat_order_keys)
-        assert any(c["exclude_from_totals"] is True for c in categories)
-        assert any(c["exclude_from_totals"] is False for c in categories)
+        reimbursable = next(c for c in categories if c["name"] == "Reimbursable")
+        assert reimbursable["status"] == "active"
+        seeded_patches = commits[0]["patches"]
+        for table, removed_column in (
+            ("account", "include_in_net_worth"),
+            ("category", "exclude_from_totals"),
+        ):
+            table_patches = [p for p in seeded_patches if p["table_name"] == table]
+            assert len(table_patches) >= 1
+            for table_patch in table_patches:
+                assert removed_column not in table_patch["diff"]
 
         # Tags
         tags_resp = seed_client.get("/api/tags", params={"include_archived": "true"})
@@ -1264,11 +1261,47 @@ def test_realistic_seed_profile_single_commit_preserves_accounts_and_seeds_trans
             "Expected paired transfer across 2 accounts in realistic seed"
         )
 
-        # Excluded-category transaction
-        assert any(
-            tx["category"] is not None and tx["category"]["exclude_from_totals"] is True
-            for tx in leaf_items
+        # "Reimbursable" is an ordinary category: its transactions count in net, not transfer_net
+        reimbursable_txs = [
+            tx for tx in leaf_items if tx["category_id"] == reimbursable["id"]
+        ]
+        assert len(reimbursable_txs) >= 1
+        assert all(not tx["is_transfer"] for tx in reimbursable_txs)
+        reimbursable_net = sum(
+            (Decimal(tx["amount"]) for tx in reimbursable_txs), Decimal(0)
         )
+        assert reimbursable_net < 0
+        for view in ("leaf", "top_level"):
+            reimbursable_data = seed_client.get(
+                "/api/transactions",
+                params={"view": view, "category_id": reimbursable["id"], "limit": 200},
+            ).json()
+            _assert_transaction_list_shape(reimbursable_data)
+            assert reimbursable_data["totals_by_asset"] == [
+                {
+                    "asset_id": usd["id"],
+                    "asset": usd,
+                    "net": _decimal_to_canonical(reimbursable_net),
+                    "inflow": "0",
+                    "outflow": _decimal_to_canonical(reimbursable_net),
+                    "transfer_net": "0",
+                }
+            ]
+
+        # transfer_status=none drops only transfers; net/inflow/outflow stay the same
+        non_transfer_ids = {tx["id"] for tx in leaf_items if not tx["is_transfer"]}
+        expected_non_transfer_totals = [
+            {**totals, "transfer_net": "0"} for totals in expected_totals
+        ]
+        for view in ("leaf", "top_level"):
+            no_xfer_data = seed_client.get(
+                "/api/transactions",
+                params={"view": view, "transfer_status": "none", "limit": 200},
+            ).json()
+            _assert_transaction_list_shape(no_xfer_data)
+            assert no_xfer_data["totals_by_asset"] == expected_non_transfer_totals
+            if view == "leaf":
+                assert {i["id"] for i in no_xfer_data["items"]} == non_transfer_ids
 
         # Soft-deleted transaction present only with include_deleted=true
         with_deleted_resp = seed_client.get(
@@ -1596,9 +1629,8 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
         json={
             "group_id": g1["id"],
             "name": f"  {shared_cat_name}  ",
-            "exclude_from_totals": True,
             "sort_order": 5,
-            "reason": "Create excluded category",
+            "reason": "Create shared-name category",
         },
     )
     assert c1_resp.status_code == 201, c1_resp.text
@@ -1608,9 +1640,8 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     assert c1["group_id"] == g1["id"]
     assert c1["group_name"] == g1["name"]
     assert c1["group_kind"] == "expense"
-    assert c1["exclude_from_totals"] is True
     assert c1["sort_order"] == 5
-    _assert_new_commit(client, prev_head, expected_reason="Create excluded category")
+    _assert_new_commit(client, prev_head, expected_reason="Create shared-name category")
 
     # Exact same name in a different group is allowed!
     c2_same_name = _create_category(
@@ -1618,7 +1649,6 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     )
     assert c2_same_name["group_id"] == g2["id"]
     assert c2_same_name["group_kind"] == "income"
-    assert c2_same_name["exclude_from_totals"] is False
 
     c1_earlier = _create_category(client, g1["id"], name=f"{prefix} AAA", sort_order=5)
     c1_first = _create_category(client, g1["id"], name=f"{prefix} ZZZ", sort_order=1)
@@ -1689,7 +1719,7 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
         f"/api/categories/{c1_first['id']}",
         json={
             "group_id": g2["id"],
-            "exclude_from_totals": True,
+            "sort_order": 8,
             "reason": "Move to income",
         },
     )
@@ -1698,7 +1728,7 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
     assert moved["group_id"] == g2["id"]
     assert moved["group_name"] == g2["name"]
     assert moved["group_kind"] == "income"
-    assert moved["exclude_from_totals"] is True
+    assert moved["sort_order"] == 8
     _assert_new_commit(client, prev_head, expected_reason="Move to income")
 
     # Archive g2 while c2_same_name is still active
@@ -1784,7 +1814,6 @@ def test_categories_crud_sorting_uniqueness_archived_group_and_noop(
         json={
             "group_id": latest_c1["group_id"],
             "name": latest_c1["name"],
-            "exclude_from_totals": latest_c1["exclude_from_totals"],
             "sort_order": latest_c1["sort_order"],
             "status": latest_c1["status"],
         },
@@ -1805,16 +1834,6 @@ def test_categories_validation_errors_create_zero_commits(client: httpx.Client) 
         {"group_id": grp["id"], "name": "   "},
         {"group_id": grp["id"], "name": "x" * 81},
         {"group_id": True, "name": _next_name("BoolGroup")},
-        {
-            "group_id": grp["id"],
-            "name": _next_name("BadExcl"),
-            "exclude_from_totals": "true",
-        },
-        {
-            "group_id": grp["id"],
-            "name": _next_name("IntExcl"),
-            "exclude_from_totals": 1,
-        },
         {"group_id": grp["id"], "name": _next_name("BoolOrder"), "sort_order": True},
         {
             "group_id": grp["id"],
@@ -1833,7 +1852,6 @@ def test_categories_validation_errors_create_zero_commits(client: httpx.Client) 
     bad_patches: list[dict[str, Any]] = [
         {"group_id": None},
         {"name": None},
-        {"exclude_from_totals": None},
         {"sort_order": None},
         {"status": None},
         {"name": "   "},
@@ -1849,6 +1867,152 @@ def test_categories_validation_errors_create_zero_commits(client: httpx.Client) 
         )
 
     assert _head_commit_id(client) == prev_head
+
+
+def test_categories_reject_removed_exclude_from_totals_and_change_nothing(
+    client: httpx.Client,
+) -> None:
+    grp = _create_group(client)
+    other_grp = _create_group(client)
+    category = _create_category(client, grp["id"], sort_order=3)
+    cat_url = f"/api/categories/{category['id']}"
+    all_categories_before = client.get(
+        "/api/categories", params={"include_archived": "true"}
+    ).json()
+    prev_head = _head_commit_id(client)
+
+    create_body = {"group_id": grp["id"], "name": _next_name("RemovedFieldCreate")}
+    patch_body = {
+        "group_id": other_grp["id"],
+        "name": _next_name("RemovedFieldRename"),
+        "sort_order": 9,
+    }
+    for value in (True, False, None, "true", 1):
+        removed = {"exclude_from_totals": value}
+
+        create_resp = client.post("/api/categories", json={**create_body, **removed})
+        assert create_resp.status_code == 422, (
+            f"Expected 422 for POST /api/categories with {removed!r}, "
+            f"got {create_resp.status_code}"
+        )
+        for payload in (removed, {**patch_body, **removed}):
+            patch_resp = client.patch(cat_url, json=payload)
+            assert patch_resp.status_code == 422, (
+                f"Expected 422 for PATCH {cat_url} with {payload!r}, "
+                f"got {patch_resp.status_code}"
+            )
+
+        # Rejected requests create no category, change no field, and append no commit.
+        assert _head_commit_id(client) == prev_head
+        assert (
+            client.get("/api/categories", params={"include_archived": "true"}).json()
+            == all_categories_before
+        )
+        assert client.get(cat_url).json() == category
+
+    # The same bodies without the removed field are valid.
+    assert client.post("/api/categories", json=create_body).status_code == 201
+    assert client.patch(cat_url, json=patch_body).status_code == 200
+
+
+def test_category_payloads_and_ledger_patches_omit_exclude_from_totals(
+    client: httpx.Client,
+) -> None:
+    grp = _create_group(client)
+    prev_head = _head_commit_id(client)
+    create_resp = client.post(
+        "/api/categories",
+        json={"group_id": grp["id"], "name": _next_name("NoFlagCat")},
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    create_commit = _assert_new_commit(client, prev_head)
+
+    prev_head = _head_commit_id(client)
+    update_resp = client.patch(
+        f"/api/categories/{created['id']}", json={"sort_order": 7}
+    )
+    assert update_resp.status_code == 200
+    updated = update_resp.json()
+    update_commit = _assert_new_commit(client, prev_head)
+
+    # Every other response that embeds a category: category lists, category groups,
+    # transactions, split children, and transaction lists in both views.
+    acct = _create_account(client, name=_next_name("NoFlagAcct"))
+    cat_id = created["id"]
+    tx = _create_tx(client, acct["id"], amount="-12", category_id=cat_id)
+    split_base = _create_tx(client, acct["id"], amount="-30")
+    split_resp = client.put(
+        f"/api/transactions/{split_base['id']}/splits",
+        json={
+            "splits": [
+                {"amount": "-20", "category_id": cat_id},
+                {"amount": "-10", "category_id": cat_id},
+            ]
+        },
+    )
+    assert split_resp.status_code == 200, split_resp.text
+    split_parent = split_resp.json()
+    tx_patch_resp = client.patch(
+        f"/api/transactions/{tx['id']}", json={"payee": "Renamed payee"}
+    )
+    assert tx_patch_resp.status_code == 200
+    group_patch_resp = client.patch(
+        f"/api/category-groups/{grp['id']}", json={"sort_order": 4}
+    )
+    assert group_patch_resp.status_code == 200
+
+    def _get(path: str, **params: Any) -> Any:
+        resp = client.get(path, params=params)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    group = _get(f"/api/category-groups/{grp['id']}")
+    listed_group = next(g for g in _get("/api/category-groups") if g["id"] == grp["id"])
+    leaf_items = _get("/api/transactions", account_id=acct["id"])["items"]
+    top_items = _get("/api/transactions", account_id=acct["id"], view="top_level")[
+        "items"
+    ]
+    assert len(leaf_items) == 3
+    assert len(top_items) == 2
+
+    embedding_txs = [
+        tx,
+        tx_patch_resp.json(),
+        _get(f"/api/transactions/{tx['id']}"),
+        *split_parent["splits"],
+        *_get(f"/api/transactions/{split_parent['id']}")["splits"],
+        *leaf_items,
+        *(t for t in top_items if not t["is_split_parent"]),
+        *(child for t in top_items for child in t["splits"]),
+    ]
+    embedded = [
+        created,
+        updated,
+        _get(f"/api/categories/{cat_id}"),
+        *_get("/api/categories", group_id=grp["id"]),
+        *group["categories"],
+        *listed_group["categories"],
+        *group_patch_resp.json()["categories"],
+        *(t["category"] for t in embedding_txs),
+    ]
+    assert len(embedded) == 7 + len(embedding_txs)
+    for category in embedded:
+        assert category["id"] == cat_id
+        assert "exclude_from_totals" not in category
+        _assert_category_shape(category)
+
+    # The column is gone from the recorded row history, not only from the API payloads.
+    for commit, op in ((create_commit, "insert"), (update_commit, "update")):
+        patch = next(
+            p
+            for p in commit["patches"]
+            if p["table_name"] in {"category", "categories"}
+            and p["op"] == op
+            and str(p["row_pk"]) == str(cat_id)
+        )
+        assert "sort_order" in patch["diff"]
+        assert "exclude_from_totals" not in patch["diff"]
 
 
 # ---------------------------------------------------------------------------
@@ -4522,15 +4686,15 @@ def test_listing_views_and_per_asset_totals_zero_double_counting(
             "net": "-65",
             "inflow": "20",
             "outflow": "-85",
-            "excluded_net": "0",
+            "transfer_net": "0",
         },
         {
             "asset_id": assets["usd"]["id"],
             "asset": assets["usd"],
-            "net": "4670",
+            "net": "4490",
             "inflow": "5000",
-            "outflow": "-330",
-            "excluded_net": "-510",
+            "outflow": "-510",
+            "transfer_net": "-330",
         },
     ]
     assert leaf["totals_by_asset"] == expected_full_totals
@@ -4556,50 +4720,68 @@ def test_listing_views_and_per_asset_totals_zero_double_counting(
     # Identical multi-asset totals in top_level (no double counting!)
     assert top["totals_by_asset"] == expected_full_totals
 
-    # include_excluded=false in leaf view removes excluded categories & transfers from items, count, and excluded_net=="0"
-    leaf_no_excl = c.get(
-        "/api/transactions", params={"view": "leaf", "include_excluded": "false"}
+    # transfer_status=none in leaf view removes transfers from items, count, and transfer_net=="0"
+    leaf_no_xfer = c.get(
+        "/api/transactions", params={"view": "leaf", "transfer_status": "none"}
     ).json()
-    _assert_transaction_list_shape(leaf_no_excl)
-    expected_non_excl_ids = {
+    _assert_transaction_list_shape(leaf_no_xfer)
+    expected_non_xfer_ids = {
         txs["groceries"]["id"],
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
         txs["uncat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["eur_refund"]["id"],
         txs["child_groc"]["id"],
+        txs["child_reimb"]["id"],
     }
-    assert {i["id"] for i in leaf_no_excl["items"]} == expected_non_excl_ids
-    assert leaf_no_excl["total_count"] == 7
-    assert leaf_no_excl["totals_by_asset"] == [
+    assert {i["id"] for i in leaf_no_xfer["items"]} == expected_non_xfer_ids
+    assert leaf_no_xfer["total_count"] == 9
+    assert leaf_no_xfer["totals_by_asset"] == [
         {
             "asset_id": assets["eur"]["id"],
             "asset": assets["eur"],
             "net": "-65",
             "inflow": "20",
             "outflow": "-85",
-            "excluded_net": "0",
+            "transfer_net": "0",
         },
         {
             "asset_id": assets["usd"]["id"],
             "asset": assets["usd"],
-            "net": "4670",
+            "net": "4490",
             "inflow": "5000",
-            "outflow": "-330",
-            "excluded_net": "0",
+            "outflow": "-510",
+            "transfer_net": "0",
         },
     ]
 
-    # include_excluded=false in top_level keeps split parent (has non-excluded child) & sets excluded_net=="0"
-    top_no_excl = c.get(
-        "/api/transactions", params={"view": "top_level", "include_excluded": "false"}
+    # transfer_status=none in top_level keeps split parent (has non-transfer child) & sets transfer_net=="0"
+    top_no_xfer = c.get(
+        "/api/transactions", params={"view": "top_level", "transfer_status": "none"}
     ).json()
-    _assert_transaction_list_shape(top_no_excl)
-    assert txs["split_parent"]["id"] in {i["id"] for i in top_no_excl["items"]}
-    assert txs["excluded_cat"]["id"] not in {i["id"] for i in top_no_excl["items"]}
-    assert txs["unlinked_xfer"]["id"] not in {i["id"] for i in top_no_excl["items"]}
-    assert top_no_excl["totals_by_asset"] == leaf_no_excl["totals_by_asset"]
+    _assert_transaction_list_shape(top_no_xfer)
+    assert {i["id"] for i in top_no_xfer["items"]} == {
+        txs["groceries"]["id"],
+        txs["dining_pending"]["id"],
+        txs["salary"]["id"],
+        txs["uncat"]["id"],
+        txs["reimbursable"]["id"],
+        txs["eur_expense"]["id"],
+        txs["eur_refund"]["id"],
+        txs["split_parent"]["id"],
+    }
+    assert top_no_xfer["total_count"] == 8
+    assert top_no_xfer["totals_by_asset"] == leaf_no_xfer["totals_by_asset"]
+
+    # The removed include_excluded parameter has no effect on items or totals
+    for view, unfiltered in (("leaf", leaf), ("top_level", top)):
+        ignored_resp = c.get(
+            "/api/transactions", params={"view": view, "include_excluded": "false"}
+        )
+        assert ignored_resp.status_code == 200
+        assert ignored_resp.json() == unfiltered
 
 
 def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -> None:
@@ -4640,7 +4822,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     assert _ids({"category_group_id": groups["living"]["id"]}) == {
         txs["groceries"]["id"],
         txs["dining_pending"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["eur_refund"]["id"],
         txs["child_groc"]["id"],
@@ -4665,7 +4847,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         txs["groceries"]["id"],
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["eur_refund"]["id"],
         txs["child_groc"]["id"],
@@ -4680,7 +4862,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     assert _ids([("tag_id", tags["work"]["id"])]) == {
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["child_reimb"]["id"],
     }
     assert _ids(
@@ -4691,7 +4873,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
         ]
     ) == {
         txs["dining_pending"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
     }
     assert _ids(
         [
@@ -4702,7 +4884,7 @@ def test_listing_all_filters_and_query_validation(listing_env: dict[str, Any]) -
     ) == {
         txs["dining_pending"]["id"],
         txs["salary"]["id"],
-        txs["excluded_cat"]["id"],
+        txs["reimbursable"]["id"],
         txs["eur_expense"]["id"],
         txs["child_reimb"]["id"],
     }
@@ -4925,6 +5107,388 @@ def test_listing_sorting_tie_breaking_and_pagination_totals_independence(
     assert tail_page["items"] == []
     assert tail_page["total_count"] == 13
     assert tail_page["totals_by_asset"] == expected_totals
+
+
+def test_transfer_net_counts_only_transfers_across_views_and_mixed_splits(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("TransferNetAsset"))
+    acct = _create_account(client, name=_next_name("TransferNetAcct"))
+    acct_other = _create_account(client, name=_next_name("TransferNetOther"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    def _tx(amount: str, **extra: Any) -> dict[str, Any]:
+        return _create_tx(
+            client, acct["id"], amount=amount, asset_id=asset["id"], **extra
+        )
+
+    def _split(amount: str, splits: list[dict[str, Any]]) -> dict[str, Any]:
+        resp = client.put(
+            f"/api/transactions/{_tx(amount)['id']}/splits", json={"splits": splits}
+        )
+        assert resp.status_code == 200, resp.text
+        parent = resp.json()
+        _assert_transaction_shape(parent)
+        return parent
+
+    expense = _tx("-100", category_id=cat_expense["id"])
+    income = _tx("40", category_id=cat_income["id"])
+    uncategorized = _tx("-7")
+    unlinked = _tx("15", is_transfer=True)
+    paired_out = _tx("-50", transfer_account_id=acct_other["id"])
+    mixed = _split(
+        "-90",
+        [
+            {"amount": "-60", "category_id": cat_expense["id"]},
+            {"amount": "-45"},
+            {"amount": "20", "category_id": cat_income["id"]},
+            {"amount": "-5", "is_transfer": True},
+        ],
+    )
+    no_transfers = _split(
+        "12", [{"amount": "20", "category_id": cat_income["id"]}, {"amount": "-8"}]
+    )
+    only_transfers = _split(
+        "-30",
+        [
+            {"amount": "-10", "is_transfer": True},
+            {"amount": "-20", "is_transfer": True},
+        ],
+    )
+
+    def _list(**params: Any) -> tuple[set[int], list[dict[str, Any]]]:
+        resp = client.get(
+            "/api/transactions", params={"asset_id": asset["id"], **params}
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert data["total_count"] == len(data["items"])
+        return {item["id"] for item in data["items"]}, data["totals_by_asset"]
+
+    def _totals(
+        net: str, inflow: str, outflow: str, transfer_net: str
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ]
+
+    standalone_non_transfer_ids = {expense["id"], income["id"], uncategorized["id"]}
+    standalone_transfer_ids = {
+        unlinked["id"],
+        paired_out["id"],
+        paired_out["transfer_transaction_id"],
+    }
+    split_parents = (mixed, no_transfers, only_transfers)
+    split_children = [child for parent in split_parents for child in parent["splits"]]
+    transfer_child_ids = {ch["id"] for ch in split_children if ch["is_transfer"]}
+    non_transfer_child_ids = {
+        ch["id"] for ch in split_children if not ch["is_transfer"]
+    }
+
+    # inflow: 40 + 20 + 20; outflow: -100 - 7 - 60 - 45 - 8
+    # transfer_net: 15 - 50 + 50 - 5 - 10 - 20
+    expected_all = _totals("-140", "80", "-220", "-20")
+    expected_no_transfers = _totals("-140", "80", "-220", "0")
+
+    # No transfer_status filter: every leaf counts once, in the same bucket in both views.
+    leaf_ids, leaf_totals = _list(view="leaf")
+    assert leaf_ids == (
+        standalone_non_transfer_ids
+        | standalone_transfer_ids
+        | non_transfer_child_ids
+        | transfer_child_ids
+    )
+    assert leaf_totals == expected_all
+    top_ids, top_totals = _list(view="top_level")
+    assert top_ids == (
+        standalone_non_transfer_ids
+        | standalone_transfer_ids
+        | {parent["id"] for parent in split_parents}
+    )
+    assert top_totals == expected_all
+
+    # Transfer children of matched split parents count in transfer_net, whichever filter
+    # matched the parent: -5 - 10 - 20 for all three parents, -5 for the mixed one.
+    for view, expected_ids in (
+        ("leaf", non_transfer_child_ids | transfer_child_ids),
+        ("top_level", {parent["id"] for parent in split_parents}),
+    ):
+        split_ids, split_totals = _list(view=view, is_split="true")
+        assert split_ids == expected_ids
+        assert split_totals == _totals("-73", "40", "-113", "-35")
+    by_category_ids, by_category_totals = _list(
+        view="top_level", category_id=cat_expense["id"]
+    )
+    assert by_category_ids == {expense["id"], mixed["id"]}
+    assert by_category_totals[0]["transfer_net"] == "-5"
+
+    # transfer_status=none, leaf: no transfers are returned and transfer_net is "0".
+    leaf_none_ids, leaf_none_totals = _list(view="leaf", transfer_status="none")
+    assert leaf_none_ids == standalone_non_transfer_ids | non_transfer_child_ids
+    assert leaf_none_totals == expected_no_transfers
+
+    # transfer_status=none, top_level: the mixed parent stays, its transfer child is left
+    # out of transfer_net, and its other children still count. A parent whose children are
+    # all transfers has no matching child, so it is not returned.
+    top_none_ids, top_none_totals = _list(view="top_level", transfer_status="none")
+    assert top_none_ids == (
+        standalone_non_transfer_ids | {mixed["id"], no_transfers["id"]}
+    )
+    assert top_none_totals == expected_no_transfers
+    split_none_ids, split_none_totals = _list(
+        view="top_level", transfer_status="none", is_split="true"
+    )
+    assert split_none_ids == {mixed["id"], no_transfers["id"]}
+    assert split_none_totals == _totals("-73", "40", "-113", "0")
+
+    # Transfer-only matches in leaf view leave net, inflow, and outflow at "0".
+    any_ids, any_totals = _list(view="leaf", transfer_status="any_transfer")
+    assert any_ids == standalone_transfer_ids | transfer_child_ids
+    assert any_totals == _totals("0", "0", "0", "-20")
+    paired_ids, paired_totals = _list(view="leaf", transfer_status="paired")
+    assert paired_ids == {paired_out["id"], paired_out["transfer_transaction_id"]}
+    assert paired_totals == _totals("0", "0", "0", "0")
+
+    # One side of a paired transfer, seen from the receiving account.
+    for view in ("leaf", "top_level"):
+        other_ids, other_totals = _list(view=view, account_id=acct_other["id"])
+        assert other_ids == {paired_out["transfer_transaction_id"]}
+        assert other_totals == _totals("0", "0", "0", "50")
+
+
+def test_top_level_transfer_filters_total_all_children_of_matched_split_parents(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("TransferFilterAsset"))
+    acct = _create_account(client, name=_next_name("TransferFilterAcct"))
+    acct_other = _create_account(client, name=_next_name("TransferFilterOther"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    def _tx(
+        amount: str, account: dict[str, Any] = acct, **extra: Any
+    ) -> dict[str, Any]:
+        return _create_tx(
+            client, account["id"], amount=amount, asset_id=asset["id"], **extra
+        )
+
+    def _split(amount: str, splits: list[dict[str, Any]]) -> dict[str, Any]:
+        resp = client.put(
+            f"/api/transactions/{_tx(amount)['id']}/splits", json={"splits": splits}
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    # Neither of these has a transfer, so no transfer filter below may match them.
+    _tx("-100", category_id=cat_expense["id"])
+    _split(
+        "-12", [{"amount": "-9", "category_id": cat_expense["id"]}, {"amount": "-3"}]
+    )
+
+    unlinked = _tx("15", is_transfer=True)
+    paired_out = _tx("-50", transfer_account_id=acct_other["id"])
+    mixed_unlinked = _split(
+        "-90",
+        [
+            {"amount": "-60", "category_id": cat_expense["id"]},
+            {"amount": "-45"},
+            {"amount": "20", "category_id": cat_income["id"]},
+            {"amount": "-5", "is_transfer": True},
+        ],
+    )
+    mixed_paired = _split(
+        "200",
+        [
+            {"amount": "500", "category_id": cat_income["id"]},
+            {"amount": "-230", "category_id": cat_expense["id"]},
+            {"amount": "-70", "is_transfer": True},
+        ],
+    )
+    deposit = _tx("70", acct_other, is_transfer=True)
+    link_resp = client.post(
+        f"/api/transactions/{mixed_paired['splits'][2]['id']}/transfer-link",
+        json={"counterpart_transaction_id": deposit["id"]},
+    )
+    assert link_resp.status_code == 200, link_resp.text
+    assert link_resp.json()["transfer_transaction_id"] == deposit["id"]
+
+    unlinked_ids = {unlinked["id"], mixed_unlinked["id"]}
+    paired_acct_ids = {paired_out["id"], mixed_paired["id"]}
+    paired_other_ids = {paired_out["transfer_transaction_id"], deposit["id"]}
+
+    # Every child of a matched parent counts, not only the transfer child that matched:
+    #   mixed_unlinked: inflow 20, outflow -60 - 45, transfer -5
+    #   mixed_paired:   inflow 500, outflow -230, transfer -70
+    # Both sides of a pair cancel out, so the account_id cases show one side on its own.
+    one_account = {"account_id": acct["id"]}
+    cases: list[tuple[dict[str, Any], set[int], tuple[str, str, str, str]]] = [
+        # transfer_net: 15 - 5
+        (
+            {"transfer_status": "unlinked"},
+            unlinked_ids,
+            ("-85", "20", "-105", "10"),
+        ),
+        # transfer_net: (-50 + 50) + (-70 + 70)
+        (
+            {"transfer_status": "paired"},
+            paired_acct_ids | paired_other_ids,
+            ("270", "500", "-230", "0"),
+        ),
+        # transfer_net: -50 - 70
+        (
+            {"transfer_status": "paired", **one_account},
+            paired_acct_ids,
+            ("270", "500", "-230", "-120"),
+        ),
+        # transfer_net: 10 + 0
+        (
+            {"transfer_status": "any_transfer"},
+            unlinked_ids | paired_acct_ids | paired_other_ids,
+            ("185", "520", "-335", "10"),
+        ),
+        # transfer_net: 10 - 120
+        (
+            {"transfer_status": "any_transfer", **one_account},
+            unlinked_ids | paired_acct_ids,
+            ("185", "520", "-335", "-110"),
+        ),
+    ]
+    for params, expected_ids, (net, inflow, outflow, transfer_net) in cases:
+        resp = client.get(
+            "/api/transactions",
+            params={"view": "top_level", "asset_id": asset["id"], **params},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert {item["id"] for item in data["items"]} == expected_ids, params
+        assert data["total_count"] == len(expected_ids), params
+        assert data["totals_by_asset"] == [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ], params
+
+
+def test_top_level_totals_include_soft_deleted_mixed_split_parent_only_on_request(
+    client: httpx.Client,
+) -> None:
+    asset = _create_asset(client, name=_next_name("DeletedSplitAsset"))
+    acct = _create_account(client, name=_next_name("DeletedSplitAcct"))
+    cat_expense = _create_category(client, _create_group(client)["id"])
+    cat_income = _create_category(client, _create_group(client, kind="income")["id"])
+
+    kept_expense = _create_tx(
+        client,
+        acct["id"],
+        amount="-100",
+        asset_id=asset["id"],
+        category_id=cat_expense["id"],
+    )
+    kept_transfer = _create_tx(
+        client, acct["id"], amount="8", asset_id=asset["id"], is_transfer=True
+    )
+    deleted = _create_tx(client, acct["id"], amount="-90", asset_id=asset["id"])
+    split_resp = client.put(
+        f"/api/transactions/{deleted['id']}/splits",
+        json={
+            "splits": [
+                {"amount": "-60", "category_id": cat_expense["id"]},
+                {"amount": "-45"},
+                {"amount": "20", "category_id": cat_income["id"]},
+                {"amount": "-5", "is_transfer": True},
+            ]
+        },
+    )
+    assert split_resp.status_code == 200, split_resp.text
+    assert client.delete(f"/api/transactions/{deleted['id']}").status_code == 204
+
+    kept_ids = {kept_expense["id"], kept_transfer["id"]}
+    cases: list[tuple[dict[str, Any], set[int], tuple[str, str, str, str]]] = [
+        # Without include_deleted the deleted parent and its children contribute nothing.
+        ({}, kept_ids, ("-100", "0", "-100", "8")),
+        (
+            {"transfer_status": "none"},
+            {kept_expense["id"]},
+            ("-100", "0", "-100", "0"),
+        ),
+        # outflow: -100 - 60 - 45; transfer_net: 8 - 5
+        (
+            {"include_deleted": "true"},
+            kept_ids | {deleted["id"]},
+            ("-185", "20", "-205", "3"),
+        ),
+        # transfer_status=none drops only the transfers from the totals.
+        (
+            {"include_deleted": "true", "transfer_status": "none"},
+            {kept_expense["id"], deleted["id"]},
+            ("-185", "20", "-205", "0"),
+        ),
+    ]
+    for params, expected_ids, (net, inflow, outflow, transfer_net) in cases:
+        resp = client.get(
+            "/api/transactions",
+            params={"view": "top_level", "asset_id": asset["id"], **params},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        _assert_transaction_list_shape(data)
+        assert {item["id"] for item in data["items"]} == expected_ids, params
+        assert data["total_count"] == len(expected_ids), params
+        assert data["totals_by_asset"] == [
+            {
+                "asset_id": asset["id"],
+                "asset": asset,
+                "net": net,
+                "inflow": inflow,
+                "outflow": outflow,
+                "transfer_net": transfer_net,
+            }
+        ], params
+
+
+def test_openapi_document_drops_removed_fields_and_query_parameter(
+    live_stack: LiveStack,
+) -> None:
+    resp = httpx.get(f"{live_stack.app_url}/openapi.json", timeout=10.0)
+    assert resp.status_code == 200
+    document = resp.json()
+
+    list_params = {
+        p["name"]
+        for p in document["paths"]["/api/transactions"]["get"]["parameters"]
+        if p["in"] == "query"
+    }
+    assert {"view", "transfer_status", "include_deleted"}.issubset(list_params)
+    assert "include_excluded" not in list_params
+
+    totals_schema = document["components"]["schemas"]["AssetTotalsOut"]
+    assert set(totals_schema["properties"]) == ASSET_TOTALS_KEYS
+    assert set(totals_schema["required"]) == ASSET_TOTALS_KEYS
+
+    for removed_name in (
+        "include_in_net_worth",
+        "exclude_from_totals",
+        "include_excluded",
+        "excluded_net",
+    ):
+        assert removed_name not in resp.text, (
+            f"OpenAPI document still mentions {removed_name!r}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -6236,16 +6800,12 @@ def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_total
         asset_alpha = _create_asset(c, name="Alpha Coin", symbol="ALP")
         asset_beta_low = _create_asset(c, name="Beta Shared")
         asset_beta_high = _create_asset(c, name="Beta Shared")
-        asset_excl_only = _create_asset(c, name="Gamma Excluded Only", symbol="GAM")
+        asset_xfer_only = _create_asset(c, name="Gamma Transfer Only", symbol="GAM")
         asset_unused = _create_asset(c, name="AAA Unused", symbol="AAA")
         assert asset_beta_low["id"] < asset_beta_high["id"]
         _set_base_asset(c, asset_alpha["id"])
 
         acct = _create_account(c, name="Decimal Test Account")
-        grp = _create_group(c, name="ExclGroup", kind="expense")
-        cat_excl = _create_category(
-            c, grp["id"], name="ExcludedOnly", exclude_from_totals=True
-        )
 
         # 1. Exact decimal splits with zero rounding:
         # "0.1" + "0.2" == "0.3"
@@ -6377,7 +6937,7 @@ def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_total
             asset_id=asset_beta_high["id"],
         )
 
-        # Beta Shared (lower ID): 39-digit net, inflow, outflow, AND excluded_net!
+        # Beta Shared (lower ID): 39-digit net, inflow, outflow, AND transfer_net!
         for amt in ("9" * 38, "9" * 38, "9" * 38, "-" + "8" * 38, "-" + "8" * 38):
             _create_tx(
                 c,
@@ -6386,24 +6946,24 @@ def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_total
                 amount=amt,
                 asset_id=asset_beta_low["id"],
             )
-        for excl_amt in ("9" * 38, "9" * 38):
+        for xfer_amt in ("9" * 38, "9" * 38):
             _create_tx(
                 c,
                 acct["id"],
                 tx_date="2026-07-06",
-                amount=excl_amt,
+                amount=xfer_amt,
                 asset_id=asset_beta_low["id"],
                 is_transfer=True,
             )
 
-        # Gamma Excluded Only: has ONLY an excluded-category transaction
+        # Gamma Transfer Only: has ONLY a transfer transaction
         _create_tx(
             c,
             acct["id"],
             tx_date="2026-07-07",
             amount="-12.34",
-            asset_id=asset_excl_only["id"],
-            category_id=cat_excl["id"],
+            asset_id=asset_xfer_only["id"],
+            is_transfer=True,
         )
 
         # Verify totals_by_asset ordering, exact arithmetic, and >38-digit canonical strings!
@@ -6417,7 +6977,7 @@ def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_total
             asset_alpha["id"],
             asset_beta_low["id"],
             asset_beta_high["id"],
-            asset_excl_only["id"],
+            asset_xfer_only["id"],
             asset_zeta["id"],
         }
         assert [t["asset_id"] for t in full_list["totals_by_asset"]] == [
@@ -6427,7 +6987,7 @@ def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_total
             asset_alpha["id"],
             asset_beta_low["id"],
             asset_beta_high["id"],
-            asset_excl_only["id"],
+            asset_xfer_only["id"],
             asset_zeta["id"],
         ]
         assert asset_unused["id"] not in {
@@ -6439,14 +6999,14 @@ def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_total
         assert totals_by_id[asset_alpha["id"]]["net"] == "0.3"
         assert totals_by_id[asset_alpha["id"]]["inflow"] == "10.8"
         assert totals_by_id[asset_alpha["id"]]["outflow"] == "-10.5"
-        assert totals_by_id[asset_alpha["id"]]["excluded_net"] == "0"
+        assert totals_by_id[asset_alpha["id"]]["transfer_net"] == "0"
 
         # Beta Shared (low ID): all four totals exceed 38 digits!
         assert totals_by_id[asset_beta_low["id"]]["inflow"] == "2" + "9" * 37 + "7"
         assert totals_by_id[asset_beta_low["id"]]["outflow"] == "-1" + "7" * 37 + "6"
         assert totals_by_id[asset_beta_low["id"]]["net"] == "1" + "2" * 37 + "1"
         assert (
-            totals_by_id[asset_beta_low["id"]]["excluded_net"] == "1" + "9" * 37 + "8"
+            totals_by_id[asset_beta_low["id"]]["transfer_net"] == "1" + "9" * 37 + "8"
         )
 
         # Beta Shared (high ID): 39 total digits (21 int + 18 frac)!
@@ -6460,23 +7020,23 @@ def test_exact_decimal_arithmetic_precision_sorting_filtering_and_overflow_total
             == "300000000000000003.000000000000000001"
         )
 
-        # Gamma Excluded Only: present with net="0" when include_excluded=true,
-        # omitted entirely when include_excluded=false!
-        assert totals_by_id[asset_excl_only["id"]] == {
-            "asset_id": asset_excl_only["id"],
-            "asset": asset_excl_only,
+        # Gamma Transfer Only: present with net="0" by default,
+        # omitted entirely when transfer_status=none!
+        assert totals_by_id[asset_xfer_only["id"]] == {
+            "asset_id": asset_xfer_only["id"],
+            "asset": asset_xfer_only,
             "net": "0",
             "inflow": "0",
             "outflow": "0",
-            "excluded_net": "-12.34",
+            "transfer_net": "-12.34",
         }
-        no_excl_list = c.get(
+        no_xfer_list = c.get(
             "/api/transactions",
-            params={"include_excluded": "false", "limit": 200},
+            params={"transfer_status": "none", "limit": 200},
         ).json()
-        _assert_transaction_list_shape(no_excl_list)
-        assert asset_excl_only["id"] not in {
-            t["asset_id"] for t in no_excl_list["totals_by_asset"]
+        _assert_transaction_list_shape(no_xfer_list)
+        assert asset_xfer_only["id"] not in {
+            t["asset_id"] for t in no_xfer_list["totals_by_asset"]
         }
 
         # 3. Numeric sorting & inclusive min_amount/max_amount filtering across tricky values:
