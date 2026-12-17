@@ -4929,3 +4929,200 @@ def test_sync_shared_unknown_holding_resolves_each_security_separately(
         assert sync4["holdings_updated"] == 0
         assert sync4["snapshots_created"] == 0
         assert len(_get_snapshots(api, acct_id, unk_h["id"])) == 3
+
+
+# ---------------------------------------------------------------------------
+# 17. Transactions not ready yet: empty first page with an empty next_cursor
+# ---------------------------------------------------------------------------
+
+
+def test_sync_transactions_not_ready_yet_keeps_cursor_and_imports_later(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with _plaid_env(
+        tmp_path_factory,
+        seed_profile="realistic",
+        log_filename="plaid-tx-not-ready.log",
+    ) as (_, api, fake):
+        seeded_usd = _get_assets_by_symbol(api)["USD"][0]
+
+        def page(
+            added: list[dict[str, Any]], next_cursor: str, has_more: bool = False
+        ) -> dict[str, Any]:
+            return {
+                "added": added,
+                "modified": [],
+                "removed": [],
+                "next_cursor": next_cursor,
+                "has_more": has_more,
+            }
+
+        def tx_request_cursors() -> list[Any]:
+            return [
+                r["body"].get("cursor")
+                for r in fake.requests()
+                if r["path"] == "/transactions/sync"
+            ]
+
+        tok = "access-sandbox-not-ready"
+        fake.register_item(
+            public_token="pub-not-ready",
+            access_token=tok,
+            external_item_id="item-not-ready",
+            products=["transactions"],
+            available_products=["balance"],
+            accounts=[
+                _plaid_account(
+                    "nr-chk",
+                    "Not Ready Checking",
+                    current=500.00,
+                    iso_currency_code="USD",
+                )
+            ],
+            sync_pages={"": page([], "")},
+        )
+        fake.apply()
+
+        # First connect with the default initial sync: Plaid has no transactions yet.
+        fake.clear_requests()
+        ex_resp = api.post(
+            "/api/plaid/items/exchange", json={"public_token": "pub-not-ready"}
+        )
+        assert ex_resp.status_code == 201, ex_resp.text
+        ex = ex_resp.json()
+        assert set(ex.keys()) == PLAID_EXCHANGE_KEYS
+        _assert_plaid_item_shape(ex["item"])
+        assert ex["item"]["status"] == "active"
+        assert ex["item"]["error_code"] is None
+        sync1 = ex["sync"]
+        assert sync1 is not None
+        _assert_sync_result_shape(sync1)
+        assert sync1["status"] == "ok"
+        assert len(sync1["warnings"]) >= 1
+        assert sync1["accounts_created"] == 1
+        assert sync1["transactions_added"] == 0
+        cursors1 = tx_request_cursors()
+        assert len(cursors1) == 1
+        assert not cursors1[0]
+
+        item_id = ex["item"]["id"]
+        item1 = api.get(f"/api/plaid/items/{item_id}").json()
+        assert item1["status"] == "active"
+        assert item1["last_synced_at"] == sync1["synced_at"]
+        acct_id = item1["accounts"][0]["account_id"]
+        acct1 = _get_account(api, acct_id)
+        assert len(acct1["holdings"]) == 1
+        assert acct1["holdings"][0]["asset"]["id"] == seeded_usd["id"]
+        assert acct1["holdings"][0]["quantity"] == "500"
+        assert len(_get_snapshots(api, acct_id, acct1["holdings"][0]["id"])) == 1
+        assert _list_txs(api, account_id=acct_id) == []
+
+        # Sync 2: Plaid now has transactions. No cursor was saved, so the sync
+        # starts from the beginning again and imports them.
+        fake.items[tok]["sync_pages"] = {
+            "": page(
+                [
+                    _plaid_tx(
+                        "tx-nr-1", "nr-chk", amount=12.50, merchant_name="Ready Cafe"
+                    ),
+                    _plaid_tx(
+                        "tx-nr-2", "nr-chk", amount=40.00, merchant_name="Ready Market"
+                    ),
+                ],
+                "cur-ready-1",
+            )
+        }
+        fake.apply()
+        fake.clear_requests()
+
+        sync2_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync2_resp.status_code == 200, sync2_resp.text
+        sync2 = sync2_resp.json()
+        _assert_sync_result_shape(sync2)
+        assert sync2["status"] == "ok"
+        assert sync2["warnings"] == []
+        assert sync2["transactions_added"] == 2
+        cursors2 = tx_request_cursors()
+        assert len(cursors2) == 1
+        assert not cursors2[0]
+        assert sorted(t["payee"] for t in _list_txs(api, account_id=acct_id)) == [
+            "Ready Cafe",
+            "Ready Market",
+        ]
+
+        # Sync 3: the same empty answer on an item with a saved cursor is
+        # non-fatal and leaves "cur-ready-1" in use.
+        fake.items[tok]["sync_pages"]["cur-ready-1"] = page([], "")
+        fake.apply()
+        fake.clear_requests()
+
+        sync3_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync3_resp.status_code == 200, sync3_resp.text
+        sync3 = sync3_resp.json()
+        _assert_sync_result_shape(sync3)
+        assert sync3["status"] == "ok"
+        assert len(sync3["warnings"]) >= 1
+        assert sync3["transactions_added"] == 0
+        assert tx_request_cursors() == ["cur-ready-1"]
+        assert api.get(f"/api/plaid/items/{item_id}").json()["status"] == "active"
+        assert len(_list_txs(api, account_id=acct_id)) == 2
+
+        # Sync 4: the next sync still starts from "cur-ready-1" and imports new data.
+        fake.items[tok]["sync_pages"]["cur-ready-1"] = page(
+            [_plaid_tx("tx-nr-3", "nr-chk", amount=7.25, merchant_name="Later Deli")],
+            "cur-ready-2",
+        )
+        fake.apply()
+        fake.clear_requests()
+
+        sync4_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync4_resp.status_code == 200, sync4_resp.text
+        sync4 = sync4_resp.json()
+        assert sync4["status"] == "ok"
+        assert sync4["transactions_added"] == 1
+        assert tx_request_cursors() == ["cur-ready-1"]
+        later = [
+            t for t in _list_txs(api, account_id=acct_id) if t["payee"] == "Later Deli"
+        ]
+        assert len(later) == 1
+        assert later[0]["amount"] == "-7.25"
+        assert len(_list_txs(api, account_id=acct_id)) == 3
+
+        # Sync 5: an empty next_cursor with has_more=true is malformed -> 502,
+        # nothing from that page is imported and the cursor does not move.
+        fake.items[tok]["sync_pages"]["cur-ready-2"] = page(
+            [
+                _plaid_tx(
+                    "tx-nr-4", "nr-chk", amount=3.00, merchant_name="Malformed Page"
+                )
+            ],
+            "",
+            has_more=True,
+        )
+        fake.apply()
+        fake.clear_requests()
+
+        sync5_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync5_resp.status_code == 502, sync5_resp.text
+        assert tx_request_cursors()[0] == "cur-ready-2"
+        assert all(
+            t["payee"] != "Malformed Page" for t in _list_txs(api, account_id=acct_id)
+        )
+
+        # Once Plaid answers correctly, the sync resumes from "cur-ready-2".
+        fake.items[tok]["sync_pages"]["cur-ready-2"] = page(
+            [
+                _plaid_tx(
+                    "tx-nr-4", "nr-chk", amount=3.00, merchant_name="Malformed Page"
+                )
+            ],
+            "cur-ready-3",
+        )
+        fake.apply()
+        fake.clear_requests()
+
+        sync6_resp = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert sync6_resp.status_code == 200, sync6_resp.text
+        assert sync6_resp.json()["transactions_added"] == 1
+        assert tx_request_cursors() == ["cur-ready-2"]
+        assert len(_list_txs(api, account_id=acct_id)) == 4
