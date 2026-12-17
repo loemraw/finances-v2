@@ -109,6 +109,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/asset-rates/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Effective Asset Rates */
+        get: operations["list_effective_asset_rates_api_asset_rates_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assets": {
         parameters: {
             query?: never;
@@ -143,6 +160,41 @@ export interface paths {
         head?: never;
         /** Update Asset */
         patch: operations["update_asset_api_assets__asset_id__patch"];
+        trace?: never;
+    };
+    "/api/assets/{asset_id}/rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Asset Rates */
+        get: operations["list_asset_rates_api_assets__asset_id__rates_get"];
+        put?: never;
+        /** Create Asset Rate */
+        post: operations["create_asset_rate_api_assets__asset_id__rates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assets/{asset_id}/rates/{rate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Asset Rate */
+        delete: operations["delete_asset_rate_api_assets__asset_id__rates__rate_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/categories": {
@@ -601,6 +653,41 @@ export interface components {
             /** Updated At */
             updated_at: string;
         };
+        /** AssetRateCreateIn */
+        AssetRateCreateIn: {
+            /** As Of */
+            as_of?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Quote Asset Id */
+            quote_asset_id?: number | null;
+            /** Rate */
+            rate: string;
+            /**
+             * Reason
+             * @default Record asset rate
+             */
+            reason: string;
+        };
+        /** AssetRateOut */
+        AssetRateOut: {
+            /** As Of */
+            as_of: string;
+            /** Asset Id */
+            asset_id: number;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /** Note */
+            note: string | null;
+            /** Quote Asset Id */
+            quote_asset_id: number;
+            /** Rate */
+            rate: string;
+            /** Source */
+            source: string;
+        };
         /** AssetUpdateIn */
         AssetUpdateIn: {
             /** Name */
@@ -792,6 +879,21 @@ export interface components {
             /** Outflow Cents */
             outflow_cents: number;
         };
+        /** EffectiveAssetRateOut */
+        EffectiveAssetRateOut: {
+            /** As Of */
+            as_of: string | null;
+            /** Asset Id */
+            asset_id: number;
+            /** Is Identity */
+            is_identity: boolean;
+            /** Quote Asset Id */
+            quote_asset_id: number;
+            /** Rate */
+            rate: string | null;
+            /** Source */
+            source: string | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -828,8 +930,6 @@ export interface components {
             as_of?: string | null;
             /** Asset Id */
             asset_id: number;
-            /** Market Value Cents */
-            market_value_cents?: number | null;
             /** Note */
             note?: string | null;
             /** Notes */
@@ -841,8 +941,6 @@ export interface components {
              * @default Add account holding
              */
             reason: string;
-            /** Valuation Currency */
-            valuation_currency?: string | null;
         };
         /** HoldingOut */
         HoldingOut: {
@@ -855,8 +953,6 @@ export interface components {
             created_at: string;
             /** Id */
             id: number;
-            /** Market Value Cents */
-            market_value_cents: number | null;
             /** Notes */
             notes: string | null;
             /** Quantity */
@@ -865,15 +961,11 @@ export interface components {
             source: string;
             /** Updated At */
             updated_at: string;
-            /** Valuation Currency */
-            valuation_currency: string | null;
         };
         /** HoldingSnapshotCreateIn */
         HoldingSnapshotCreateIn: {
             /** As Of */
             as_of?: string | null;
-            /** Market Value Cents */
-            market_value_cents?: number | null;
             /** Note */
             note?: string | null;
             /** Quantity */
@@ -883,8 +975,6 @@ export interface components {
              * @default Record holding snapshot
              */
             reason: string;
-            /** Valuation Currency */
-            valuation_currency?: string | null;
         };
         /** HoldingSnapshotOut */
         HoldingSnapshotOut: {
@@ -896,16 +986,12 @@ export interface components {
             holding_id: number;
             /** Id */
             id: number;
-            /** Market Value Cents */
-            market_value_cents: number | null;
             /** Note */
             note: string | null;
             /** Quantity */
             quantity: string;
             /** Source */
             source: string;
-            /** Valuation Currency */
-            valuation_currency: string | null;
         };
         /** HoldingUpdateIn */
         HoldingUpdateIn: {
@@ -923,16 +1009,12 @@ export interface components {
             as_of?: string | null;
             /** Asset Id */
             asset_id: number;
-            /** Market Value Cents */
-            market_value_cents?: number | null;
             /** Note */
             note?: string | null;
             /** Notes */
             notes?: string | null;
             /** Quantity */
             quantity: string;
-            /** Valuation Currency */
-            valuation_currency?: string | null;
         };
         /** LedgerCommitOut */
         LedgerCommitOut: {
@@ -1699,6 +1781,38 @@ export interface operations {
             };
         };
     };
+    list_effective_asset_rates_api_asset_rates_latest_get: {
+        parameters: {
+            query?: {
+                quote_asset_id?: number | null;
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectiveAssetRateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_assets_api_assets_get: {
         parameters: {
             query?: never;
@@ -1806,6 +1920,109 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AssetOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_asset_rates_api_assets__asset_id__rates_get: {
+        parameters: {
+            query?: {
+                quote_asset_id?: number | null;
+                limit?: number;
+                start?: string | null;
+                end?: string | null;
+            };
+            header?: never;
+            path: {
+                asset_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetRateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_asset_rate_api_assets__asset_id__rates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                asset_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetRateCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetRateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_asset_rate_api_assets__asset_id__rates__rate_id__delete: {
+        parameters: {
+            query?: {
+                reason?: string;
+            };
+            header?: never;
+            path: {
+                asset_id: number;
+                rate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

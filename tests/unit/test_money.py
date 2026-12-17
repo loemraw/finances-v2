@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import pytest
-from app.money import canonicalize_quantity, cents_to_decimal_str, decimal_to_cents
+from app.money import (
+    canonicalize_quantity,
+    canonicalize_rate,
+    cents_to_decimal_str,
+    decimal_to_cents,
+)
 
 
 @pytest.mark.parametrize(
@@ -106,3 +111,57 @@ def test_canonicalize_quantity_valid(raw: str, expected: str) -> None:
 def test_canonicalize_quantity_rejects_invalid(bad: object) -> None:
     with pytest.raises(ValueError):
         canonicalize_quantity(bad)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0", "0"),
+        ("0.00", "0"),
+        ("+0", "0"),
+        ("0e-5", "0"),
+        ("0.00000010", "0.0000001"),
+        ("295.50", "295.5"),
+        ("  285  ", "285"),
+        ("+1.250", "1.25"),
+        ("1E+5", "100000"),
+        ("640000", "640000"),
+        ("0.000000000000000001", "0.000000000000000001"),
+        (
+            "12345678901234567890.123456789012345678",
+            "12345678901234567890.123456789012345678",
+        ),
+    ],
+)
+def test_canonicalize_rate_valid(raw: str, expected: str) -> None:
+    assert canonicalize_rate(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "-0",
+        "-0.00",
+        " -0 ",
+        "-0e5",
+        "-1",
+        "-0.000000000000000001",
+        1,
+        1.5,
+        True,
+        None,
+        "",
+        "   ",
+        "abc",
+        "NaN",
+        "-NaN",
+        "Infinity",
+        "1_000",
+        "1e-19",  # 19 fractional digits
+        "1" + "0" * 38,  # 39 total digits
+        "0." + "0" * 80,  # exceeds raw length guard
+    ],
+)
+def test_canonicalize_rate_rejects_invalid(bad: object) -> None:
+    with pytest.raises(ValueError):
+        canonicalize_rate(bad)

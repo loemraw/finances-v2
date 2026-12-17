@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from .money import canonicalize_quantity
+from .money import canonicalize_quantity, canonicalize_rate
 from .validation import (
     normalize_iso_date,
     normalize_optional_currency,
@@ -26,7 +26,6 @@ from .validation import (
     normalize_required_text,
     normalize_utc_timestamp,
     validate_int64,
-    validate_valuation_pair,
 )
 
 
@@ -46,7 +45,7 @@ def _validate_optional_notes(value: str | None) -> str | None:
     return normalize_optional_text(value, field="notes", max_length=2000)
 
 
-def _validate_optional_snapshot_note(value: str | None) -> str | None:
+def _validate_optional_short_note(value: str | None) -> str | None:
     return normalize_optional_text(value, field="note", max_length=500)
 
 
@@ -91,14 +90,12 @@ def _validate_optional_tx_note(value: str | None) -> str | None:
 NameStr = Annotated[StrictStr, AfterValidator(_validate_name)]
 ReasonStr = Annotated[StrictStr, AfterValidator(normalize_reason)]
 QuantityStr = Annotated[StrictStr, AfterValidator(canonicalize_quantity)]
+RateStr = Annotated[StrictStr, AfterValidator(canonicalize_rate)]
 OptionalSymbolStr = Annotated[StrictStr | None, AfterValidator(normalize_optional_symbol)]
 OptionalInstitutionStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_institution)]
 OptionalMaskStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_mask)]
 OptionalNotesStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_notes)]
-OptionalSnapshotNoteStr = Annotated[
-    StrictStr | None, AfterValidator(_validate_optional_snapshot_note)
-]
-OptionalCurrencyStr = Annotated[StrictStr | None, AfterValidator(normalize_optional_currency)]
+OptionalShortNoteStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_short_note)]
 OptionalUtcTimestampStr = Annotated[StrictStr | None, AfterValidator(_validate_optional_as_of)]
 
 Int64 = Annotated[StrictInt, AfterValidator(_validate_int64)]
@@ -205,12 +202,40 @@ class AssetUpdateIn(BaseModel):
         return self
 
 
+class AssetRateOut(BaseModel):
+    id: int
+    asset_id: int
+    quote_asset_id: int
+    rate: str
+    as_of: str
+    source: str
+    note: str | None
+    created_at: str
+
+
+class AssetRateCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rate: RateStr
+    quote_asset_id: StrictInt | None = None
+    as_of: OptionalUtcTimestampStr = None
+    note: OptionalShortNoteStr = None
+    reason: ReasonStr = "Record asset rate"
+
+
+class EffectiveAssetRateOut(BaseModel):
+    asset_id: int
+    quote_asset_id: int
+    rate: str | None
+    as_of: str | None
+    source: str | None
+    is_identity: bool
+
+
 class HoldingSnapshotOut(BaseModel):
     id: int
     holding_id: int
     quantity: str
-    market_value_cents: int | None
-    valuation_currency: str | None
     as_of: str
     source: str
     note: str | None
@@ -221,18 +246,9 @@ class HoldingSnapshotCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quantity: QuantityStr
-    market_value_cents: StrictInt | None = None
-    valuation_currency: OptionalCurrencyStr = None
     as_of: OptionalUtcTimestampStr = None
-    note: OptionalSnapshotNoteStr = None
+    note: OptionalShortNoteStr = None
     reason: ReasonStr = "Record holding snapshot"
-
-    @model_validator(mode="after")
-    def _validate_valuation(self) -> HoldingSnapshotCreateIn:
-        self.market_value_cents, self.valuation_currency = validate_valuation_pair(
-            self.market_value_cents, self.valuation_currency
-        )
-        return self
 
 
 class HoldingOut(BaseModel):
@@ -241,8 +257,6 @@ class HoldingOut(BaseModel):
     asset: AssetOut
     source: str
     quantity: str
-    market_value_cents: int | None
-    valuation_currency: str | None
     as_of: str | None
     notes: str | None
     created_at: str
@@ -254,18 +268,9 @@ class InitialHoldingIn(BaseModel):
 
     asset_id: StrictInt
     quantity: QuantityStr
-    market_value_cents: StrictInt | None = None
-    valuation_currency: OptionalCurrencyStr = None
     as_of: OptionalUtcTimestampStr = None
     notes: OptionalNotesStr = None
-    note: OptionalSnapshotNoteStr = None
-
-    @model_validator(mode="after")
-    def _validate_valuation(self) -> Self:
-        self.market_value_cents, self.valuation_currency = validate_valuation_pair(
-            self.market_value_cents, self.valuation_currency
-        )
-        return self
+    note: OptionalShortNoteStr = None
 
 
 class HoldingCreateIn(InitialHoldingIn):
