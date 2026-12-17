@@ -1001,9 +1001,51 @@ def test_0005_downgrade_and_reupgrade_roundtrip(
 ) -> None:
     db_path = tmp_path / "roundtrip.db"
     _copy_db(populated_0004, db_path)
-    # Remove the MIN_INT64 row for cents roundtrip (it still exceeds normal decimal_to_cents? Actually
-    # decimal_to_cents handles MIN_INT64 too! Let's verify full roundtrip including MIN_INT64.)
     _upgrade_head(db_path)
+
+    # Add transactions using symbol=None and non-3-letter symbol assets to test currency fallback.
+    engine = build_engine(f"sqlite:///{db_path}")
+    try:
+        factory = build_session_factory(engine)
+        with (
+            factory() as session,
+            ledger_commit(
+                session, actor="test", reason="Add non-ISO asset transactions"
+            ),
+        ):
+            usdt = Asset(
+                name="Tether",
+                symbol="USDT",
+                created_at=T3,
+                updated_at=T3,
+            )
+            session.add(usdt)
+            session.flush()
+            tx_no_sym = Transaction(
+                account_id=1,
+                date="2026-12-01",
+                asset_id=3,  # existing asset with name="GBP", symbol=None
+                amount="-12.34",
+                payee="No Symbol Asset",
+                created_at=T3,
+                updated_at=T3,
+            )
+            tx_usdt = Transaction(
+                account_id=1,
+                date="2026-12-02",
+                asset_id=usdt.id,
+                amount="25.5",
+                payee="Four-Letter Symbol Asset",
+                created_at=T3,
+                updated_at=T3,
+            )
+            session.add_all([tx_no_sym, tx_usdt])
+            session.flush()
+            tx_no_sym_id = tx_no_sym.id
+            tx_usdt_id = tx_usdt.id
+    finally:
+        engine.dispose()
+
     _downgrade_0004(db_path)
 
     engine = build_engine(f"sqlite:///{db_path}")
@@ -1027,6 +1069,20 @@ def test_0005_downgrade_and_reupgrade_roundtrip(
                 text('SELECT amount_cents, currency FROM "transaction" WHERE id = 14')
             ).one()
             assert tuple(tx14) == (MIN_INT64, "USD")
+            tx_no_sym_row = conn.execute(
+                text(
+                    'SELECT amount_cents, currency FROM "transaction" WHERE id = :tid'
+                ),
+                {"tid": tx_no_sym_id},
+            ).one()
+            assert tuple(tx_no_sym_row) == (-1234, "USD")
+            tx_usdt_row = conn.execute(
+                text(
+                    'SELECT amount_cents, currency FROM "transaction" WHERE id = :tid'
+                ),
+                {"tid": tx_usdt_id},
+            ).one()
+            assert tuple(tx_usdt_row) == (2550, "USD")
     finally:
         engine.dispose()
 
@@ -1042,3 +1098,72 @@ def test_0005_downgrade_and_reupgrade_roundtrip(
             assert tx2 == "-48.5"
     finally:
         engine.dispose()
+
+
+def test_0005_downgrade_failure_at_any_write_rolls_back_and_retry_succeeds(
+    populated_0004: Path, tmp_path: Path
+) -> None:
+    head = tmp_path / "head.db"
+    _copy_db(populated_0004, head)
+    _upgrade_head(head)
+    start_dump = _dump(head)
+
+    work = tmp_path / "atomic_downgrade.db"
+    _copy_db(head, work)
+    with _watch_writes() as writes:
+        _downgrade_0004(work)
+    expected = _dump(work)
+    assert expected != start_dump
+
+    joined = "\n".join(writes)
+    for expected_stmt in (
+        "CREATE TABLE _rebuild_transaction",
+        "INSERT INTO _rebuild_transaction",
+        'DROP TABLE "transaction"',
+        'ALTER TABLE _rebuild_transaction RENAME TO "transaction"',
+        'CREATE TRIGGER "trg_ledger_ins_transaction"',
+    ):
+        assert expected_stmt in joined
+    assert writes[-1].startswith(f"UPDATE alembic_version SET version_num='{REV_0004}'")
+
+    for position, statement in enumerate(writes, start=1):
+        _copy_db(head, work)
+        with _watch_writes(fail_at=position), pytest.raises(_InjectedFailure):
+            _downgrade_0004(work)
+        assert _dump(work) == start_dump, f"write {position} left changes: {statement}"
+        _downgrade_0004(work)
+        assert _dump(work) == expected, f"retry after write {position} diverged"
+
+
+def test_0005_downgrade_rejects_out_of_int64_amount_atomically(
+    populated_0004: Path, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "overflow_downgrade.db"
+    _copy_db(populated_0004, db_path)
+    _upgrade_head(db_path)
+
+    engine = build_engine(f"sqlite:///{db_path}")
+    try:
+        factory = build_session_factory(engine)
+        with (
+            factory() as session,
+            ledger_commit(session, actor="test", reason="Add 38-digit tx"),
+        ):
+            session.add(
+                Transaction(
+                    account_id=1,
+                    date="2026-12-03",
+                    asset_id=1,
+                    amount="9" * 38,
+                    payee="Huge Amount",
+                    created_at=T3,
+                    updated_at=T3,
+                )
+            )
+    finally:
+        engine.dispose()
+
+    before_dump = _dump(db_path)
+    with pytest.raises(RuntimeError, match="out of 64-bit signed integer range"):
+        _downgrade_0004(db_path)
+    assert _dump(db_path) == before_dump

@@ -1,8 +1,8 @@
-"""Integer minor-unit (cents) monetary math and exact decimal quantity/rate helpers."""
+"""Integer minor-unit (cents) monetary math and exact decimal amount/quantity/rate helpers."""
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
 MAX_DECIMAL_RAW_LENGTH = 80
 MAX_DECIMAL_FRACTIONAL_DIGITS = 18
@@ -19,7 +19,15 @@ def decimal_to_cents(raw: str | int | float | Decimal) -> int:
         raise ValueError(f"Invalid monetary amount: {raw!r}") from exc
     if not dec.is_finite():
         raise ValueError(f"Non-finite monetary amount: {raw!r}")
-    cents = (dec * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    dec_tuple = dec.as_tuple()
+    exp = dec_tuple.exponent
+    if not isinstance(exp, int):  # pragma: no cover - guarded by dec.is_finite()
+        raise ValueError(f"Non-finite monetary amount: {raw!r}")
+    shifted_exp = exp + 2
+    scaled = Decimal((dec_tuple.sign, dec_tuple.digits, shifted_exp))
+    with localcontext() as ctx:
+        ctx.prec = max(48, len(dec_tuple.digits) + max(0, shifted_exp) + 4)
+        cents = scaled.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     return int(cents)
 
 

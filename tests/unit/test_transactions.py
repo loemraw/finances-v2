@@ -3116,6 +3116,57 @@ def test_numeric_amount_filters_and_sorting_precision(
     assert [i["amount"] for i in exact_zero] == ["0"]
 
 
+def test_38_digit_boundary_amount_filtering_and_sorting(
+    api_client: SyncAsgiClient,
+) -> None:
+    usd = _setup_base_usd(api_client)
+    acct = _create_account(api_client, "Boundary")
+    neg_max38 = "-" + "9" * 38
+    neg_near38 = "-" + "9" * 37 + "8"
+    neg_20_18 = "-" + "9" * 20 + "." + "9" * 18
+    pos_20_18 = "9" * 20 + "." + "9" * 18
+    pos_near38 = "9" * 37 + "8"
+    pos_max38 = "9" * 38
+    ordered = [
+        neg_max38,
+        neg_near38,
+        neg_20_18,
+        "0",
+        pos_20_18,
+        pos_near38,
+        pos_max38,
+    ]
+    for idx, amt in enumerate(reversed(ordered)):
+        _create_tx(
+            api_client,
+            account_id=acct["id"],
+            date=f"2026-12-{idx + 1:02d}",
+            asset_id=usd["id"],
+            amount=amt,
+        )
+
+    asc = api_client.get("/api/transactions?sort=amount_asc&limit=20").json()["items"]
+    assert [i["amount"] for i in asc] == ordered
+
+    desc = api_client.get("/api/transactions?sort=amount_desc&limit=20").json()["items"]
+    assert [i["amount"] for i in desc] == list(reversed(ordered))
+
+    neg_slice = api_client.get(
+        f"/api/transactions?min_amount={neg_max38}&max_amount={neg_near38}&sort=amount_asc"
+    ).json()["items"]
+    assert [i["amount"] for i in neg_slice] == [neg_max38, neg_near38]
+
+    pos_slice = api_client.get(
+        f"/api/transactions?min_amount={pos_near38}&max_amount={pos_max38}&sort=amount_asc"
+    ).json()["items"]
+    assert [i["amount"] for i in pos_slice] == [pos_near38, pos_max38]
+
+    mid_slice = api_client.get(
+        f"/api/transactions?min_amount={neg_20_18}&max_amount={pos_20_18}&sort=amount_asc"
+    ).json()["items"]
+    assert [i["amount"] for i in mid_slice] == [neg_20_18, "0", pos_20_18]
+
+
 def test_50k_transactions_listing_filters_sorting_and_exact_totals(
     tmp_path: Path,
 ) -> None:

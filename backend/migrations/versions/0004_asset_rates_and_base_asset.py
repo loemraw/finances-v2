@@ -12,7 +12,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-from app.ledger import install_ledger_triggers
+from app.ledger import install_ledger_triggers_for_current_schema
 
 revision: str = "0004_asset_rates_and_base_asset"
 down_revision: str | Sequence[str] | None = "0003_transactions_categories_tags"
@@ -132,26 +132,6 @@ def _set_valuation_columns(bind: sa.Connection, *, present: bool) -> None:
             raise RuntimeError(f"Foreign key violations after rebuilding {name}: {violations}")
 
 
-def _install_triggers_for_current_schema(bind: sa.Connection) -> None:
-    """Regenerate ledger triggers from the columns that actually exist.
-
-    Triggers snapshot every column, and downgrade() restores columns the ORM models no longer
-    declare, so the live model metadata cannot describe the schema on both sides of this revision.
-    """
-    inspector = sa.inspect(bind)
-    metadata = sa.MetaData()
-    for table_name in inspector.get_table_names():
-        sa.Table(
-            table_name,
-            metadata,
-            *(sa.Column(col["name"], col["type"]) for col in inspector.get_columns(table_name)),
-            sa.PrimaryKeyConstraint(
-                *inspector.get_pk_constraint(table_name)["constrained_columns"]
-            ),
-        )
-    install_ledger_triggers(bind, metadata)
-
-
 def _begin_revision_transaction(bind: sa.Connection) -> None:
     """Run this whole revision, including Alembic's version stamp, in one SQLite transaction.
 
@@ -200,7 +180,7 @@ def upgrade() -> None:
         op.create_index("ix_asset_rate_as_of", "asset_rate", ["as_of"], unique=False)
 
     _set_valuation_columns(bind, present=False)
-    _install_triggers_for_current_schema(bind)
+    install_ledger_triggers_for_current_schema(bind)
 
 
 def downgrade() -> None:
@@ -211,4 +191,4 @@ def downgrade() -> None:
         op.drop_table("asset_rate")
 
     _set_valuation_columns(bind, present=True)
-    _install_triggers_for_current_schema(bind)
+    install_ledger_triggers_for_current_schema(bind)

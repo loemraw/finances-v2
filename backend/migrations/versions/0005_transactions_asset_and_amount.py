@@ -14,7 +14,7 @@ from alembic import op
 
 from app.ledger import install_ledger_triggers_for_current_schema
 from app.money import cents_to_canonical_amount, decimal_to_cents
-from app.validation import ISO_CURRENCY_RE, utc_now_iso
+from app.validation import ISO_CURRENCY_RE, in_int64_range, utc_now_iso
 
 revision: str = "0005_transactions_asset_and_amount"
 down_revision: str | Sequence[str] | None = "0004_asset_rates_and_base_asset"
@@ -351,6 +351,12 @@ def downgrade() -> None:
                 if isinstance(raw_sym, str) and ISO_CURRENCY_RE.fullmatch(raw_sym)
                 else "USD"
             )
+            amount_cents = decimal_to_cents(str(row[5]))
+            if not in_int64_range(amount_cents):
+                raise RuntimeError(
+                    f"Cannot downgrade transaction {row[0]}: amount {row[5]!r} "
+                    f"({amount_cents} cents) is out of 64-bit signed integer range"
+                )
             payloads.append(
                 {
                     "id": row[0],
@@ -358,7 +364,7 @@ def downgrade() -> None:
                     "parent_transaction_id": row[2],
                     "is_split_parent": row[3],
                     "date": row[4],
-                    "amount_cents": decimal_to_cents(str(row[5])),
+                    "amount_cents": amount_cents,
                     "currency": currency,
                     "payee": row[7],
                     "note": row[8],
