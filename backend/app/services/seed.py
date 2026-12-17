@@ -247,7 +247,6 @@ class _CategorySeed:
 @dataclass(frozen=True)
 class _CategoryGroupSeed:
     name: str
-    kind: Literal["expense", "income"]
     sort_order: int
     categories: tuple[_CategorySeed, ...]
 
@@ -283,7 +282,6 @@ class _TransactionSeed:
 _REALISTIC_CATEGORY_GROUPS: tuple[_CategoryGroupSeed, ...] = (
     _CategoryGroupSeed(
         name="Income",
-        kind="income",
         sort_order=10,
         categories=(
             _CategorySeed(name="Salary", sort_order=10),
@@ -292,7 +290,6 @@ _REALISTIC_CATEGORY_GROUPS: tuple[_CategoryGroupSeed, ...] = (
     ),
     _CategoryGroupSeed(
         name="Essentials",
-        kind="expense",
         sort_order=20,
         categories=(
             _CategorySeed(name="Groceries", sort_order=10),
@@ -303,7 +300,6 @@ _REALISTIC_CATEGORY_GROUPS: tuple[_CategoryGroupSeed, ...] = (
     ),
     _CategoryGroupSeed(
         name="Lifestyle",
-        kind="expense",
         sort_order=30,
         categories=(
             _CategorySeed(name="Dining", sort_order=10),
@@ -313,7 +309,6 @@ _REALISTIC_CATEGORY_GROUPS: tuple[_CategoryGroupSeed, ...] = (
     ),
     _CategoryGroupSeed(
         name="Pass-Through",
-        kind="expense",
         sort_order=40,
         categories=(_CategorySeed(name="Reimbursable", sort_order=10),),
     ),
@@ -631,7 +626,6 @@ def seed_database(
         for group_seed in _REALISTIC_CATEGORY_GROUPS:
             group = CategoryGroup(
                 name=group_seed.name,
-                kind=group_seed.kind,
                 sort_order=group_seed.sort_order,
                 status="active",
                 archived_at=None,

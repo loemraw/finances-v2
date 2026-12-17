@@ -15,7 +15,7 @@ from app.ledger import (
     ledger_commit,
 )
 from app.models import AppSetting
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -100,6 +100,36 @@ def test_commits_form_linear_chain_and_capture_exact_field_diffs(
     ).all()
     assert len(c4_patches) == 1
     assert c4_patches[0].op == "delete"
+
+
+def test_commit_waiting_for_another_writer_extends_the_new_head(
+    db_session: Session,
+) -> None:
+    engine = db_session.get_bind()
+    other_ids: list[int] = []
+
+    def commit_first(conn: object, cursor: object, sql: str, *args: object) -> None:
+        if other_ids or not sql.startswith("INSERT INTO ledger_commit"):
+            return
+        other_ids.append(0)
+        with (
+            build_session_factory(engine)() as other,
+            ledger_commit(other, actor="other", reason="First") as commit_id,
+        ):
+            other_ids[0] = commit_id
+
+    event.listen(engine, "before_cursor_execute", commit_first)
+    try:
+        with ledger_commit(db_session, actor="test", reason="Second") as second:
+            db_session.add(AppSetting(key="timezone", value="UTC"))
+    finally:
+        event.remove(engine, "before_cursor_execute", commit_first)
+
+    commits = db_session.scalars(select(LedgerCommit).order_by(LedgerCommit.id)).all()
+    assert [(c.id, c.parent_id) for c in commits] == [
+        (other_ids[0], None),
+        (second, other_ids[0]),
+    ]
 
 
 def test_exception_rolls_back_commit_and_patches_atomically(

@@ -301,6 +301,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budgets/settings/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Budget Account Settings */
+        get: operations["list_budget_account_settings_api_budgets_settings_accounts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budgets/settings/accounts/{account_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Budget Account Inclusion */
+        put: operations["set_budget_account_inclusion_api_budgets_settings_accounts__account_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budgets/{month}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Monthly Budget */
+        get: operations["get_monthly_budget_api_budgets__month__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budgets/{month}/categories/{category_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Budget Target */
+        put: operations["set_budget_target_api_budgets__month__categories__category_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budgets/{month}/categories/{category_id}/override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Budget Override */
+        delete: operations["delete_budget_override_api_budgets__month__categories__category_id__override_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budgets/{month}/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Budget Targets */
+        put: operations["set_budget_targets_api_budgets__month__targets_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/categories": {
         parameters: {
             query?: never;
@@ -1027,6 +1129,155 @@ export interface components {
             /** Symbol */
             symbol?: string | null;
         };
+        /** BudgetAccountSettingIn */
+        BudgetAccountSettingIn: {
+            /** Included */
+            included: boolean;
+            /**
+             * Reason
+             * @default Update budget account inclusion
+             */
+            reason: string;
+        };
+        /** BudgetAccountSettingOut */
+        BudgetAccountSettingOut: {
+            /** Account Id */
+            account_id: number;
+            /** Account Name */
+            account_name: string;
+            /** Included */
+            included: boolean;
+        };
+        /** BudgetCategoryOut */
+        BudgetCategoryOut: {
+            /** Actual */
+            actual: string;
+            /** Baseline Effective From */
+            baseline_effective_from: string | null;
+            /** Category Id */
+            category_id: number;
+            /** Category Name */
+            category_name: string;
+            /** Difference */
+            difference: string;
+            /** Group Id */
+            group_id: number;
+            /** Group Name */
+            group_name: string;
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Planned */
+            planned: string;
+            /** Target Amount */
+            target_amount: string | null;
+            /** Target Asset Id */
+            target_asset_id: number | null;
+            /**
+             * Target Source
+             * @enum {string}
+             */
+            target_source: "this_month" | "onward" | "none";
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+        };
+        /** BudgetSummaryOut */
+        BudgetSummaryOut: {
+            /** Inflow */
+            inflow: string;
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Net */
+            net: string;
+            /** Outflow */
+            outflow: string;
+            /** Outflow Difference */
+            outflow_difference: string;
+            /** Planned Inflow */
+            planned_inflow: string;
+            /** Planned Net */
+            planned_net: string;
+            /** Planned Outflow */
+            planned_outflow: string;
+            /** Uncategorized Inflow */
+            uncategorized_inflow: string;
+            /** Uncategorized Outflow */
+            uncategorized_outflow: string;
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+        };
+        /** BudgetTargetEntryIn */
+        BudgetTargetEntryIn: {
+            /** Amount */
+            amount: string | null;
+            /**
+             * Applies
+             * @enum {string}
+             */
+            applies: "onward" | "this_month";
+            /** Asset Id */
+            asset_id?: number | null;
+            /** Category Id */
+            category_id: number;
+            /**
+             * Clear Future
+             * @default false
+             */
+            clear_future: boolean;
+        };
+        /** BudgetTargetIn */
+        BudgetTargetIn: {
+            /** Amount */
+            amount: string | null;
+            /**
+             * Applies
+             * @enum {string}
+             */
+            applies: "onward" | "this_month";
+            /** Asset Id */
+            asset_id?: number | null;
+            /**
+             * Clear Future
+             * @default false
+             */
+            clear_future: boolean;
+            /**
+             * Reason
+             * @default Set budget target
+             */
+            reason: string;
+        };
+        /** BudgetTargetOut */
+        BudgetTargetOut: {
+            /** Baseline Effective From */
+            baseline_effective_from: string | null;
+            /** Category Id */
+            category_id: number;
+            /** Month */
+            month: string;
+            /** Target Amount */
+            target_amount: string | null;
+            /** Target Asset Id */
+            target_asset_id: number | null;
+            /**
+             * Target Source
+             * @enum {string}
+             */
+            target_source: "this_month" | "onward" | "none";
+        };
+        /** BudgetTargetsIn */
+        BudgetTargetsIn: {
+            /**
+             * Reason
+             * @default Set budget targets
+             */
+            reason: string;
+            /** Targets */
+            targets: components["schemas"]["BudgetTargetEntryIn"][];
+        };
         /** BulkTransactionIn */
         BulkTransactionIn: {
             /**
@@ -1078,11 +1329,6 @@ export interface components {
         };
         /** CategoryGroupCreateIn */
         CategoryGroupCreateIn: {
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "expense" | "income";
             /** Name */
             name: string;
             /**
@@ -1106,11 +1352,6 @@ export interface components {
             created_at: string;
             /** Id */
             id: number;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "expense" | "income";
             /** Name */
             name: string;
             /** Sort Order */
@@ -1125,8 +1366,6 @@ export interface components {
         };
         /** CategoryGroupUpdateIn */
         CategoryGroupUpdateIn: {
-            /** Kind */
-            kind?: ("expense" | "income") | null;
             /** Name */
             name?: string | null;
             /**
@@ -1147,11 +1386,6 @@ export interface components {
             created_at: string;
             /** Group Id */
             group_id: number;
-            /**
-             * Group Kind
-             * @enum {string}
-             */
-            group_kind: "expense" | "income";
             /** Group Name */
             group_name: string;
             /** Id */
@@ -1450,6 +1684,16 @@ export interface components {
             row_pk: string;
             /** Table Name */
             table_name: string;
+        };
+        /** MonthlyBudgetOut */
+        MonthlyBudgetOut: {
+            /** Categories */
+            categories: components["schemas"]["BudgetCategoryOut"][];
+            /** Month */
+            month: string;
+            /** Quote Asset Id */
+            quote_asset_id: number;
+            summary: components["schemas"]["BudgetSummaryOut"];
         };
         /** PatchFieldDiffOut */
         PatchFieldDiffOut: {
@@ -2744,6 +2988,197 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_budget_account_settings_api_budgets_settings_accounts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAccountSettingOut"][];
+                };
+            };
+        };
+    };
+    set_budget_account_inclusion_api_budgets_settings_accounts__account_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetAccountSettingIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAccountSettingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_monthly_budget_api_budgets__month__get: {
+        parameters: {
+            query?: {
+                quote_asset_id?: number | null;
+            };
+            header?: never;
+            path: {
+                month: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonthlyBudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_budget_target_api_budgets__month__categories__category_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                month: string;
+                category_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetTargetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetTargetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_budget_override_api_budgets__month__categories__category_id__override_delete: {
+        parameters: {
+            query?: {
+                reason?: string;
+            };
+            header?: never;
+            path: {
+                month: string;
+                category_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_budget_targets_api_budgets__month__targets_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                month: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetTargetsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetTargetOut"][];
+                };
             };
             /** @description Validation Error */
             422: {
