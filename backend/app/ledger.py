@@ -399,17 +399,18 @@ def ledger_commit(
             f"Nested ledger_commit() is not allowed (commit #{active} is already active)"
         )
 
-    parent_id = session.execute(text("SELECT MAX(id) FROM ledger_commit")).scalar_one_or_none()
     meta_str = json.dumps(metadata or {}, sort_keys=True)
+    # This INSERT waits for SQLite's write lock, so it must also read HEAD. A parent read before
+    # it would be stale whenever another writer commits during the wait.
     commit_id = int(
         session.execute(
             text(
                 "INSERT INTO ledger_commit (parent_id, created_at, actor, reason, metadata_json) "
-                "VALUES (:parent_id, :created_at, :actor, :reason, :metadata_json) "
+                "VALUES ((SELECT MAX(id) FROM ledger_commit), "
+                ":created_at, :actor, :reason, :metadata_json) "
                 "RETURNING id"
             ),
             {
-                "parent_id": parent_id,
                 "created_at": _utc_now_iso(),
                 "actor": clean_actor,
                 "reason": clean_reason,

@@ -11,6 +11,7 @@ from ..services import system
 from ..services.errors import DomainError
 from .accounts import router as accounts_router
 from .asset_rates import router as asset_rates_router
+from .budgets import router as budgets_router
 from .deps import (
     AppSettings,
     DbSession,
@@ -59,3 +60,4 @@ router.include_router(accounts_router)
 router.include_router(asset_rates_router)
 router.include_router(transactions_router)
 router.include_router(funds_router)
+router.include_router(budgets_router)

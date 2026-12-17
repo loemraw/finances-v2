@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from app import models
 from app.db import Base, build_engine, build_session_factory
 from app.ledger import (
@@ -20,6 +21,7 @@ from app.ledger import (
     LedgerPatch,
     compute_patch_diff,
     install_ledger_triggers,
+    install_ledger_triggers_for_current_schema,
     ledger_commit,
     verify_ledger_triggers,
 )
@@ -619,35 +621,32 @@ def test_fixture_is_a_genuine_0005_database_with_mixed_flags(
 # ---------------------------------------------------------------------------
 
 
-def _create_all_db(db_path: Path, *, historical: bool = False) -> Path:
-    metadata = Base.metadata
-    if historical:
-        # The populated 0005 -> 0006 path predates the incoming Funds account FKs.
-        metadata = MetaData()
-        for name, table in Base.metadata.tables.items():
-            if name not in {
-                "allocation_edge",
-                "allocation_pool",
-                "fund",
-                "fund_excluded_account",
-            }:
-                table.to_metadata(metadata)
+def _create_all_db(db_path: Path, *, tables: set[str] | None = None) -> Path:
     engine = build_engine(f"sqlite:///{db_path}")
     try:
         with engine.begin() as conn:
-            metadata.create_all(conn)
-            install_ledger_triggers(conn, metadata)
+            if tables is None:
+                Base.metadata.create_all(conn)
+                install_ledger_triggers(conn, Base.metadata)
+            else:
+                Base.metadata.create_all(
+                    conn, tables=[Base.metadata.tables[t] for t in tables]
+                )
+                install_ledger_triggers_for_current_schema(conn)
     finally:
         engine.dispose()
     return db_path
 
 
-def test_fresh_database_already_in_0006_shape_is_left_alone(tmp_path: Path) -> None:
+@pytest.mark.parametrize("revision", [REV_0006, "head"])
+def test_fresh_database_already_in_0006_shape_is_left_alone(
+    tmp_path: Path, revision: str
+) -> None:
     # 0001 builds a fresh database from the current models, so 0006 finds no flag columns and
     # must not rebuild anything.
     migrated = tmp_path / "fresh_alembic.db"
     with _watch_writes() as writes:
-        _upgrade(migrated)
+        _migrate(migrated, command.upgrade, revision)
     created = _create_all_db(tmp_path / "fresh_create_all.db")
 
     assert not [w for w in writes if "_alembic_tmp_" in w or w.startswith("DROP INDEX")]
@@ -661,7 +660,8 @@ def test_fresh_database_already_in_0006_shape_is_left_alone(tmp_path: Path) -> N
     engine = build_engine(f"sqlite:///{migrated}")
     try:
         with engine.connect() as conn:
-            assert _version(conn) == REV_0006
+            scripts = ScriptDirectory(str(BACKEND_DIR / "migrations"))
+            assert _version(conn) == scripts.get_revision(revision).revision
             captured = _assert_migrated_database_is_healthy(conn)
             assert captured["account"] == _ACCOUNT_COLUMNS
             assert captured["category"] == _CATEGORY_COLUMNS
@@ -800,7 +800,9 @@ def test_0006_roundtrip_preserves_rows_schema_and_history(
             for table, flag in _FLAGS.items()
         },
     }
-    models_db = _create_all_db(tmp_path / "models.db", historical=True)
+    # Compare all references from the tables present in 0006. Later migrations
+    # may add more tables with foreign keys to account and category.
+    models_db = _create_all_db(tmp_path / "models.db", tables=set(rows_0005))
     assert _rebuilt_tables(schema_0006) == _rebuilt_tables(_schema(models_db))
     definitions_0006 = _table_definitions(db_path)
     assert definitions_0006 == {
