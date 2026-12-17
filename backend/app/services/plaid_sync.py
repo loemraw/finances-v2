@@ -353,25 +353,8 @@ class _SyncApplier:
 
     def _resolve_new_security(self, data: SecurityData) -> Asset:
         ticker = (data.ticker_symbol or "").strip()
-        is_currency_ticker = ticker.upper().startswith("CUR:")
-        try:
-            ticker_symbol = normalize_optional_symbol(ticker[4:] if is_currency_ticker else ticker)
-        except ValueError:
-            ticker_symbol = None
-        currency_symbol, _ = pick_currency_symbol(
-            data.iso_currency_code, data.unofficial_currency_code
-        )
-        distinct_ticker = ticker_symbol is not None and ticker_symbol != currency_symbol
-        if (
-            data.type == "cash"
-            or is_currency_ticker
-            or (data.is_cash_equivalent and not distinct_ticker)
-        ):
-            symbol = (
-                (ticker_symbol if is_currency_ticker else None)
-                or currency_symbol
-                or (ticker_symbol if data.type == "cash" else None)
-            )
+        ticker_symbol, from_currency, symbol = _classify_security(data)
+        if from_currency:
             return self._symbol_asset(symbol) if symbol else self._unknown_asset()
         if ticker_symbol is not None:
             existing = self._existing_symbol_asset(ticker_symbol)
@@ -555,11 +538,17 @@ class _SyncApplier:
             if current.is_unknown:
                 self.warn(_unknown_currency_warning(label))
             else:
-                self.warn(f"{label} no longer reports a usable currency; kept {current.name}")
+                self.warn(_kept_asset_warning(label, current))
             return holding.asset_id, ph.imported_asset_id
         if resolved.id == holding.asset_id:
             return resolved.id, resolved.id
-        if current.is_unknown and self._holding_on(account_id, resolved.id) is None:
+        # A shared Unknown holding keeps its asset: re-pointing it would count the other
+        # entries' quantities under this entry's currency.
+        shared = any(
+            other is not ph and other.holding_id == holding.id
+            for other in self._plaid_holdings.values()
+        )
+        if current.is_unknown and not shared and self._holding_on(account_id, resolved.id) is None:
             self._move_holding(holding, resolved.id)
         return resolved.id, resolved.id
 
@@ -630,12 +619,20 @@ class _SyncApplier:
             label = f"Plaid security {_security_label(entry.security_id, security)!r}"
             key = f"security:{entry.security_id}"
             ph = self._plaid_holdings.get((pa.id, key))
+            _, from_currency, currency = _classify_security(
+                security or SecurityData(security_id=entry.security_id)
+            )
+            lost_currency = from_currency and currency is None and not asset.is_unknown
             if ph is None:
                 if asset.is_unknown:
                     self.warn(_unknown_currency_warning(label))
+                elif lost_currency:
+                    self.warn(_kept_asset_warning(label, asset))
                 target_asset, imported = asset.id, asset.id
             else:
                 previous = self._holdings_by_id[ph.holding_id]
+                if lost_currency and previous.asset_id == ph.imported_asset_id:
+                    self.warn(_kept_asset_warning(label, asset))
                 known = None if asset.is_unknown else asset
                 target_asset, imported = self._route(account.id, ph, previous, known, label)
             totals.setdefault(target_asset, []).append(entry.quantity)
@@ -984,6 +981,37 @@ def _security_label(security_id: str, security: SecurityData | None) -> str:
 
 def _unknown_currency_warning(label: str) -> str:
     return f"{label} has no usable currency code; recorded in Unknown Currency"
+
+
+def _kept_asset_warning(label: str, asset: Asset) -> str:
+    return f"{label} no longer reports a usable currency; kept {asset.name}"
+
+
+def _classify_security(data: SecurityData) -> tuple[str | None, bool, str | None]:
+    """Return (ticker symbol, whether the asset comes from a currency, that currency symbol).
+
+    The currency symbol is None when a currency-derived security has no usable currency.
+    """
+    ticker = (data.ticker_symbol or "").strip()
+    is_currency_ticker = ticker.upper().startswith("CUR:")
+    try:
+        ticker_symbol = normalize_optional_symbol(ticker[4:] if is_currency_ticker else ticker)
+    except ValueError:
+        ticker_symbol = None
+    currency_symbol, _ = pick_currency_symbol(data.iso_currency_code, data.unofficial_currency_code)
+    distinct_ticker = ticker_symbol is not None and ticker_symbol != currency_symbol
+    if not (
+        data.type == "cash"
+        or is_currency_ticker
+        or (data.is_cash_equivalent and not distinct_ticker)
+    ):
+        return ticker_symbol, False, None
+    symbol = (
+        (ticker_symbol if is_currency_ticker else None)
+        or currency_symbol
+        or (ticker_symbol if data.type == "cash" else None)
+    )
+    return ticker_symbol, True, symbol
 
 
 # ---------------------------------------------------------------------------

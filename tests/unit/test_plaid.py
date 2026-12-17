@@ -1455,3 +1455,150 @@ def test_null_quantity_entries_are_ignored(harness: PlaidHarness) -> None:
         f"/api/accounts/{account_id}/holdings/{vti['id']}/snapshots"
     )
     assert len(snapshots.json()) == 1
+
+
+def _cash_state(*entries: tuple[str, str | None, float]) -> dict[str, Any]:
+    """Brokerage-only item holding one cash security per (security_id, iso, quantity)."""
+    return {
+        "accounts": [
+            _depository(
+                "acc-brk", 12000, name="Brokerage", type="investment", subtype="ira"
+            )
+        ],
+        "securities": [
+            {
+                "security_id": security_id,
+                "name": f"Cash {security_id}",
+                "ticker_symbol": None,
+                "type": "cash",
+                "is_cash_equivalent": True,
+                "iso_currency_code": iso,
+            }
+            for security_id, iso, _ in entries
+        ],
+        "holdings": [
+            {
+                "account_id": "acc-brk",
+                "security_id": security_id,
+                "quantity": quantity,
+                "iso_currency_code": iso,
+            }
+            for security_id, iso, quantity in entries
+        ],
+    }
+
+
+def _quantities(harness: PlaidHarness, account_id: int) -> dict[str | None, str]:
+    return {
+        symbol: h["quantity"]
+        for symbol, h in _holdings_by_symbol(harness, account_id).items()
+    }
+
+
+@pytest.mark.parametrize("lost_code", [None, "E U R"])
+def test_cash_security_keeps_its_currency_with_a_warning(
+    harness: PlaidHarness, lost_code: str | None
+) -> None:
+    state = _cash_state(("sec-eur", "EUR", 100))
+    vti = _investment_state()["securities"][0]
+    state["securities"].append(vti)
+    state["holdings"].append(
+        {"account_id": "acc-brk", "security_id": "sec-vti", "quantity": 3}
+    )
+    harness.set_item(json.loads(json.dumps(state)))
+    connected = harness.connect()
+    assert connected["sync"]["warnings"] == []
+    item_id = connected["item"]["id"]
+    account_id = connected["item"]["accounts"][0]["account_id"]
+    eur = _holdings_by_symbol(harness, account_id)["EUR"]
+
+    state["securities"][0]["iso_currency_code"] = lost_code
+    state["holdings"][0].update(quantity=120, iso_currency_code=lost_code)
+    vti["iso_currency_code"] = None
+    harness.set_item(json.loads(json.dumps(state)))
+    result = harness.sync(item_id).json()
+    assert result["status"] == "ok"
+    # VTI is identified by its ticker, so losing its currency only skips its price.
+    assert [w for w in result["warnings"] if "usable currency" in w] == [
+        "Plaid security 'Cash sec-eur' no longer reports a usable currency; kept EUR"
+    ]
+    holdings = _holdings_by_symbol(harness, account_id)
+    assert set(holdings) == {"EUR", "VTI"}
+    assert (holdings["EUR"]["id"], holdings["EUR"]["quantity"]) == (eur["id"], "120")
+
+
+@pytest.mark.parametrize("b_later", ["USD", "EUR"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_unknown_holding_splits_as_entries_resolve(
+    harness: PlaidHarness, reverse: bool, b_later: str
+) -> None:
+    def put(a_iso: str | None, b_iso: str | None) -> None:
+        state = _cash_state(("sec-a", a_iso, 100), ("sec-b", b_iso, 50))
+        if reverse:
+            state["holdings"].reverse()
+        harness.set_item(state)
+
+    put(None, None)
+    connected = harness.connect()
+    item_id = connected["item"]["id"]
+    account_id = connected["item"]["accounts"][0]["account_id"]
+    unknown = _holdings_by_symbol(harness, account_id)[None]
+    assert unknown["asset"]["is_unknown"] is True
+    assert _quantities(harness, account_id) == {None: "150"}
+
+    put("EUR", None)
+    result = harness.sync(item_id).json()
+    assert result["status"] == "ok"
+    assert any("Cash sec-b" in w for w in result["warnings"])
+    assert not any("Cash sec-a" in w for w in result["warnings"])
+    assert _quantities(harness, account_id) == {"EUR": "100", None: "50"}
+    assert _holdings_by_symbol(harness, account_id)[None]["id"] == unknown["id"]
+
+    put("EUR", None)
+    result = harness.sync(item_id).json()
+    assert (result["holdings_updated"], result["snapshots_created"]) == (0, 0)
+    assert _quantities(harness, account_id) == {"EUR": "100", None: "50"}
+
+    put("EUR", b_later)
+    result = harness.sync(item_id).json()
+    assert result["warnings"] == []
+    holdings = _holdings_by_symbol(harness, account_id)
+    if b_later == "USD":
+        # The Unknown holding now belongs to sec-b alone, so it is upgraded in place.
+        assert _quantities(harness, account_id) == {"EUR": "100", "USD": "50"}
+        assert holdings["USD"]["id"] == unknown["id"]
+    else:
+        assert _quantities(harness, account_id) == {"EUR": "150", None: "0"}
+
+
+@pytest.mark.parametrize(
+    ("a_iso", "b_iso", "expected"),
+    [
+        ("EUR", "EUR", {"EUR": "150", None: "0"}),
+        ("EUR", "USD", {"EUR": "100", "USD": "50", None: "0"}),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_unknown_holding_entries_resolving_together(
+    harness: PlaidHarness,
+    reverse: bool,
+    a_iso: str,
+    b_iso: str,
+    expected: dict[str | None, str],
+) -> None:
+    def put(a: str | None, b: str | None) -> None:
+        state = _cash_state(("sec-a", a, 100), ("sec-b", b, 50))
+        if reverse:
+            state["holdings"].reverse()
+        harness.set_item(state)
+
+    put(None, None)
+    connected = harness.connect()
+    account_id = connected["item"]["accounts"][0]["account_id"]
+    assert _quantities(harness, account_id) == {None: "150"}
+
+    put(a_iso, b_iso)
+    result = harness.sync(connected["item"]["id"]).json()
+    assert result["status"] == "ok"
+    assert result["warnings"] == []
+    assert _quantities(harness, account_id) == expected
