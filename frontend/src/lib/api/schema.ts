@@ -596,6 +596,159 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plaid/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Items */
+        get: operations["list_items_api_plaid_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/items/exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange Public Token */
+        post: operations["exchange_public_token_api_plaid_items_exchange_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/items/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Item */
+        get: operations["get_item_api_plaid_items__item_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/items/{item_id}/complete-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete Update */
+        post: operations["complete_update_api_plaid_items__item_id__complete_update_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/items/{item_id}/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disconnect Item */
+        post: operations["disconnect_item_api_plaid_items__item_id__disconnect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/items/{item_id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync Item */
+        post: operations["sync_item_api_plaid_items__item_id__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/link-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Link Token */
+        post: operations["create_link_token_api_plaid_link_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Status */
+        get: operations["get_status_api_plaid_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plaid/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync All Items */
+        post: operations["sync_all_items_api_plaid_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -1701,6 +1854,285 @@ export interface components {
             new: unknown;
             /** Old */
             old: unknown;
+        };
+        /** PlaidBatchSyncIn */
+        PlaidBatchSyncIn: {
+            /**
+             * Reason
+             * @default Sync Plaid items
+             */
+            reason: string;
+            /**
+             * Refresh Balances
+             * @default false
+             */
+            refresh_balances: boolean;
+        };
+        /** PlaidBatchSyncOut */
+        PlaidBatchSyncOut: {
+            /** Failed Count */
+            failed_count: number;
+            /** Results */
+            results: components["schemas"]["PlaidSyncItemResultOut"][];
+            /** Skipped Count */
+            skipped_count: number;
+            /** Synced Count */
+            synced_count: number;
+        };
+        /** PlaidCompleteUpdateIn */
+        PlaidCompleteUpdateIn: {
+            /**
+             * Reason
+             * @default Complete Plaid item update
+             */
+            reason: string;
+            /**
+             * Refresh Balances
+             * @default false
+             */
+            refresh_balances: boolean;
+            /**
+             * Sync
+             * @default true
+             */
+            sync: boolean;
+        };
+        /** PlaidCompleteUpdateOut */
+        PlaidCompleteUpdateOut: {
+            item: components["schemas"]["PlaidItemOut"];
+            sync: components["schemas"]["PlaidSyncItemResultOut"] | null;
+        };
+        /** PlaidDisconnectIn */
+        PlaidDisconnectIn: {
+            /**
+             * Archive Accounts
+             * @default false
+             */
+            archive_accounts: boolean;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /**
+             * Reason
+             * @default Disconnect Plaid item
+             */
+            reason: string;
+        };
+        /** PlaidExchangeOut */
+        PlaidExchangeOut: {
+            item: components["schemas"]["PlaidItemOut"];
+            sync: components["schemas"]["PlaidSyncItemResultOut"] | null;
+        };
+        /** PlaidExchangePublicTokenIn */
+        PlaidExchangePublicTokenIn: {
+            /**
+             * Initial Sync
+             * @default true
+             */
+            initial_sync: boolean;
+            /** Institution Id */
+            institution_id?: string | null;
+            /** Institution Name */
+            institution_name?: string | null;
+            /** Public Token */
+            public_token: string;
+            /**
+             * Reason
+             * @default Connect Plaid item
+             */
+            reason: string;
+        };
+        /** PlaidItemOut */
+        PlaidItemOut: {
+            /** Accounts */
+            accounts: components["schemas"]["PlaidLinkedAccountOut"][];
+            /** Available Products */
+            available_products: string[];
+            /** Created At */
+            created_at: string;
+            /** Disconnected At */
+            disconnected_at: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Error Message */
+            error_message: string | null;
+            /** External Item Id */
+            external_item_id: string;
+            /** Id */
+            id: number;
+            /** Institution Id */
+            institution_id: string | null;
+            /** Institution Name */
+            institution_name: string | null;
+            /** Last Sync Error At */
+            last_sync_error_at: string | null;
+            /** Last Synced At */
+            last_synced_at: string | null;
+            /** Products */
+            products: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "login_required" | "error" | "disconnected";
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * PlaidLinkTokenCreateIn
+         * @description Omit item_id to link a new Item; set it to open Link in update mode for that Item.
+         */
+        PlaidLinkTokenCreateIn: {
+            /**
+             * Account Selection Enabled
+             * @default false
+             */
+            account_selection_enabled: boolean;
+            /** Item Id */
+            item_id?: number | null;
+            /** Optional Products */
+            optional_products?: ("transactions" | "investments" | "liabilities" | "auth")[] | null;
+            /** Products */
+            products?: ("transactions" | "investments" | "liabilities" | "auth")[] | null;
+            /** Redirect Uri */
+            redirect_uri?: string | null;
+        };
+        /** PlaidLinkTokenOut */
+        PlaidLinkTokenOut: {
+            /** Expiration */
+            expiration: string | null;
+            /** Item Id */
+            item_id: number | null;
+            /** Link Token */
+            link_token: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "create" | "update";
+            /** Request Id */
+            request_id: string | null;
+        };
+        /** PlaidLinkedAccountOut */
+        PlaidLinkedAccountOut: {
+            /** Account Id */
+            account_id: number;
+            /** Account Name */
+            account_name: string;
+            /**
+             * Account Status
+             * @enum {string}
+             */
+            account_status: "active" | "archived";
+            /** External Account Id */
+            external_account_id: string;
+            /** Official Name */
+            official_name: string | null;
+            /** Plaid Name */
+            plaid_name: string;
+            /** Plaid Subtype */
+            plaid_subtype: string | null;
+            /** Plaid Type */
+            plaid_type: string;
+        };
+        /** PlaidStatusOut */
+        PlaidStatusOut: {
+            /** Active Item Count */
+            active_item_count: number;
+            /** Configured */
+            configured: boolean;
+            /** Disconnected Count */
+            disconnected_count: number;
+            /** Environment Url */
+            environment_url: string;
+            /** Error Count */
+            error_count: number;
+            /** Item Count */
+            item_count: number;
+            /** Login Required Count */
+            login_required_count: number;
+            /** Redirect Uri Configured */
+            redirect_uri_configured: boolean;
+        };
+        /** PlaidSyncIn */
+        PlaidSyncIn: {
+            /**
+             * Reason
+             * @default Sync Plaid item
+             */
+            reason: string;
+            /**
+             * Refresh Balances
+             * @default false
+             */
+            refresh_balances: boolean;
+        };
+        /** PlaidSyncItemResultOut */
+        PlaidSyncItemResultOut: {
+            /**
+             * Accounts Created
+             * @default 0
+             */
+            accounts_created: number;
+            /**
+             * Accounts Updated
+             * @default 0
+             */
+            accounts_updated: number;
+            /** Error Code */
+            error_code?: string | null;
+            /** Error Message */
+            error_message?: string | null;
+            /** External Item Id */
+            external_item_id: string;
+            /**
+             * Holdings Updated
+             * @default 0
+             */
+            holdings_updated: number;
+            /** Item Id */
+            item_id: number;
+            /**
+             * Rates Created
+             * @default 0
+             */
+            rates_created: number;
+            /**
+             * Snapshots Created
+             * @default 0
+             */
+            snapshots_created: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "login_required" | "error" | "skipped";
+            /** Synced At */
+            synced_at: string | null;
+            /**
+             * Transactions Added
+             * @default 0
+             */
+            transactions_added: number;
+            /**
+             * Transactions Modified
+             * @default 0
+             */
+            transactions_modified: number;
+            /**
+             * Transactions Removed
+             * @default 0
+             */
+            transactions_removed: number;
+            /**
+             * Transactions Skipped Pending
+             * @default 0
+             */
+            transactions_skipped_pending: number;
+            /** Warnings */
+            warnings?: string[];
         };
         /** SettingOut */
         SettingOut: {
@@ -3708,6 +4140,292 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LedgerCommitOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_items_api_plaid_items_get: {
+        parameters: {
+            query?: {
+                include_disconnected?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidItemOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exchange_public_token_api_plaid_items_exchange_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaidExchangePublicTokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidExchangeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_item_api_plaid_items__item_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidItemOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_update_api_plaid_items__item_id__complete_update_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PlaidCompleteUpdateIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidCompleteUpdateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_item_api_plaid_items__item_id__disconnect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PlaidDisconnectIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidItemOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_item_api_plaid_items__item_id__sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PlaidSyncIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidSyncItemResultOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_link_token_api_plaid_link_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PlaidLinkTokenCreateIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidLinkTokenOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_status_api_plaid_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidStatusOut"];
+                };
+            };
+        };
+    };
+    sync_all_items_api_plaid_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PlaidBatchSyncIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaidBatchSyncOut"];
                 };
             };
             /** @description Validation Error */

@@ -152,40 +152,43 @@ def _load_active_children_by_parent(
     return grouped
 
 
-def _batch_check_counterparts_active(
-    session: Session, txs: list[Transaction]
-) -> dict[int, Transaction]:
+def load_transfer_counterparts(session: Session, txs: list[Transaction]) -> dict[int, Transaction]:
+    """Map each paired transaction's id to its transfer counterpart."""
     cp_ids = {tx.transfer_transaction_id for tx in txs if tx.transfer_transaction_id is not None}
     if not cp_ids:
         return {}
     cp_rows = session.scalars(select(Transaction).where(Transaction.id.in_(cp_ids))).all()
     cp_by_id = {cp.id: cp for cp in cp_rows}
-    acct_ids = {cp.account_id for cp in cp_rows}
-    accts_by_id = (
-        {
-            acct.id: acct
-            for acct in session.scalars(select(Account).where(Account.id.in_(acct_ids))).all()
-        }
-        if acct_ids
-        else {}
-    )
     result: dict[int, Transaction] = {}
     for tx in txs:
         if tx.transfer_transaction_id is None:
             continue
         cp = cp_by_id.get(tx.transfer_transaction_id)
-        if cp is None:
-            continue
-        cp_acct = accts_by_id.get(cp.account_id)
-        if cp_acct is not None and cp_acct.status != "active":
-            raise ConflictError(
-                f"Transfer counterpart account {cp_acct.id} is archived and cannot be modified"
-            )
-        result[tx.id] = cp
+        if cp is not None:
+            result[tx.id] = cp
     return result
 
 
-def _load_active_children(session: Session, parent_id: int) -> list[Transaction]:
+def _batch_check_counterparts_active(
+    session: Session, txs: list[Transaction]
+) -> dict[int, Transaction]:
+    result = load_transfer_counterparts(session, txs)
+    acct_ids = {cp.account_id for cp in result.values()}
+    if not acct_ids:
+        return result
+    archived = session.scalars(
+        select(Account.id)
+        .where(Account.id.in_(acct_ids), Account.status != "active")
+        .order_by(Account.id.asc())
+    ).first()
+    if archived is not None:
+        raise ConflictError(
+            f"Transfer counterpart account {archived} is archived and cannot be modified"
+        )
+    return result
+
+
+def load_active_children(session: Session, parent_id: int) -> list[Transaction]:
     return _load_active_children_by_parent(session, [parent_id])[parent_id]
 
 
@@ -591,7 +594,7 @@ def update_transaction(
 
     active_children: list[Transaction] = []
     if tx.is_split_parent:
-        active_children = _load_active_children(session, tx.id)
+        active_children = load_active_children(session, tx.id)
         if next_asset_id != tx.asset_id or next_account_id != tx.account_id:
             paired_cp_ids = {
                 child.transfer_transaction_id
@@ -717,10 +720,8 @@ def soft_delete_transaction(
     if tx.deleted_at is not None:
         return
 
-    active_children = _load_active_children(session, tx.id) if tx.is_split_parent else []
+    active_children = load_active_children(session, tx.id) if tx.is_split_parent else []
     counterparts = _batch_check_counterparts_active(session, [tx, *active_children])
-    tx_counterpart = counterparts.get(tx.id)
-    child_counterparts = counterparts
 
     with ledger_commit(
         session,
@@ -728,23 +729,28 @@ def soft_delete_transaction(
         reason=clean_reason,
         metadata={"entity": "transaction", "transaction_id": tx.id},
     ):
-        now = utc_now_iso()
-        if tx_counterpart is not None:
-            tx.transfer_transaction_id = None
-            tx_counterpart.transfer_transaction_id = None
-            tx_counterpart.updated_at = now
-        tx.deleted_at = now
-        tx.updated_at = now
+        apply_soft_delete(tx, active_children, counterparts, now=utc_now_iso())
 
-        for child in active_children:
-            child_cp = child_counterparts.get(child.id)
-            if child_cp is not None:
-                child.transfer_transaction_id = None
-                child_cp.transfer_transaction_id = None
-                child_cp.updated_at = now
-            child.deleted_at = now
-            child.deleted_with_parent = True
-            child.updated_at = now
+
+def apply_soft_delete(
+    tx: Transaction,
+    active_children: list[Transaction],
+    counterparts: dict[int, Transaction],
+    *,
+    now: str,
+) -> None:
+    """Soft-delete tx inside the caller's ledger_commit, unlinking paired transfers (keyed by
+    row id in counterparts) and cascading to its active split children."""
+    for row in (tx, *active_children):
+        counterpart = counterparts.get(row.id)
+        if counterpart is not None:
+            row.transfer_transaction_id = None
+            counterpart.transfer_transaction_id = None
+            counterpart.updated_at = now
+        row.deleted_at = now
+        row.updated_at = now
+    for child in active_children:
+        child.deleted_with_parent = True
 
 
 def restore_transaction(
@@ -914,7 +920,7 @@ def replace_transaction_splits(
             f"Split amounts ({total_split_str}) must equal parent amount ({parent.amount})"
         )
 
-    existing_children = _load_active_children(session, parent.id)
+    existing_children = load_active_children(session, parent.id)
     existing_by_id = {child.id: child for child in existing_children}
     existing_tags_by_tx = _load_tx_tag_ids(session, {parent.id, *existing_by_id.keys()})
     parent_existing_tags = existing_tags_by_tx[parent.id]
@@ -1149,7 +1155,7 @@ def unsplit_transaction(
             if tags_map[tid].status != "active":
                 raise ConflictError(f"Tag {tid} is archived")
 
-    active_children = _load_active_children(session, parent.id)
+    active_children = load_active_children(session, parent.id)
     child_counterparts = _batch_check_counterparts_active(session, active_children)
 
     with ledger_commit(

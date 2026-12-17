@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
 MAX_DECIMAL_RAW_LENGTH = 80
 MAX_DECIMAL_FRACTIONAL_DIGITS = 18
@@ -98,6 +98,31 @@ def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> s
     if split > 0:
         return f"{prefix}{digit_str[:split]}.{digit_str[split:]}"
     return f"{prefix}0.{'0' * (-split)}{digit_str}"
+
+
+def canonicalize_decimal_value(value: Decimal, *, field: str = "amount") -> str:
+    """Canonicalize an exact Decimal, rounding ROUND_HALF_UP to 18 fractional digits only when
+    the value carries more than 18."""
+    if not value.is_finite():
+        raise ValueError(f"Non-finite decimal {field}: {value!r}")
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -MAX_DECIMAL_FRACTIONAL_DIGITS:
+        with localcontext() as ctx:
+            ctx.prec = MAX_DECIMAL_RAW_LENGTH * 4
+            try:
+                value = value.quantize(
+                    Decimal(1).scaleb(-MAX_DECIMAL_FRACTIONAL_DIGITS), rounding=ROUND_HALF_UP
+                )
+            except InvalidOperation as exc:
+                raise ValueError(f"{field} is out of range") from exc
+    return canonicalize_amount(format(value, "f"), field=field)
+
+
+def sum_decimals(values: list[Decimal]) -> Decimal:
+    """Sum Decimals exactly (the default 28-digit context would round wide values)."""
+    with localcontext() as ctx:
+        ctx.prec = MAX_DECIMAL_RAW_LENGTH * 4
+        return sum(values, Decimal(0))
 
 
 def canonicalize_quantity(raw: object) -> str:

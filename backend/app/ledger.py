@@ -46,7 +46,7 @@ SYSTEM_TABLES: frozenset[str] = frozenset(
 
 # Register `(table_name, column_name)` pairs here to redact encrypted/secret fields
 # inside append-only patch logs while still recording that a rotation occurred.
-REDACTED_COLUMNS: frozenset[tuple[str, str]] = frozenset()
+REDACTED_COLUMNS: frozenset[tuple[str, str]] = frozenset({("plaid_item", "access_token_encrypted")})
 
 
 def _utc_now_iso() -> str:

@@ -9,7 +9,14 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..services.errors import ConflictError, DomainError, DomainValidationError, NotFoundError
+from ..services.errors import (
+    ConflictError,
+    DomainError,
+    DomainValidationError,
+    NotFoundError,
+    ServiceUnavailableError,
+    UpstreamProviderError,
+)
 
 
 def get_db(request: Request) -> Iterator[Session]:
@@ -32,6 +39,12 @@ def raise_http_for_domain_error(exc: DomainError) -> NoReturn:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
+    if isinstance(exc, ServiceUnavailableError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    if isinstance(exc, UpstreamProviderError):
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
