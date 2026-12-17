@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from graphlib import CycleError, TopologicalSorter
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .. import schemas as s
@@ -44,12 +44,6 @@ def save_node[T: (Fund, AllocationPool)](
         db, actor="user", reason=body.reason, metadata={"entity": model.__tablename__, "id": key}
     ):
         now = utc_now_iso()
-        if body.name is not None:
-            duplicate = select(model.id).where(func.lower(model.name) == func.lower(body.name))
-            if key is not None:
-                duplicate = duplicate.where(model.id != key)
-            if db.scalar(duplicate) is not None:
-                raise ConflictError(f"{model.__name__} name already exists")
         if isinstance(body, s.AllocationNodeCreateIn):
             node = model(
                 name=body.name,
@@ -58,10 +52,20 @@ def save_node[T: (Fund, AllocationPool)](
                 created_at=now,
                 updated_at=now,
             )
-            db.add(node)
         else:
             assert key is not None
             node = load_node(db, model, key)
+        if body.name is not None:
+            # SQLite lower() only folds ASCII. The ledger transaction serializes writers.
+            names = select(model.name)
+            if key is not None:
+                names = names.where(model.id != key)
+            folded = body.name.casefold()
+            if any(name.casefold() == folded for name in db.scalars(names)):
+                raise ConflictError(f"{model.__name__} name already exists")
+        if isinstance(body, s.AllocationNodeCreateIn):
+            db.add(node)
+        else:
             if body.status == "archived":
                 linked = (
                     AllocationEdge.target_fund_id == key

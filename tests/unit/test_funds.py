@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from app import schemas as s
@@ -16,10 +17,11 @@ from app.models import (
     HoldingSnapshot,
 )
 from app.services import accounts, funds
-from app.services.errors import ConflictError, DomainValidationError
+from app.services.errors import ConflictError, DomainValidationError, NotFoundError
 from app.services.fund_evaluation import evaluate, partition, resolve_rate
 from app.services.system import get_health
 from pydantic import ValidationError
+from sqlalchemy import Connection, event
 from sqlalchemy.orm import Session
 
 EARLY = "2025-01-01T00:00:00Z"
@@ -27,8 +29,8 @@ LATE = "2025-02-01T00:00:00Z"
 
 
 @pytest.fixture
-def db() -> Iterator[Session]:
-    engine = build_engine("sqlite:///:memory:")
+def db(tmp_path: Path) -> Iterator[Session]:
+    engine = build_engine(f"sqlite:///{tmp_path / 'graph.db'}")
     with engine.begin() as conn:
         Base.metadata.create_all(conn)
         install_ledger_triggers(conn, Base.metadata)
@@ -211,3 +213,75 @@ def test_rates() -> None:
 def test_rule_validation(bad: list[dict[str, object]]) -> None:
     with pytest.raises(ValidationError):
         rules(*[dict(target_fund_id=1, **item) for item in bad])
+
+
+def test_graph_and_rates_share_a_read_snapshot(db: Session) -> None:
+    reader = db.connection()
+    changed = False
+
+    def replace_graph(
+        conn: Connection, cursor: object, stmt: str, *args: object
+    ) -> None:
+        nonlocal changed
+        if changed or "FROM allocation_edge" not in stmt:
+            return
+        changed = True
+        with build_session_factory(conn.engine)() as writer:
+            fund = funds.save_fund(writer, s.AllocationNodeCreateIn(name="New"))
+            funds.replace_rules(
+                writer,
+                rules({"target_fund_id": fund.id, "rule_kind": "remainder"}),
+                account_id=1,
+            )
+            with ledger_commit(writer, actor="test", reason="New price"):
+                writer.add(
+                    AssetRate(
+                        asset_id=1,
+                        quote_asset_id=2,
+                        rate="5",
+                        as_of=LATE,
+                        created_at=LATE,
+                    )
+                )
+
+    event.listen(reader, "before_cursor_execute", replace_graph)
+    try:
+        before = evaluate(db, None, 2)
+    finally:
+        event.remove(reader, "before_cursor_execute", replace_graph)
+    assert changed
+    assert before.funds == [] and before.edges == []
+    assert before.unallocated.valued_total == "60"
+    after = evaluate(db, None, 2)
+    assert after.funds[0].valued_total == "50"
+    assert after.unallocated.valued_total == "25"
+
+
+def test_wide_identity_valuation_in_existing_transaction(db: Session) -> None:
+    whole = "9" * 38
+    with ledger_commit(db, actor="test", reason="Wide balance"):
+        first = db.get(Holding, 1)
+        second = db.get(Holding, 2)
+        assert first and second
+        first.quantity = whole
+        second.quantity = "0.000000000000000001"
+        db.flush()
+        result = evaluate(db, None, 1)
+        assert result.unallocated.valued_total == whole + ".000000000000000001"
+        assert db.connection().connection.driver_connection.in_transaction
+
+
+@pytest.mark.parametrize("save", [funds.save_fund, funds.save_pool])
+def test_casefolded_name_conflicts(db: Session, save) -> None:
+    original = save(db, s.AllocationNodeCreateIn(name="Épargne"))
+    other = save(db, s.AllocationNodeCreateIn(name="Autre"))
+    with pytest.raises(NotFoundError):
+        save(db, s.AllocationNodeUpdateIn(name="Épargne"), other.id + 1)
+    with pytest.raises(ConflictError):
+        save(db, s.AllocationNodeCreateIn(name="épargne"))
+    with pytest.raises(ConflictError):
+        save(db, s.AllocationNodeUpdateIn(name="épargne"), other.id)
+    assert (
+        save(db, s.AllocationNodeUpdateIn(name="épargne"), original.id).name
+        == "épargne"
+    )

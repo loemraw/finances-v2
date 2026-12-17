@@ -168,7 +168,17 @@ def value(basket: Basket, quote: int, base: int | None, rates: Rates) -> s.Baske
         if rate is None:
             missing.append(asset)
         else:
-            total += qty * rate
+            # Preserve every product digit and the full span of the running sum.
+            with localcontext() as ctx:
+                ctx.prec = max(ctx.prec, len(qty.as_tuple().digits) + len(rate.as_tuple().digits))
+                product = qty * rate
+                highest = max(total.adjusted(), product.adjusted())
+                lowest = min(
+                    total.adjusted() - len(total.as_tuple().digits),
+                    product.adjusted() - len(product.as_tuple().digits),
+                )
+                ctx.prec = max(ctx.prec, highest - lowest + 1)
+                total += product
     with localcontext() as ctx:
         ctx.prec = max(ctx.prec, total.adjusted() + MAX_DECIMAL_FRACTIONAL_DIGITS + 2)
         rounded = total.quantize(UNIT, rounding=ROUND_HALF_UP)
@@ -181,6 +191,15 @@ def value(basket: Basket, quote: int, base: int | None, rates: Rates) -> s.Baske
 
 
 def evaluate(
+    db: Session, as_of: str | None, quote_asset_id: int | None
+) -> s.FundGraphEvaluationOut:
+    # SQLite legacy mode does not BEGIN for SELECT. A connection savepoint pins
+    # the snapshot and leaves any caller-owned transaction and pending ORM state alone.
+    with db.connection().begin_nested():
+        return _evaluate_snapshot(db, as_of, quote_asset_id)
+
+
+def _evaluate_snapshot(
     db: Session, as_of: str | None, quote_asset_id: int | None
 ) -> s.FundGraphEvaluationOut:
     try:
