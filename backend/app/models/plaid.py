@@ -1,5 +1,9 @@
 """ORM models linking Plaid items, accounts, securities, holdings, and transactions to
-the universal provider-free tables."""
+the universal provider-free tables.
+
+Plaid's account and transaction IDs belong to one item: a bank that is disconnected and added
+again may reuse them, so always look them up together with the item.
+"""
 
 from __future__ import annotations
 
@@ -60,7 +64,9 @@ class PlaidAccount(Base):
     __tablename__ = "plaid_account"
     __table_args__ = (
         UniqueConstraint("account_id", name="uq_plaid_account_account_id"),
-        UniqueConstraint("external_account_id", name="uq_plaid_account_external_account_id"),
+        UniqueConstraint(
+            "plaid_item_id", "external_account_id", name="uq_plaid_account_item_external_account_id"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -163,7 +169,9 @@ class PlaidTransaction(Base):
     __table_args__ = (
         UniqueConstraint("transaction_id", name="uq_plaid_transaction_transaction_id"),
         UniqueConstraint(
-            "external_transaction_id", name="uq_plaid_transaction_external_transaction_id"
+            "plaid_item_id",
+            "external_transaction_id",
+            name="uq_plaid_transaction_item_external_transaction_id",
         ),
     )
 

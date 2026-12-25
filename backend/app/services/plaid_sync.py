@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -51,6 +51,7 @@ from .plaid_links import (
     move_currencyless_transactions,
     pick_currency_symbol,
     security_symbol,
+    ticker_asset_symbol,
 )
 from .plaid_payloads import (
     AccountData,
@@ -283,21 +284,10 @@ class _SyncApplier:
     # -- loading -----------------------------------------------------------
 
     def _load(self, fetched: FetchedItem) -> None:
-        external_ids = [a.account_id for a in fetched.accounts]
         plaid_accounts = self.session.scalars(
-            select(PlaidAccount).where(
-                or_(
-                    PlaidAccount.plaid_item_id == self.item.id,
-                    PlaidAccount.external_account_id.in_(external_ids),
-                )
-            )
+            select(PlaidAccount).where(PlaidAccount.plaid_item_id == self.item.id)
         ).all()
         for pa in plaid_accounts:
-            if pa.plaid_item_id != self.item.id:
-                raise malformed_response(
-                    "/accounts/get",
-                    f"account {pa.external_account_id!r} belongs to another item",
-                )
             self._track_plaid_account(pa)
         account_ids = list(self._plaid_accounts_by_account)
         for account in self.session.scalars(select(Account).where(Account.id.in_(account_ids))):
@@ -372,7 +362,9 @@ class _SyncApplier:
         existing = self._existing_symbol_asset(symbol)
         if existing is not None:
             return existing
-        is_currency = data.type == "cash" or is_currency_ticker(data.ticker_symbol)
+        is_currency = ticker_asset_symbol(data.ticker_symbol) is None or is_currency_ticker(
+            data.ticker_symbol
+        )
         return self._create_asset(symbol if is_currency else security_name or symbol, symbol)
 
     def _security_asset(self, security_id: str, data: SecurityData | None) -> Asset:
@@ -923,16 +915,11 @@ class _SyncApplier:
             m.external_transaction_id: m
             for m in self.session.scalars(
                 select(PlaidTransaction).where(
-                    PlaidTransaction.external_transaction_id.in_(external_ids)
+                    PlaidTransaction.plaid_item_id == self.item.id,
+                    PlaidTransaction.external_transaction_id.in_(external_ids),
                 )
             )
         }
-        for mapping in mappings.values():
-            if mapping.plaid_item_id != self.item.id:
-                raise malformed_response(
-                    "/transactions/sync",
-                    f"transaction {mapping.external_transaction_id!r} belongs to another item",
-                )
         for data in (*fetched.added, *fetched.modified):
             if data.pending:
                 self.counts.transactions_skipped_pending += 1

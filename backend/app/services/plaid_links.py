@@ -50,17 +50,22 @@ def is_currency_ticker(ticker: str | None) -> bool:
     return (ticker or "").strip().upper().startswith(CURRENCY_TICKER_PREFIX)
 
 
-def security_symbol(
-    ticker: str | None, plaid_type: str | None, iso: object, unofficial: object
-) -> str | None:
-    """The symbol that identifies a security: its ticker, else a cash position's currency."""
+def ticker_asset_symbol(ticker: str | None) -> str | None:
+    """The asset symbol a ticker stands for, without any "CUR:" prefix, or None if unusable."""
     raw = (ticker or "").strip()
     if is_currency_ticker(raw):
         raw = raw[len(CURRENCY_TICKER_PREFIX) :]
     try:
-        symbol = normalize_optional_symbol(raw)
+        return normalize_optional_symbol(raw)
     except ValueError:
-        symbol = None
+        return None
+
+
+def security_symbol(
+    ticker: str | None, plaid_type: str | None, iso: object, unofficial: object
+) -> str | None:
+    """The symbol that identifies a security: its ticker, else a cash position's currency."""
+    symbol = ticker_asset_symbol(ticker)
     if symbol is None and plaid_type == "cash":
         symbol, _ = pick_currency_symbol(iso, unofficial)
     return symbol
@@ -164,6 +169,7 @@ def move_currencyless_transactions(
         select(PlaidTransaction, Transaction)
         .join(Transaction, Transaction.id == PlaidTransaction.transaction_id)
         .where(
+            PlaidTransaction.plaid_item_id == plaid_account.plaid_item_id,
             PlaidTransaction.plaid_account_id == plaid_account.external_account_id,
             PlaidTransaction.iso_currency_code.is_(None),
             PlaidTransaction.unofficial_currency_code.is_(None),
