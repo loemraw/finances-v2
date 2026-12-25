@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -201,6 +203,35 @@ def test_plaid_fake_multi_item_state_errors_pages_and_request_log(
             "status": "cleared"
         }
         assert httpx.get(f"{base}/_control/requests").json() == {"requests": []}
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_plaid_fake_delays_one_answer_and_keeps_serving_others(tmp_path: Path) -> None:
+    srv = plaid.make_server("127.0.0.1", 0, tmp_path / "plaid.json")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        body = {"access_token": "access-sandbox-slow"}
+        delay = 0.5
+        item = {"item": {"item_id": "slow"}, "endpoint_delays": {"/item/get": delay}}
+        httpx.post(
+            f"{base}/_control/set-state", json={"items": {body["access_token"]: item}}
+        )
+
+        with ThreadPoolExecutor() as pool:
+            started = time.monotonic()
+            slow = pool.submit(httpx.post, f"{base}/item/get", json=body)
+            recorded: list[str] = []
+            while not recorded and time.monotonic() - started < 5:
+                log = httpx.get(f"{base}/_control/requests").json()["requests"]
+                recorded = [r["path"] for r in log]
+            assert httpx.post(f"{base}/accounts/get", json=body).status_code == 200
+            assert not slow.done()
+            assert recorded == ["/item/get"]
+            assert slow.result().json()["item"]["item_id"] == "slow"
+            assert time.monotonic() - started >= delay
     finally:
         srv.shutdown()
         srv.server_close()
