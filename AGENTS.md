@@ -16,16 +16,24 @@ Operational guide for working in `finances-v2`. Work here follows the `software-
 Run `just install` once in every new checkout or worktree. Then run the real FastAPI backend, real SQLite database (WAL mode + strict ledger triggers), Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
 
 ```sh
-just up                          # Start dev stack (app http://127.0.0.1:5180, API :8180, fakes :9181/:9182)
+just up                          # Start dev stack and print its addresses
 just down                        # Stop dev stack
 just reset                       # Wipe isolated .local/dev state, re-migrate, and re-seed
 just reset --seed-profile empty  # Reset to empty-state seed
 just seed                        # Seed database idempotently if empty
-just status                      # Check running services
+just status                      # Check running services and print their addresses
 just logs                        # Tail recent service logs
 ```
 
-Dev (`5180/8180/9181/9182`), explore (`8190/9191/9192`), and acceptance tests (ephemeral ports + `tmp_path`) use separate ports and isolated state directories under `.local/`.
+Every checkout runs its own stack and explorer, so worktrees can run side by side:
+- **Main checkout:** fixed ports, dev (`5180/8180/9181/9182`) and explore (`8190/9191/9192`). `up` fails if one is taken. A separate clone counts as a main checkout.
+- **Linked worktree:** its own free ports, remembered in `.local/`. Read the addresses from `just up` or `just status`.
+
+Dev and explore keep separate state directories under `.local/`. Acceptance tests use ephemeral ports and `tmp_path`.
+
+Frontend and backend edits take effect in a running dev stack. `just explore start` always builds the frontend first.
+
+The `realistic` seed is dated relative to the moment of seeding, and has budgets and funds. To seed as of a fixed moment, use `python -m app.services.seed --as-of 2026-12-16T12:00:00Z`.
 
 ## Tests and verification
 
