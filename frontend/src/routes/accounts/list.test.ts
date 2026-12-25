@@ -166,6 +166,38 @@ describe('the accounts list', () => {
 		expect(document.body).not.toHaveTextContent('Sold bike');
 	});
 
+	it('says "No price" for net worth and a bank when nothing in them can be valued', async () => {
+		backend.addDollar();
+		const painting = backend.addAsset('Painting');
+		const unknown = backend.addAsset('Unknown Currency', null, true);
+		backend.addAccount({ name: 'Attic', institution_name: 'Ally' }, [[painting, [DEC_15, '1']]]);
+		backend.addAccount({ name: 'Travel card' }, [[unknown, [DEC_15, '7']]]);
+
+		const table = await openList();
+
+		expect(textOutsideTables()).toContain('No price');
+		for (const bank of ['Ally', 'No bank']) {
+			expect(rowOf(table, bank)).toHaveTextContent('No price');
+		}
+		expect(document.body).not.toHaveTextContent('$0.00');
+	});
+
+	it("names what a bank's subtotal leaves out", async () => {
+		const dollar = backend.addDollar();
+		const painting = backend.addAsset('Painting');
+		backend.addAccount({ name: 'Cash', institution_name: 'Ally' }, [[dollar, [DEC_15, '100']]]);
+		backend.addAccount({ name: 'Vault', institution_name: 'Ally' }, [[painting, [DEC_15, '1']]]);
+		backend.addAccount({ name: 'Visa', institution_name: 'Chase' }, [[dollar, [DEC_15, '-30']]]);
+
+		const table = await openList();
+
+		expectAmount(textOf(rowOf(table, 'Ally')), '$100.00');
+		expect(rowOf(table, 'Ally')).toHaveTextContent(/Leaves out.*Painting/);
+		expectAmount(textOf(rowOf(table, 'Chase')), '−$30.00');
+		expect(rowOf(table, 'Chase')).not.toHaveTextContent('Leaves out');
+		expectAmount(textOutsideTables(), '$70.00');
+	});
+
 	it('keeps archived accounts apart and out of every total', async () => {
 		const dollar = backend.addDollar();
 		backend.addAccount({ name: 'Everyday', institution_name: 'Mercury' }, [
