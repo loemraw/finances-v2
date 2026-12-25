@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	backend,
 	choose,
+	countAmount,
 	expectAmount,
 	expectFieldError,
 	expectOthers,
@@ -18,6 +19,7 @@ import {
 	settle,
 	SIGNED,
 	textOf,
+	textOutsideTables,
 	type
 } from './testing/harness';
 import type { StoredAccount } from './testing/fake-backend';
@@ -30,6 +32,12 @@ describe('an account with nothing in it', () => {
 	const NOTHING = 'Nothing in this account yet.';
 	const form = () => screen.queryByRole('form', { name: 'Add holding' });
 
+	function expectNoValue(): void {
+		const words = textOf(document.body);
+		expect(words).not.toMatch(/\bvalue\b/i);
+		expect(countAmount(words, '$0.00')).toBe(0);
+	}
+
 	it('says so and opens ready for a holding, which can be cancelled', async () => {
 		backend.addDollar();
 		const account = backend.addAccount({ name: 'Everyday' });
@@ -37,6 +45,7 @@ describe('an account with nothing in it', () => {
 
 		await waitFor(() => expect(form()).toBeVisible());
 		expect(document.body).toHaveTextContent(NOTHING);
+		expectNoValue();
 		await waitFor(() => expect(form()).toContainElement(document.activeElement as HTMLElement));
 
 		await press('Cancel', form()!);
@@ -44,6 +53,7 @@ describe('an account with nothing in it', () => {
 		await settle();
 		expect(form()).toBeNull();
 		expect(document.body).toHaveTextContent(NOTHING);
+		expectNoValue();
 
 		await press('Add holding');
 		await waitFor(() => expect(form()).toBeVisible());
@@ -58,6 +68,7 @@ describe('an account with nothing in it', () => {
 		await screen.findByRole('button', { name: 'Unarchive' });
 		await settle();
 		expect(document.body).toHaveTextContent(NOTHING);
+		expectNoValue();
 		expect(form()).toBeNull();
 	});
 
@@ -70,6 +81,8 @@ describe('an account with nothing in it', () => {
 		await settle();
 		expect(form()).toBeNull();
 		expect(document.body).not.toHaveTextContent(NOTHING);
+		expect(textOutsideTables()).toMatch(/\bvalue\b/i);
+		expectAmount(textOutsideTables(), '$0.00');
 	});
 });
 
