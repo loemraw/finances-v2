@@ -14,10 +14,12 @@ export class HoldingDraft {
 	amount = $state('');
 	price = $state('');
 	side = $state<Side>('own');
-	errors = $state<{ newName?: string; amount?: string; price?: string }>({});
+	errors = $state<{ choice?: string; newName?: string; amount?: string; price?: string }>({});
 
 	readonly currency: Asset;
 	readonly assets: Asset[];
+	/** Without the main currency there is no sensible first choice. */
+	readonly mustChoose: boolean;
 	readonly #prices: Map<number, string>;
 	#choice = $state('');
 	#createdAsset: CreatedAsset | null = null;
@@ -27,11 +29,13 @@ export class HoldingDraft {
 		this.currency = currency;
 		this.assets = assets;
 		this.#prices = prices;
-		const first = assets.find((asset) => asset.id === currency.id) ?? assets[0];
-		this.choice = first ? String(first.id) : NEW_ASSET;
+		this.mustChoose = !assets.some((asset) => asset.id === currency.id);
+		if (!this.mustChoose) {
+			this.choice = String(currency.id);
+		}
 	}
 
-	/** The id of the chosen asset, or NEW_ASSET. */
+	/** The id of the chosen asset, NEW_ASSET, or empty if nothing is chosen yet. */
 	get choice(): string {
 		return this.#choice;
 	}
@@ -43,8 +47,12 @@ export class HoldingDraft {
 		} else if (this.#choice === NEW_ASSET) {
 			this.amount = '';
 		}
+		// A price typed before anything was chosen was meant for what is chosen now.
+		const keepsPrice = this.#choice === '' && this.price.trim() !== '';
 		this.#choice = next;
-		this.price = this.#currentPrice ?? '';
+		if (!keepsPrice) {
+			this.price = this.#currentPrice ?? '';
+		}
 		this.errors = {};
 	}
 
@@ -75,11 +83,12 @@ export class HoldingDraft {
 	validate(): boolean {
 		const price = this.price.trim();
 		this.errors = {
+			choice: this.#choice ? undefined : "Choose what's in it",
 			newName: this.isNew && !this.newName.trim() ? 'Enter what it is' : undefined,
 			amount: amountProblem(this.amount),
 			price: !this.isCurrency && price && parseAmount(price) === null ? NUMBER_MESSAGE : undefined
 		};
-		return !this.errors.newName && !this.errors.amount && !this.errors.price;
+		return Object.values(this.errors).every((error) => error === undefined);
 	}
 
 	/** Store the asset and the price if needed, and return the holding to create. */

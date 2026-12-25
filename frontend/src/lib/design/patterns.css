@@ -627,6 +627,8 @@
 		background-color: var(--button-disabled-bg);
 		color: var(--button-disabled-ink);
 		border-color: var(--button-disabled-border-color);
+		/* Browsers fade a disabled select, on top of these colors. */
+		opacity: 1;
 	}
 
 	.ui-field__hint {
@@ -735,7 +737,22 @@
 	.ui-form__actions {
 		display: flex;
 		flex-wrap: wrap;
+		align-items: center;
 		gap: var(--space-2);
+	}
+
+	.ui-form__saving {
+		font-size: var(--text-sm);
+		color: var(--field-hint-ink);
+	}
+
+	/* An action on the thing itself, kept away from the buttons that end the form. */
+	.ui-form__apart {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		padding-top: var(--space-5);
+		border-top: var(--border-thin) solid var(--page-header-border-color);
 	}
 
 	/* =========================================================================
@@ -906,8 +923,19 @@
 			padding-inline-end: var(--space-2);
 		}
 
-		.ui-table th a + .ui-table__aside {
+		/* Only names that never wrap, because an inline box can't have a least width. */
+		.ui-table th a[data-short] {
+			display: inline-block;
+			min-width: var(--layout-touch-min);
+			margin-block: -0.875rem;
+		}
+
+		.ui-table__aside {
 			margin-left: 0;
+		}
+
+		.ui-table__quantity[data-unit]::after {
+			content: ' ' attr(data-unit);
 		}
 
 		.ui-table__action .ui-button--text {
@@ -928,14 +956,21 @@
 			content: '× ';
 		}
 
+		.ui-table__entry-note {
+			margin-left: calc(-1 * var(--space-1));
+		}
+
 		.ui-table__entry-note:not(:empty)::before {
 			content: '· ';
 		}
 
+		.ui-figure__notes p + p {
+			margin-top: var(--space-2);
+		}
+
 		.ui-figure__notes a {
-			display: inline-flex;
-			align-items: center;
-			min-height: var(--layout-touch-min);
+			padding-block: 0.875rem;
+			white-space: nowrap;
 		}
 	}
 
@@ -1068,10 +1103,6 @@
 			max-width: 20rem;
 		}
 
-		.ui-form__aside {
-			margin-left: auto;
-		}
-
 		.ui-table {
 			display: table;
 			table-layout: fixed;
@@ -1130,7 +1161,11 @@
 		}
 
 		.ui-table--holdings thead th:nth-child(1) {
-			width: 37%;
+			width: 31%;
+		}
+
+		.ui-table--holdings thead th:nth-child(2) {
+			width: 22%;
 		}
 
 		.ui-table--holdings thead td,
@@ -1260,6 +1295,10 @@
 	/* Joined to the table it belongs to. */
 	.ui-table + .ui-panel {
 		margin-top: calc(var(--border-thin) * -1);
+	}
+
+	p + .ui-panel {
+		margin-top: var(--space-4);
 	}
 
 	.ui-panel__title {

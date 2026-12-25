@@ -15,6 +15,7 @@
 	} from '$lib/input';
 	import { Button, focusFirstInvalid, Notice, RadioGroup, TextField } from '$lib/ui';
 	import {
+		MAX_LENGTH,
 		shortName,
 		SIDES,
 		type Asset,
@@ -23,6 +24,7 @@
 		type HoldingValuation,
 		type Snapshot
 	} from './data';
+	import SavingNote from './SavingNote.svelte';
 
 	interface Props {
 		holding: Holding;
@@ -209,7 +211,13 @@
 			bind:value={day}
 			error={errors.day}
 		/>
-		<TextField label="Note" qualifier="optional" class="ui-field--grow" bind:value={note} />
+		<TextField
+			label="Note"
+			qualifier="optional"
+			class="ui-field--grow"
+			maxlength={MAX_LENGTH.note}
+			bind:value={note}
+		/>
 	</div>
 	{#if error}
 		<Notice tone="error">{error}</Notice>
@@ -217,5 +225,6 @@
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary" disabled={busy && !saving}>Save</Button>
 		<Button disabled={busy} onclick={oncancel}>Cancel</Button>
+		<SavingNote {saving} />
 	</div>
 </form>

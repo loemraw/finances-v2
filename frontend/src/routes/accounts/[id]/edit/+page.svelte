@@ -7,8 +7,9 @@
 	import { AccountDraft } from '../../account-draft.svelte';
 	import AccountFields from '../../AccountFields.svelte';
 	import AccountNotFound from '../../AccountNotFound.svelte';
-	import { parseId, type Account } from '../../data';
+	import { MAX_LENGTH, parseId, type Account } from '../../data';
 	import LoadProblem from '../../LoadProblem.svelte';
+	import SavingNote from '../../SavingNote.svelte';
 
 	let account = $state.raw<Account | null>(null);
 	let draft = $state.raw<AccountDraft | null>(null);
@@ -105,7 +106,7 @@
 {#if notFound}
 	<AccountNotFound />
 {:else}
-	<PageHeader title="Edit account" />
+	<PageHeader title="Edit account" back={{ label: 'All accounts', href: '/accounts' }} />
 	{#if loadError}
 		<LoadProblem reason={loadError} onretry={load} />
 	{:else if !account || !draft}
@@ -118,7 +119,13 @@
 	{:else}
 		<form class="ui-form" novalidate onsubmit={save} bind:this={form}>
 			<AccountFields {draft} />
-			<TextField label="Notes" qualifier="optional" multiline bind:value={draft.notes} />
+			<TextField
+				label="Notes"
+				qualifier="optional"
+				multiline
+				maxlength={MAX_LENGTH.notes}
+				bind:value={draft.notes}
+			/>
 			{#if error}
 				<Notice tone="error">{error}</Notice>
 			{/if}
@@ -127,9 +134,14 @@
 					>Save changes</Button
 				>
 				<LinkButton href="/accounts/{account.id}" disabled={running !== null}>Cancel</LinkButton>
-				<Button class="ui-form__aside" disabled={running === 'save'} onclick={archive}
-					>Archive account</Button
-				>
+				<SavingNote saving={running === 'save'} />
+			</div>
+			<div class="ui-form__apart">
+				<p>Archived accounts don't count in net worth.</p>
+				<div class="ui-form__actions">
+					<Button disabled={running === 'save'} onclick={archive}>Archive account</Button>
+					<SavingNote saving={running === 'archive'} />
+				</div>
 			</div>
 		</form>
 	{/if}

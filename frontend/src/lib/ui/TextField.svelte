@@ -14,6 +14,7 @@
 		suggestions?: string[];
 		inputmode?: HTMLInputAttributes['inputmode'];
 		max?: string;
+		maxlength?: number;
 		class?: string;
 	}
 
@@ -29,6 +30,7 @@
 		suggestions,
 		inputmode,
 		max,
+		maxlength,
 		class: className
 	}: Props = $props();
 
@@ -49,7 +51,7 @@
 		{label}{#if qualifier}<span class="ui-field__qualifier">{` (${qualifier})`}</span>{/if}
 	</label>
 	{#if multiline}
-		<textarea {...control} rows="4" bind:value></textarea>
+		<textarea {...control} rows="4" {maxlength} bind:value></textarea>
 	{:else if type === 'date'}
 		<input {...control} type="date" {max} bind:value />
 	{:else}
@@ -57,6 +59,7 @@
 			{...control}
 			type="text"
 			{inputmode}
+			{maxlength}
 			list={suggestions ? `${id}-suggestions` : undefined}
 			bind:value
 		/>

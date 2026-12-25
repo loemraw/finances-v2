@@ -1,15 +1,16 @@
 <script lang="ts">
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { Button, focusFirstInvalid, Notice, PageHeader, TextField } from '$lib/ui';
-	import { BASE_ASSET_KEY, saveAsset, type CreatedAsset } from './data';
+	import { BASE_ASSET_KEY, MAX_LENGTH, saveAsset, type CreatedAsset } from './data';
+	import SavingNote from './SavingNote.svelte';
 
-	let { onsaved }: { onsaved: () => void } = $props();
+	let { onsaved }: { onsaved: () => Promise<void> } = $props();
 
 	let name = $state('US Dollar');
 	let code = $state('USD');
 	let errors = $state<{ name?: string; code?: string }>({});
 	let error = $state<string | null>(null);
-	let saving = false;
+	let saving = $state(false);
 	let created: CreatedAsset | null = null;
 	let form: HTMLFormElement | undefined = $state();
 
@@ -42,7 +43,7 @@
 					body: { value: String(id), reason: 'Choose main currency' }
 				})
 			);
-			onsaved();
+			await onsaved();
 		} catch (err) {
 			error = reasonFor(err);
 		} finally {
@@ -58,11 +59,18 @@
 
 <form class="ui-form" novalidate onsubmit={save} bind:this={form}>
 	<div class="ui-form__row">
-		<TextField label="Currency name" class="ui-field--grow" bind:value={name} error={errors.name} />
+		<TextField
+			label="Currency name"
+			class="ui-field--grow"
+			maxlength={MAX_LENGTH.name}
+			bind:value={name}
+			error={errors.name}
+		/>
 		<TextField
 			label="Currency code"
 			class="ui-field--short"
 			mono
+			maxlength={MAX_LENGTH.ticker}
 			bind:value={code}
 			error={errors.code}
 		/>
@@ -72,5 +80,6 @@
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary">Save currency</Button>
+		<SavingNote {saving} />
 	</div>
 </form>

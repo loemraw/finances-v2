@@ -101,9 +101,17 @@ export function hasNoPrice(
 	);
 }
 
+/** The most characters the backend accepts. */
+export const MAX_LENGTH = { name: 120, mask: 16, notes: 2000, note: 500, ticker: 32 };
+
 /** The names of the assets that the total of one or more accounts leaves out. */
 export function leftOut(total: Total, accounts: Account[]): string[] {
-	const ids = new Set([...total.missing_rate_asset_ids, ...total.unknown_asset_ids]);
+	return namesOf([...total.missing_rate_asset_ids, ...total.unknown_asset_ids], accounts);
+}
+
+/** The names of those of the assets that the accounts hold. */
+export function namesOf(assetIds: number[], accounts: Account[]): string[] {
+	const ids = new Set(assetIds);
 	const names = new Map(
 		accounts
 			.flatMap((account) => account.holdings.map((holding) => holding.asset))

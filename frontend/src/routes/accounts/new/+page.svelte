@@ -10,6 +10,7 @@
 	import { HoldingDraft } from '../holding-draft.svelte';
 	import HoldingFields from '../HoldingFields.svelte';
 	import LoadProblem from '../LoadProblem.svelte';
+	import SavingNote from '../SavingNote.svelte';
 
 	const account = new AccountDraft();
 	let holding = $state<HoldingDraft | null>(null);
@@ -98,6 +99,7 @@
 			<div class="ui-form__actions">
 				<Button type="submit" variant="primary">Add account</Button>
 				<LinkButton href="/accounts" disabled={saving}>Cancel</LinkButton>
+				<SavingNote {saving} />
 			</div>
 		</form>
 	{:else}

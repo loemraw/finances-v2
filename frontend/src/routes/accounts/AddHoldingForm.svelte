@@ -5,6 +5,7 @@
 	import type { Holding } from './data';
 	import type { HoldingDraft } from './holding-draft.svelte';
 	import HoldingFields from './HoldingFields.svelte';
+	import SavingNote from './SavingNote.svelte';
 
 	interface Props {
 		accountId: number;
@@ -78,6 +79,7 @@
 		<div class="ui-form__actions">
 			<Button type="submit" variant="primary" disabled={busy && !saving}>Save holding</Button>
 			<Button disabled={busy} onclick={oncancel}>Cancel</Button>
+			<SavingNote {saving} />
 		</div>
 	</div>
 </form>
