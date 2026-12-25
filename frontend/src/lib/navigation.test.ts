@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { upFrom } from './navigation';
+import { placeName, upFrom } from './navigation';
 
 describe('upFrom', () => {
 	it.each([
@@ -13,6 +13,16 @@ describe('upFrom', () => {
 		['/accounts/', null]
 	])('goes from %s to %s', (from, to) => {
 		expect(upFrom(from)).toBe(to);
+	});
+});
+
+describe('placeName', () => {
+	it.each([
+		['/accounts', 'All accounts'],
+		['/accounts/5', 'Account'],
+		['/nowhere/5', 'Back']
+	])('calls %s "%s"', (address, name) => {
+		expect(placeName(address)).toBe(name);
 	});
 });
 
@@ -33,10 +43,12 @@ describe('the pages', () => {
 		expect(below).not.toEqual([]);
 	});
 
-	it.each(below)('have a page one level up from %s', (address) => {
+	it.each(below)('have a page with a name of its own one level up from %s', (address) => {
 		const up = upFrom(address);
 		expect(addresses).toContain(up);
 		expect(depth(up!)).toBe(depth(address) - 1);
+		expect(placeName(up!).trim()).not.toBe('');
+		expect(placeName(up!)).not.toBe('Back');
 	});
 
 	it.each(addresses.filter((address) => depth(address) <= 1))(
