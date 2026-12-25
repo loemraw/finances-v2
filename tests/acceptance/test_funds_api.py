@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 import pytest
 
-from .conftest import run_live_stack
+from .conftest import LiveStack, run_live_stack
 from .test_accounts import (
     _assert_new_commit,
     _create_account,
@@ -353,3 +353,58 @@ def test_historical_valuation_across_graph(client: httpx.Client) -> None:
     assert all(not _basket(row) for row in earlier["funds"])
     assert not _basket(earlier["unallocated"])
     assert _head_commit_id(client) == before
+
+
+def test_realistic_seed_covers_every_rule_type(live_stack: LiveStack) -> None:
+    with httpx.Client(base_url=live_stack.app_url, timeout=10) as client:
+        assets = _get(client, "/api/assets")
+        usd, vti = [
+            next(str(a["id"]) for a in assets if a["symbol"] == symbol)
+            for symbol in ["USD", "VTI"]
+        ]
+        accounts, pools, funds = [
+            {row["id"]: row["name"] for row in _get(client, path)}
+            for path in ["/api/accounts", POOLS, FUNDS]
+        ]
+        settings = _get(client, SETTINGS)
+        rules = _by_id(_get(client, EDGES))
+        graph = _get(client, EVAL)
+
+    flows = {}
+    for edge in graph["edges"]:
+        rule = rules[edge["id"]]
+        source = (
+            accounts.get(rule["source_account_id"]) or pools[rule["source_pool_id"]]
+        )
+        target = funds.get(rule["target_fund_id"]) or pools[rule["target_pool_id"]]
+        size = rule["quantity"] or rule["percent"]
+        flows[source, target] = (rule["rule_kind"], size, _basket(edge))
+    pool = "Long-term investments"
+    assert flows == {
+        ("Main Checking", "Monthly Budget"): ("fixed", "3000", {usd: "3000"}),
+        ("Main Checking", "Car"): ("fixed", "4000", {usd: "2420.5"}),
+        ("Sapphire Reserve", "Monthly Budget"): ("remainder", None, {usd: "-450"}),
+        ("Taxable Brokerage", pool): ("asset", None, {vti: "42.125"}),
+        (pool, "Retirement"): ("percent", "70", {vti: "29.4875"}),
+        (pool, "Down Payment"): ("remainder", None, {vti: "12.6375"}),
+    }
+    assert {funds[row["id"]]: _basket(row) for row in graph["funds"]} == {
+        "Monthly Budget": {usd: "2550"},
+        "Car": {usd: "2420.5"},
+        "Retirement": {vti: "29.4875"},
+        "Down Payment": {vti: "12.6375"},
+    }
+    assert {pools[row["id"]]: _basket(row) for row in graph["pools"]} == {
+        pool: {vti: "42.125"}
+    }
+
+    (warning,) = graph["warnings"]
+    short = warning["edge_id"]
+    assert warning["code"] == "fixed_claim_shortfall"
+    assert funds[rules[short]["target_fund_id"]] == "Car"
+    assert _by_id(graph["edges"])[short]["shortfall_quantity"] == "1579.5"
+
+    # Only the brokerage cash is unallocated, so the excluded home is not counted.
+    assert _basket(graph["unallocated"]) == {usd: "1850.75"}
+    excluded = [row["account_name"] for row in settings if not row["included"]]
+    assert excluded == ["Primary Residence"]

@@ -1202,6 +1202,38 @@ def test_realistic_seed_keeps_its_groups_and_categories(
     ]
 
 
+def test_realistic_seed_shows_every_budget_state(live_stack: LiveStack) -> None:
+    with httpx.Client(base_url=live_stack.app_url, timeout=10) as client:
+        assets = _ok(client.get("/api/assets"))
+        euro = next(asset["id"] for asset in assets if asset["symbol"] == "EUR")
+        previous, current, following, in_euros = [
+            {row["category_name"]: row for row in _month(client, *args)["categories"]}
+            for args in [("2026-11",), ("2026-12",), ("2027-01",), ("2026-12", euro)]
+        ]
+    assert {
+        name: (row["target_amount"], *_amounts(row)) for name, row in current.items()
+    } == {
+        "Salary": ("5000", "5000", "5000", "0"),
+        "Housing & Utilities": ("-1850", "-1850", "-1850", "0"),
+        "Taxes": ("-1150", "-1150", "-1150", "0"),
+        "Health & Benefits": ("-350", "-350", "-350", "0"),
+        "Interest & Dividends": ("100", "100", "125.5", "25.5"),
+        "Groceries": ("-600", "-600", "-87.5", "512.5"),
+        "Dining": ("-60", "-60", "-64.2", "-4.2"),
+        "Shopping": ("0", "0", "-55", "-55"),
+        "Travel": ("-500", "-500", "0", "500"),  # The euro amount has no rate.
+        "Reimbursable": (None, "0", "-189", "-189"),
+    }
+    assert in_euros["Travel"]["actual"] == "-48.5"
+    for name, row in current.items():
+        missing = [euro] if name == "Travel" else []
+        assert _valuation(row) == (not missing, missing, []), name
+    assert current["Travel"]["target_source"] == "this_month"
+    for month in [previous, following]:
+        assert month["Travel"]["target_amount"] == "-100"
+        assert month["Travel"]["target_source"] == "onward"
+
+
 def test_returned_purchase_counts_in_neither_inflow_nor_outflow(
     client: httpx.Client,
 ) -> None:

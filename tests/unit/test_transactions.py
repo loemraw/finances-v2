@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
@@ -32,6 +33,7 @@ from app.models import (
     TransactionTag,
 )
 from app.money import amount_sign, amount_to_scaled_int, negate_amount
+from app.services import budget_report
 from app.services.seed import seed_database
 from app.validation import (
     MAX_INT64,
@@ -2126,6 +2128,45 @@ def test_seed_realistic_populates_all_transaction_scenarios_in_single_commit(
             assert len(session.scalars(select(LedgerCommit)).all()) == 1
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "as_of",
+    ["2027-03-01T00:00:00Z", "2027-01-01T09:30:00Z", "2027-05-10T18:30:00Z"],
+    ids=["first-of-month", "january-1", "mid-month"],
+)
+def test_seed_fills_the_current_month_and_dates_nothing_in_the_future(
+    db_session: Session, as_of: str
+) -> None:
+    seed_database(db_session, Settings(), profile="realistic", as_of=as_of)
+
+    report = budget_report.get_monthly_budget(db_session, as_of[:7])
+    rows = {row.category_name: row for row in report.categories}
+    # The only travel expense is in euro, which has no rate.
+    assert rows.pop("Travel").missing_rate_asset_ids != []
+    assert {name: row.actual for name, row in rows.items()} == {
+        "Salary": "5000",
+        "Interest & Dividends": "125.5",
+        "Groceries": "-87.5",
+        "Housing & Utilities": "-1850",
+        "Taxes": "-1150",
+        "Health & Benefits": "-350",
+        "Dining": "-64.2",
+        "Shopping": "-55",
+        "Reimbursable": "-189",
+    }
+
+    # Ledger history is stamped with the time of the write, not the seeding moment.
+    for table in Base.metadata.sorted_tables:
+        if table.name.startswith("ledger_"):
+            continue
+        for row in db_session.execute(select(table)).mappings():
+            for column, value in row.items():
+                # Months, dates and timestamps all sort against a prefix of `as_of`.
+                if isinstance(value, str) and re.fullmatch(
+                    r"\d{4}-\d\d(-\d\d(T.*)?)?", value
+                ):
+                    assert value <= as_of[: len(value)], (table.name, column)
 
 
 def test_archived_counterpart_guards_and_unsplit_variants(
