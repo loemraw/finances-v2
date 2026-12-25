@@ -30,6 +30,32 @@ const DEC_15 = '2026-12-15T12:00:00Z';
 const holdingsTable = () => screen.findByRole('table', { name: 'Holdings' });
 const historyTable = () => screen.findByRole('table', { name: 'History' });
 
+/** What would start from the figures on the page, for an account with one entry for VTI. */
+const FROM_THE_FIGURES = ['Update VTI', 'Add holding', 'Delete entry for Dec 15, 2026'];
+
+/** That the page says it saved but shows old figures, and lets nothing start from them. */
+async function expectOldFigures(): Promise<void> {
+	await waitFor(() => expect(statusText()).toMatch(/couldn't refresh/i));
+	expect(statusText()).toContain('Saved');
+	expect(screen.queryByRole('alert')).toBeNull();
+	for (const name of FROM_THE_FIGURES) {
+		expect(screen.getByRole('button', { name }), name).toBeDisabled();
+	}
+	expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+}
+
+/** That the page has its new figures, and works again. */
+async function expectNewFigures(): Promise<void> {
+	await waitFor(() => {
+		for (const name of FROM_THE_FIGURES) {
+			expect(screen.getByRole('button', { name }), name).toBeEnabled();
+		}
+	});
+	expect(statusText()).not.toMatch(/couldn't refresh/i);
+	expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+	expect(screen.queryByRole('alert')).toBeNull();
+}
+
 describe("an account's page", () => {
 	it('shows the account, its total and each holding', async () => {
 		const dollar = backend.addDollar();
@@ -236,6 +262,30 @@ describe("an account's page", () => {
 		expect(await screen.findByRole('button', { name: 'Add holding' })).toBeVisible();
 		expect(screen.queryByRole('button', { name: 'Unarchive' })).toBeNull();
 		expect(account.status).toBe('active');
+	});
+
+	it('works like any other account once it is unarchived', async () => {
+		backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		const account = backend.addAccount({ name: 'Old brokerage', status: 'archived' }, [
+			[etf, [DEC_15, '42.1']]
+		]);
+		await open(`/accounts/${account.id}`);
+
+		await press('Unarchive');
+
+		await screen.findByRole('button', { name: 'Add holding' });
+		await settle();
+		await expectNewFigures();
+		await press('Add holding');
+		await press('Cancel', await screen.findByRole('form', { name: 'Add holding' }));
+		await press('Delete entry for Dec 15, 2026');
+		await press('Keep entry');
+		await press('Update VTI');
+		const form = await screen.findByRole('form', { name: 'Update VTI' });
+		await type(field('Quantity', form), '45');
+		await press('Save', form);
+		await waitFor(() => expect(backend.quantityOf(account, etf)).toBe('45'));
 	});
 });
 
@@ -572,6 +622,94 @@ describe('updating a holding', () => {
 		expect(backend.sent).toHaveLength(1);
 	});
 
+	it('starts nothing from old figures until a refresh works', async () => {
+		const { form } = await openVti();
+		await type(field('Quantity', form), '45');
+		backend.offlineAfterSave = true;
+		await press('Save', form);
+		await expectOldFigures();
+		expect(screen.queryByRole('form')).toBeNull();
+
+		const readsBefore = backend.reads.length;
+		await press('Try again');
+		await waitFor(() => expect(backend.reads.length).toBeGreaterThan(readsBefore));
+		await settle();
+		await expectOldFigures();
+
+		backend.offline = false;
+		await press('Try again');
+		await expectNewFigures();
+		await press('Update VTI');
+		const reopened = await screen.findByRole('form', { name: 'Update VTI' });
+		expect(field('Quantity', reopened)).toHaveValue('45');
+		expect(backend.sent).toHaveLength(1);
+	});
+
+	it('says so in the same way when only the history cannot refresh', async () => {
+		const { form } = await openVti();
+		await type(field('Quantity', form), '45');
+		await settle();
+		backend.failNext('GET', /snapshots$/, 'The database is locked');
+		await press('Save', form);
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+		await settle();
+		await expectOldFigures();
+
+		await press('Try again');
+
+		await waitFor(async () => expectAmount(textOf(await historyTable()), '45'));
+		await waitFor(() => expect(statusText()).not.toMatch(/couldn't refresh/i));
+		for (const name of ['Update VTI', 'Add holding', 'Delete entry for Dec 24, 2026']) {
+			expect(screen.getByRole('button', { name }), name).toBeEnabled();
+		}
+		expect(backend.sent).toHaveLength(1);
+	});
+
+	it.each([
+		['without refreshing first', false],
+		['after "Try again"', true]
+	])('can finish a half-saved update from old figures %s', async (_, refreshFirst) => {
+		const { account, etf, form, quantity, price } = await openVti();
+		await type(field('Quantity', form), '45');
+		await type(field('Price of one (USD)', form), '300');
+		await type(field('Note (optional)', form), 'Statement');
+		backend.offlineAfterSave = true; // so the price can't be saved either
+		await press('Save', form);
+		await findAlert("The quantity was saved, but the price wasn't");
+		await screen.findByRole('button', { name: 'Try again' });
+		await settle();
+		for (const name of FROM_THE_FIGURES) {
+			expect(screen.getByRole('button', { name }), name).toBeDisabled();
+		}
+
+		backend.offline = false;
+		backend.offlineAfterSave = false;
+		if (refreshFirst) {
+			await press('Try again');
+			await waitFor(async () => {
+				expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), '45');
+			});
+			await settle();
+		}
+		const stillOpen = screen.getByRole('form', { name: 'Update VTI' });
+		expect(field('Quantity', stillOpen)).toHaveValue('45');
+		expect(field('Price of one (USD)', stillOpen)).toHaveValue('300');
+		expect(field('Note (optional)', stillOpen)).toHaveValue('Statement');
+		await press('Save', stillOpen);
+
+		await waitFor(() => expect(backend.pricesOf(etf)).toEqual(['295', '300']));
+		await settle();
+		await expectNewFigures();
+		expect(backend.saved).toEqual([
+			quantity({ quantity: '45', note: 'Statement' }),
+			price({ rate: '300', note: 'Statement' })
+		]);
+		expect(backend.quantityOf(account, etf)).toBe('45');
+		const row = textOf(rowOf(await holdingsTable(), 'VTI'));
+		expectAmount(row, '45');
+		expectAmount(row, '$300.00');
+	});
+
 	it('stays open, with what was typed, when "Update" is pressed again', async () => {
 		const { form } = await openVti();
 		await type(field('Quantity', form), '45');
@@ -755,6 +893,30 @@ describe('adding a holding of an asset with a price', () => {
 		await waitFor(() => {
 			expect(field('Price of one (USD, optional)', form)).toHaveValue('295');
 		});
+	});
+
+	it.each([
+		['keeps a count typed before choosing something new', '3', 'Something new…', '3'],
+		['keeps a count typed before choosing VTI', '3', 'Total Market ETF (VTI)', '3'],
+		['starts something new at one when no count was typed', null, 'Something new…', '1']
+	])('%s', async (_, typed, choice, count) => {
+		const dollar = backend.addDollar();
+		backend.addRate(backend.addAsset('Total Market ETF', 'VTI'), '295', DEC_15);
+		const account = backend.addAccount({ name: 'Brokerage' }, [[dollar, [DEC_15, '10']]]);
+		await open(`/accounts/${account.id}`);
+		await press('Add holding');
+		const form = await screen.findByRole('form', { name: 'Add holding' });
+		const what = field("What's in it?", form);
+		await within(what).findByRole('option', { name: 'Total Market ETF (VTI)' });
+		await settle();
+		expect(what).toHaveDisplayValue('Choose…');
+		if (typed !== null) await type(field('How many?', form), typed);
+
+		await choose(what, choice);
+		await settle();
+
+		expect(what).toHaveDisplayValue(choice);
+		expect(field('How many?', form)).toHaveValue(count);
 	});
 
 	it('says that the price is used in every account, but not for something new', async () => {
