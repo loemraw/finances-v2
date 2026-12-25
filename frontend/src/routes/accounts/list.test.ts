@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
+	countAmount,
 	expectAmount,
 	findAlert,
 	lineAround,
@@ -87,12 +88,12 @@ describe('the accounts list', () => {
 			['Brokerage', '$14,270.25'],
 			['Roth', '$100.00'],
 			['No bank', '$650,000.00'],
-			['House', '$650,000.00'],
-			['Wallet', '$0.00']
+			['House', '$650,000.00']
 		] as [string, ...string[]][]) {
 			for (const content of contents) expectAmount(textOf(rowOf(table, name)), content);
 		}
 
+		expect(rowOf(table, 'Wallet')).toHaveTextContent('Empty');
 		expect(rowOf(table, 'Visa')).toHaveTextContent('9014');
 		expect(rowOf(table, 'Visa')).toHaveTextContent('Dec 31, 2025');
 		expect(rowOf(table, 'Everyday')).toHaveTextContent('4821');
@@ -227,6 +228,29 @@ describe('the accounts list', () => {
 
 		await press('Hide archived accounts');
 		await waitFor(() => expect(screen.queryByRole('table', { name: 'Archived' })).toBeNull());
+	});
+
+	it('calls an account with nothing in it empty, which is not the same as zero', async () => {
+		const dollar = backend.addDollar();
+		backend.addAccount({ name: 'Everyday' }, [[dollar, [DEC_15, '100']]]);
+		backend.addAccount({ name: 'Fresh', institution_name: 'Ally' });
+		backend.addAccount({ name: 'Visa', institution_name: 'Chase' }, [[dollar, [DEC_15, '0']]]);
+		backend.addAccount({ name: 'Old savings', status: 'archived' });
+
+		const table = await openList();
+
+		const empty = rowOf(table, 'Fresh');
+		expect(empty).toHaveTextContent('Empty');
+		expect(countAmount(textOf(empty), '$0.00')).toBe(0);
+		expectAmount(textOf(rowOf(table, 'Visa')), '$0.00');
+		expect(rowOf(table, 'Visa')).not.toHaveTextContent('Empty');
+		// Totals are totals, whatever they are made of.
+		for (const bank of ['Ally', 'Chase']) expectAmount(textOf(rowOf(table, bank)), '$0.00');
+		expectAmount(textOutsideTables(), '$100.00');
+
+		await press('Show 1 archived account');
+		const archived = await screen.findByRole('table', { name: 'Archived' });
+		expect(rowOf(archived, 'Old savings')).toHaveTextContent('Empty');
 	});
 
 	it('counts a single archived account in the singular', async () => {
