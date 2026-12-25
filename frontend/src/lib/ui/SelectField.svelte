@@ -11,10 +11,18 @@
 		value: string;
 		options: SelectOption[];
 		hint?: string;
+		disabled?: boolean;
 		class?: string;
 	}
 
-	let { label, value = $bindable(), options, hint, class: className }: Props = $props();
+	let {
+		label,
+		value = $bindable(),
+		options,
+		hint,
+		disabled = false,
+		class: className
+	}: Props = $props();
 
 	const id = $props.id();
 	const classes = $derived(className ? `ui-field ${className}` : 'ui-field');
@@ -27,6 +35,7 @@
 		class="ui-field__control"
 		data-ui="field-control"
 		aria-describedby={hint ? `${id}-hint` : undefined}
+		{disabled}
 		bind:value
 	>
 		{#each options as option (option.value)}

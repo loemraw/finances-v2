@@ -57,7 +57,8 @@
 	let historyHoldingId = $state<number | null>(null);
 	let showEmpty = $state(false);
 	let body: HTMLElement | undefined = $state();
-	let unarchiving = false;
+	/** While something is being saved, nothing else on the page can start. */
+	let busy = $state(false);
 	let latestLoad = 0;
 
 	const account = $derived(loaded?.account ?? null);
@@ -160,7 +161,7 @@
 	/** Load an account from scratch, and open the form its address asks for. */
 	async function start() {
 		loaded = null;
-		needsCurrency = notFound = showEmpty = false;
+		needsCurrency = notFound = showEmpty = busy = false;
 		openForm = draft = status = actionError = historyHoldingId = null;
 		await load();
 		const asked = parseId(page.url.searchParams.get('holding') ?? undefined);
@@ -203,11 +204,8 @@
 	/** Close the open form and return to the button that opened it. */
 	async function closeForm() {
 		const opener = openForm;
-		if (openForm?.kind === 'add' && draft?.hasSavedPart) {
-			// Adding got as far as a new asset or price, which the next form should offer.
-			void load();
-		}
 		openForm = null;
+		busy = false;
 		if (opener?.kind === 'update') {
 			// Emptying a holding can hide its button.
 			await focusOn(`[data-update="${opener.holdingId}"]`, '[data-toggle-empty]');
@@ -257,25 +255,31 @@
 	}
 
 	async function unarchive() {
-		if (unarchiving || account === null) {
+		if (busy || account === null) {
 			return;
 		}
-		unarchiving = true;
+		const id = account.id;
+		busy = true;
 		actionError = null;
 		try {
 			await unwrap(
 				api.PATCH('/api/accounts/{account_id}', {
-					params: { path: { account_id: account.id } },
+					params: { path: { account_id: id } },
 					body: { status: 'active', reason: 'Unarchive account' }
 				})
 			);
+			if (account?.id !== id) {
+				return;
+			}
 			await load();
+			busy = false;
 			status = { at: 'holdings', text: 'This account is no longer archived.' };
 			await focusOn('[data-add-holding]');
 		} catch (err) {
-			actionError = reasonFor(err);
-		} finally {
-			unarchiving = false;
+			if (account?.id === id) {
+				actionError = reasonFor(err);
+				busy = false;
+			}
 		}
 	}
 
@@ -309,12 +313,13 @@
 				{#if !isArchived}
 					<Button
 						data-add-holding
+						disabled={busy}
 						aria-expanded={openForm?.kind === 'add' ? 'true' : undefined}
 						onclick={toggleAdd}
 					>
 						Add holding
 					</Button>
-					<LinkButton href="/accounts/{account.id}/edit">Edit account</LinkButton>
+					<LinkButton href="/accounts/{account.id}/edit" disabled={busy}>Edit account</LinkButton>
 				{/if}
 			{/snippet}
 		</PageHeader>
@@ -339,7 +344,7 @@
 
 		{#if loadError}
 			<div class="ui-section">
-				<LoadProblem reason={loadError} onretry={load} />
+				<LoadProblem reason={loadError} disabled={busy} onretry={load} />
 			</div>
 		{/if}
 
@@ -417,6 +422,7 @@
 										aria-label="Update {name}"
 										aria-expanded={updating?.id === holding.id ? 'true' : undefined}
 										data-update={holding.id}
+										disabled={busy}
 										onclick={() => toggleUpdate(holding)}
 									>
 										Update
@@ -437,18 +443,31 @@
 					currency={loaded.currency}
 					initialSide={sideOf(updating)}
 					startOnPrice={openForm.startOnPrice}
+					bind:busy
 					onpartlysaved={load}
 					onsaved={(saved) => updating && finishUpdate(updating, saved)}
 					oncancel={closeForm}
 				/>
 			{/key}
 		{:else if openForm?.kind === 'add' && draft}
-			<AddHoldingForm accountId={account.id} {draft} onsaved={finishAdd} oncancel={closeForm} />
+			<AddHoldingForm
+				accountId={account.id}
+				{draft}
+				bind:busy
+				onpartlysaved={load}
+				onsaved={finishAdd}
+				oncancel={closeForm}
+			/>
 		{/if}
 
 		{#if hidesEmpty}
 			<div class="ui-table-footer">
-				<Button variant="text" data-toggle-empty onclick={() => (showEmpty = !showEmpty)}>
+				<Button
+					variant="text"
+					data-toggle-empty
+					disabled={busy}
+					onclick={() => (showEmpty = !showEmpty)}
+				>
 					{showEmpty ? 'Hide empty holdings' : `Show ${count(empty.length)}`}
 				</Button>
 			</div>
@@ -458,6 +477,7 @@
 			<History
 				{account}
 				bind:holdingId={historyHoldingId}
+				bind:busy
 				status={status?.at === 'history' ? status.text : null}
 				onclearstatus={() => (status = null)}
 				ondeleted={finishDelete}

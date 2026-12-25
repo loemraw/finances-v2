@@ -437,11 +437,18 @@
 		border-color: var(--color-ink);
 	}
 
-	.ui-button:disabled {
+	.ui-button:disabled,
+	.ui-button[aria-disabled='true'],
+	.ui-button[aria-disabled='true']:hover:not(:disabled):not(:focus-visible) {
 		background-color: var(--button-disabled-bg);
 		color: var(--button-disabled-ink);
 		border-color: var(--button-disabled-border-color);
 		cursor: not-allowed;
+	}
+
+	.ui-button[data-variant='text']:disabled {
+		background-color: transparent;
+		border-color: transparent;
 	}
 
 	/* =========================================================================
@@ -614,6 +621,12 @@
 
 	.ui-field[data-invalid='true'] .ui-field__control {
 		border: var(--border-strong) solid var(--field-error-ink);
+	}
+
+	.ui-field__control:disabled {
+		background-color: var(--button-disabled-bg);
+		color: var(--button-disabled-ink);
+		border-color: var(--button-disabled-border-color);
 	}
 
 	.ui-field__hint {

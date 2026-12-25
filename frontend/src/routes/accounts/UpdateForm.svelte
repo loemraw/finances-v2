@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { formatRecentDate } from '$lib/format';
 	import {
@@ -32,8 +32,10 @@
 		initialSide: Side;
 		/** Start on the price, for someone who came here to add one. */
 		startOnPrice?: boolean;
+		/** Whether anything on the page is being saved. The page clears it after `onsaved`. */
+		busy: boolean;
 		/** The quantity was saved and the price was not, so the form stays open. */
-		onpartlysaved: () => void;
+		onpartlysaved: () => Promise<void>;
 		onsaved: (saved: { snapshot: Snapshot | null; rate: AssetRate | null }) => void;
 		oncancel: () => void;
 	}
@@ -44,6 +46,7 @@
 		currency,
 		initialSide,
 		startOnPrice = false,
+		busy = $bindable(),
 		onpartlysaved,
 		onsaved,
 		oncancel
@@ -64,7 +67,8 @@
 	let errors = $state<{ quantity?: string; price?: string; day?: string }>({});
 	let error = $state<string | null>(null);
 	let form: HTMLFormElement | undefined = $state();
-	let saving = false;
+	let saving = $state(false);
+	let isGone = false;
 	let saved: { quantity: string; day: string; snapshot: Snapshot } | null = null;
 
 	const id = $props.id();
@@ -86,7 +90,7 @@
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
-		if (saving) {
+		if (busy) {
 			return;
 		}
 		errors = {
@@ -108,7 +112,7 @@
 		const quantityMoment = momentFor(typed.day, holding.as_of);
 		const priceMoment = momentFor(typed.day, price?.rate_as_of ?? null);
 
-		saving = true;
+		busy = saving = true;
 		error = null;
 		let failure = '';
 		try {
@@ -146,15 +150,23 @@
 					})
 				);
 			}
-			onsaved({ snapshot: saved?.snapshot ?? null, rate: savedRate });
+			if (!isGone) {
+				onsaved({ snapshot: saved?.snapshot ?? null, rate: savedRate });
+			}
 		} catch (err) {
-			error = failure + reasonFor(err);
-			saving = false;
-			if (failure) {
-				onpartlysaved();
+			if (!isGone && failure) {
+				await onpartlysaved();
+			}
+			if (!isGone) {
+				error = failure + reasonFor(err);
+				busy = saving = false;
 			}
 		}
 	}
+
+	onDestroy(() => {
+		isGone = true;
+	});
 
 	onMount(() => {
 		const inputs = form?.querySelectorAll<HTMLInputElement>('input:not([type="radio"])');
@@ -203,7 +215,7 @@
 		<Notice tone="error">{error}</Notice>
 	{/if}
 	<div class="ui-form__actions">
-		<Button type="submit" variant="primary">Save</Button>
-		<Button onclick={oncancel}>Cancel</Button>
+		<Button type="submit" variant="primary" disabled={busy && !saving}>Save</Button>
+		<Button disabled={busy} onclick={oncancel}>Cancel</Button>
 	</div>
 </form>

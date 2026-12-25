@@ -1,4 +1,4 @@
-import { api, unwrap } from '$lib/api/client';
+import { api, reasonFor, unwrap } from '$lib/api/client';
 import { amountProblem, NUMBER_MESSAGE, parseAmount, withSide, type Side } from '$lib/input';
 import { saveAsset, type Asset, type CreatedAsset } from './data';
 
@@ -59,6 +59,13 @@ export class HoldingDraft {
 	/** Whether saving has already stored something, even if it then failed. */
 	get hasSavedPart(): boolean {
 		return this.#createdAsset !== null || this.#createdPrice !== null;
+	}
+
+	/** Why saving failed. A price is shared, so say so if it was saved although `what` wasn't. */
+	explain(err: unknown, what: 'account' | 'holding'): string {
+		return this.#createdPrice === null
+			? reasonFor(err)
+			: `The price was saved, but the ${what} wasn't: ${reasonFor(err)}`;
 	}
 
 	get #currentPrice(): string | undefined {

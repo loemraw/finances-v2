@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 	import { Button, focusFirstInvalid, LinkButton, Notice, PageHeader, TextField } from '$lib/ui';
 	import { AccountDraft } from '../../account-draft.svelte';
@@ -16,11 +16,13 @@
 	let loadError = $state<string | null>(null);
 	let error = $state<string | null>(null);
 	let form: HTMLFormElement | undefined = $state();
-	let saving = false;
+	let running = $state<'save' | 'archive' | null>(null);
+	let isGone = false;
 
 	async function load() {
 		const id = parseId(page.params.id);
 		account = null;
+		running = null;
 		loadError = null;
 		notFound = id === null;
 		if (id === null) {
@@ -41,29 +43,38 @@
 		}
 	}
 
-	async function update(changes: Partial<Schemas['AccountUpdateIn']>, next: string) {
-		if (saving || account === null) {
+	async function update(
+		kind: 'save' | 'archive',
+		changes: Partial<Schemas['AccountUpdateIn']>,
+		next: string
+	) {
+		if (running || account === null) {
 			return;
 		}
-		saving = true;
+		const id = account.id;
+		running = kind;
 		error = null;
 		try {
 			await unwrap(
 				api.PATCH('/api/accounts/{account_id}', {
-					params: { path: { account_id: account.id } },
+					params: { path: { account_id: id } },
 					body: { reason: 'Update account', ...changes }
 				})
 			);
-			await goto(next);
+			if (!isGone && account?.id === id) {
+				await goto(next);
+			}
 		} catch (err) {
-			error = reasonFor(err);
-			saving = false;
+			if (account?.id === id) {
+				error = reasonFor(err);
+				running = null;
+			}
 		}
 	}
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
-		if (account === null || draft === null) {
+		if (running || account === null || draft === null) {
 			return;
 		}
 		if (!draft.validate()) {
@@ -71,14 +82,19 @@
 			return;
 		}
 		void update(
+			'save',
 			{ ...draft.values(), notes: draft.notes.trim() || null },
 			`/accounts/${account.id}`
 		);
 	}
 
 	function archive() {
-		void update({ status: 'archived', reason: 'Archive account' }, '/accounts');
+		void update('archive', { status: 'archived', reason: 'Archive account' }, '/accounts');
 	}
+
+	onDestroy(() => {
+		isGone = true;
+	});
 
 	$effect(() => {
 		void page.params.id;
@@ -107,9 +123,13 @@
 				<Notice tone="error">{error}</Notice>
 			{/if}
 			<div class="ui-form__actions">
-				<Button type="submit" variant="primary">Save changes</Button>
-				<LinkButton href="/accounts/{account.id}">Cancel</LinkButton>
-				<Button class="ui-form__aside" onclick={archive}>Archive account</Button>
+				<Button type="submit" variant="primary" disabled={running === 'archive'}
+					>Save changes</Button
+				>
+				<LinkButton href="/accounts/{account.id}" disabled={running !== null}>Cancel</LinkButton>
+				<Button class="ui-form__aside" disabled={running === 'save'} onclick={archive}
+					>Archive account</Button
+				>
 			</div>
 		</form>
 	{/if}

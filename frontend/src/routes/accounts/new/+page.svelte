@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { Button, focusFirstInvalid, LinkButton, Notice, PageHeader } from '$lib/ui';
@@ -18,7 +18,8 @@
 	let loadError = $state<string | null>(null);
 	let error = $state<string | null>(null);
 	let form: HTMLFormElement | undefined = $state();
-	let saving = false;
+	let saving = $state(false);
+	let isGone = false;
 	let createdId: number | null = null;
 
 	async function load() {
@@ -63,12 +64,18 @@
 				createdId = created.id;
 			}
 			// Still saving until the next page opens, so another click cannot add it again.
-			await goto(`/accounts/${createdId}`);
+			if (!isGone) {
+				await goto(`/accounts/${createdId}`);
+			}
 		} catch (err) {
-			error = reasonFor(err);
+			error = holding.explain(err, 'account');
 			saving = false;
 		}
 	}
+
+	onDestroy(() => {
+		isGone = true;
+	});
 
 	onMount(() => {
 		void load();
@@ -90,7 +97,7 @@
 			{/if}
 			<div class="ui-form__actions">
 				<Button type="submit" variant="primary">Add account</Button>
-				<LinkButton href="/accounts">Cancel</LinkButton>
+				<LinkButton href="/accounts" disabled={saving}>Cancel</LinkButton>
 			</div>
 		</form>
 	{:else}

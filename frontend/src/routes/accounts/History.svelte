@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { formatDate, formatQuantity } from '$lib/format';
 	import { Button, Notice, SelectField, Table } from '$lib/ui';
@@ -13,18 +13,28 @@
 		account: Account;
 		holdingId: number;
 		status: string | null;
+		/** Whether anything on the page is being saved. */
+		busy: boolean;
 		onclearstatus: () => void;
 		ondeleted: (snapshot: Snapshot) => Promise<void>;
 	}
 
-	let { account, holdingId = $bindable(), status, onclearstatus, ondeleted }: Props = $props();
+	let {
+		account,
+		holdingId = $bindable(),
+		status,
+		busy = $bindable(),
+		onclearstatus,
+		ondeleted
+	}: Props = $props();
 
 	let snapshots = $state.raw<Snapshot[] | null>(null);
 	let loadError = $state<string | null>(null);
 	let confirmingId = $state<number | null>(null);
 	let deleteError = $state<string | null>(null);
 	let section: HTMLElement | undefined = $state();
-	let deleting = false;
+	let deleting = $state(false);
+	let isGone = false;
 	let shownHoldingId: number | null = null;
 	let latestLoad = 0;
 
@@ -73,10 +83,10 @@
 	}
 
 	async function remove(snapshot: Snapshot) {
-		if (deleting) {
+		if (busy) {
 			return;
 		}
-		deleting = true;
+		busy = deleting = true;
 		deleteError = null;
 		try {
 			await unwrap(
@@ -90,6 +100,9 @@
 					}
 				})
 			);
+			if (isGone) {
+				return;
+			}
 			snapshots = snapshots?.filter((s) => s.id !== snapshot.id) ?? null;
 			confirmingId = null;
 			await ondeleted(snapshot);
@@ -97,9 +110,15 @@
 		} catch (err) {
 			deleteError = reasonFor(err);
 		} finally {
-			deleting = false;
+			if (!isGone) {
+				busy = deleting = false;
+			}
 		}
 	}
+
+	onDestroy(() => {
+		isGone = true;
+	});
 
 	$effect(() => {
 		void account;
@@ -116,6 +135,7 @@
 				label="Holding"
 				class="ui-field--inline"
 				{options}
+				disabled={busy}
 				bind:value={
 					() => String(holdingId),
 					(value) => {
@@ -130,7 +150,7 @@
 		<Notice tone="status">{status}</Notice>
 	{/if}
 	{#if loadError}
-		<LoadProblem reason={loadError} onretry={load} />
+		<LoadProblem reason={loadError} disabled={busy} onretry={load} />
 	{:else if snapshots === null}
 		<p class="ui-loading">Loading…</p>
 	{:else if snapshots.length === 0}
@@ -160,6 +180,7 @@
 									variant="text"
 									aria-label="Delete entry for {date}"
 									data-delete={snapshot.id}
+									disabled={busy}
 									onclick={() => confirm(snapshot)}
 								>
 									Delete
@@ -189,8 +210,10 @@
 										<Notice tone="error">{deleteError}</Notice>
 									{/if}
 									<div class="ui-form__actions">
-										<Button onclick={() => remove(snapshot)}>Delete entry</Button>
-										<Button onclick={() => keep(snapshot)}>Keep entry</Button>
+										<Button disabled={busy && !deleting} onclick={() => remove(snapshot)}
+											>Delete entry</Button
+										>
+										<Button disabled={busy} onclick={() => keep(snapshot)}>Keep entry</Button>
 									</div>
 								</div>
 							</td>
