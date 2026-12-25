@@ -6167,6 +6167,72 @@ def test_cash_position_uses_the_currency_on_its_holding(
     assert only_holding("fund") == fund
 
 
+def test_cash_position_when_the_currency_on_its_holding_changes(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    assets = _get_assets_by_symbol(api)
+    usd, eur = assets["USD"][0]["id"], assets["EUR"][0]["id"]
+
+    def held(name: str, quantity: float, iso: str | None) -> dict[str, Any]:
+        return _plaid_holding(
+            f"newcur-{name}",
+            f"newcur-{name}",
+            quantity=quantity,
+            iso_currency_code=iso,
+        )
+
+    names = ("lost", "switched")
+    access_token = "access-sandbox-newcur"
+    fake.register_item(
+        public_token="pub-newcur",
+        access_token=access_token,
+        external_item_id="item-newcur",
+        products=["investments"],
+        accounts=[_brokerage(f"newcur-{name}", f"Newcur {name}") for name in names],
+        securities=[
+            _plaid_security(
+                f"newcur-{name}",
+                name=f"Sweep {name}",
+                plaid_type="cash",
+                iso_currency_code=None,
+            )
+            for name in names
+        ],
+        holdings=[held("lost", 40.0, "USD"), held("switched", 60.0, "USD")],
+    )
+    fake.apply()
+    item = _exchange(api, "pub-newcur")["item"]
+    lost_id, switched_id = (_account_ids(item)[f"newcur-{name}"] for name in names)
+    [lost] = _get_account(api, lost_id)["holdings"]
+    assert (lost["asset"]["id"], lost["quantity"]) == (usd, "40")
+    [dollars] = _get_account(api, switched_id)["holdings"]
+    assert (dollars["asset"]["id"], dollars["quantity"]) == (usd, "60")
+    history = _get_snapshots(api, switched_id, dollars["id"])
+    assert [s["quantity"] for s in history] == ["60"]
+
+    fake.items[access_token]["holdings"] = [
+        held("lost", 40.0, None),
+        held("switched", 55.0, "EUR"),
+    ]
+    fake.apply()
+    warnings = _sync_ok(api, item["id"])["warnings"]
+
+    # Without a currency, the position stays in the one it had.
+    assert len(warnings) == len(_naming(warnings, "Sweep lost")) == 1
+    assert _get_account(api, lost_id)["holdings"] == [lost]
+
+    # In a new currency, it is a new holding, and the old one keeps its history.
+    switched = _holdings_by_id(_get_account(api, switched_id))
+    closed = switched.pop(dollars["id"])
+    assert (closed["asset"]["id"], closed["quantity"]) == (usd, "0")
+    snapshots = _get_snapshots(api, switched_id, dollars["id"])
+    assert sorted(s["quantity"] for s in snapshots) == ["0", "60"]
+    assert history[0] in snapshots
+    [euros] = switched.values()
+    assert (euros["asset"]["id"], euros["quantity"]) == (eur, "55")
+
+
 def test_restored_transactions_have_what_plaid_sent_while_they_were_deleted(
     shared_plaid: PlaidEnv,
 ) -> None:
