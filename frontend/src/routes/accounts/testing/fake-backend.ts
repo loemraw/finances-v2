@@ -305,7 +305,8 @@ export class FakeBackend {
 
 	/**
 	 * Drops what a page may send or leave out as it likes: a reason, empty optional fields, a time
-	 * that is now, and the main currency as what a price is in. Writes the rest in one way.
+	 * that is now, and the main currency as what a price is in. Writes the rest in one way, except
+	 * a zero with a minus sign.
 	 */
 	private tidy(body: Body): Body {
 		const tidied: Body = {};
@@ -317,7 +318,7 @@ export class FakeBackend {
 					tidied[key] = utc(Date.parse(value));
 				}
 			} else if ((key === 'quantity' || key === 'rate') && typeof value === 'string') {
-				const plain = /^-?\d+(\.\d{1,18})?$/.test(value);
+				const plain = /^(?!-0+(\.0*)?$)-?\d+(\.\d{1,18})?$/.test(value);
 				tidied[key] = plain ? printDecimal(parseDecimal(value)) : value;
 			} else if (Array.isArray(value)) {
 				tidied[key] = value.map((item) => this.tidy(item as Body));

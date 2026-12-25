@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
@@ -6,13 +6,18 @@ import {
 	choose,
 	destinations,
 	expectFieldError,
+	expectSignDecides,
 	field,
 	findAlert,
 	findField,
+	linkAbove,
+	noField,
+	NOT_QUANTITIES,
 	open,
-	pick,
+	optionsOf,
 	press,
 	settle,
+	SIGNED,
 	textOf,
 	type
 } from './testing/harness';
@@ -36,6 +41,8 @@ describe('adding an account', () => {
 		const dollar = backend.addDollar();
 		await openForm();
 		expect(screen.getByRole('heading', { level: 1, name: 'Add account' })).toBeVisible();
+		expect(linkAbove('All accounts')).toHaveAttribute('href', '/accounts');
+		expect(screen.getByRole('link', { name: 'Cancel' })).toHaveAttribute('href', '/accounts');
 
 		await type(field('Name'), 'Everyday');
 		await type(field('Balance'), '1850.75');
@@ -59,10 +66,10 @@ describe('adding an account', () => {
 		await openForm();
 
 		await type(field('Name'), 'Visa');
-		await type(field('Bank (optional)'), 'Chase');
+		// Without any bank to choose from yet, it is only a text field.
+		await type(screen.getByRole('textbox', { name: 'Bank (optional)' }), 'Chase');
 		await type(field('Last 4 digits (optional)'), '9014');
-		await type(field('Balance'), '1,850.75');
-		await pick('I owe it', screen.getByRole('group', { name: 'Do you own it or owe it?' }));
+		await type(field('Balance'), '-1,850.75');
 		await press('Add account');
 
 		await expectOpened('Visa');
@@ -80,6 +87,106 @@ describe('adding an account', () => {
 		]);
 	});
 
+	it.each(SIGNED)('sends a balance of "%s" as %s', async (typed, sent) => {
+		const dollar = backend.addDollar();
+		await openForm();
+		await type(field('Name'), 'Everyday');
+		await type(field('Balance'), typed);
+		await press('Add account');
+
+		await expectOpened('Everyday');
+		expect(backend.sent.map((write) => write.body.initial_holdings)).toEqual([
+			[{ asset_id: dollar.id, quantity: sent }]
+		]);
+	});
+
+	it('lets the sign say what is owed, and says so for the main currency', async () => {
+		backend.addDollar();
+		backend.addAsset('Total Market ETF', 'VTI');
+		await openForm();
+		expectSignDecides(field('Balance'), 'with a hint');
+
+		await choose(field("What's in it?"), 'Total Market ETF (VTI)');
+		expectSignDecides(await findField('How many?'), 'without');
+	});
+
+	/** The form, when Chase, eTrade and Mercury have been used, with everything needed filled in. */
+	async function openWithBanks(): Promise<HTMLElement> {
+		backend.addDollar();
+		for (const [name, bank] of [
+			['Checking', 'Mercury'],
+			['Visa', 'Chase'],
+			['Cash', null],
+			['Trading', 'eTrade'],
+			['Sapphire', 'Chase']
+		] as const) {
+			backend.addAccount({ name, institution_name: bank });
+		}
+		await openForm();
+		await type(field('Name'), 'Everyday');
+		await type(field('Balance'), '10');
+		await waitFor(() => optionsOf(field('Bank (optional)')));
+		return field('Bank (optional)');
+	}
+
+	const savedBank = () => backend.accounts.find((a) => a.name === 'Everyday')?.institution_name;
+
+	it('offers the banks already used, once each and in order', async () => {
+		const bank = await openWithBanks();
+
+		expect(optionsOf(bank)).toEqual(['No bank', 'Chase', 'eTrade', 'Mercury', 'Another bank…']);
+		expect(bank).toHaveDisplayValue('No bank');
+		expect(noField('Bank name')).toBe(true);
+	});
+
+	it.each([
+		['no bank, when none is chosen', null, null],
+		['no bank, when that is chosen', 'No bank', null],
+		['a bank already used, by its exact name', 'eTrade', 'eTrade']
+	])('saves %s', async (_, choice, saved) => {
+		const bank = await openWithBanks();
+		if (choice === 'No bank') await choose(bank, 'Chase');
+		if (choice !== null) await choose(bank, choice);
+		expect(noField('Bank name')).toBe(true);
+		await press('Add account');
+
+		await expectOpened('Everyday');
+		expect(savedBank()).toBe(saved);
+	});
+
+	it('asks for the name of another bank, and saves it', async () => {
+		const bank = await openWithBanks();
+		await choose(bank, 'Another bank…');
+		await type(await findField('Bank name'), 'Wells Fargo');
+		await press('Add account');
+
+		await expectOpened('Everyday');
+		expect(savedBank()).toBe('Wells Fargo');
+	});
+
+	it('forgets the name of another bank when "No bank" is chosen after all', async () => {
+		const bank = await openWithBanks();
+		await choose(bank, 'Another bank…');
+		await type(await findField('Bank name'), 'Wells Fargo');
+		await choose(bank, 'No bank');
+		await waitFor(() => expect(noField('Bank name')).toBe(true));
+		await press('Add account');
+
+		await expectOpened('Everyday');
+		expect(savedBank()).toBeNull();
+	});
+
+	it.each(['', ' '])('refuses "%s" as the name of another bank', async (name) => {
+		const bank = await openWithBanks();
+		await choose(bank, 'Another bank…');
+		await type(await findField('Bank name'), name);
+		await press('Add account');
+
+		await expectFieldError('Bank name', "Enter the bank's name");
+		await settle();
+		expect(backend.sent).toEqual([]);
+	});
+
 	it('offers every asset, and fills in the current price', async () => {
 		backend.addDollar();
 		const etf = backend.addAsset('Total Market ETF', 'VTI');
@@ -87,8 +194,7 @@ describe('adding an account', () => {
 		backend.addRate(etf, '295', DEC_15);
 		await openForm();
 
-		const options = within(field("What's in it?")).getAllByRole('option');
-		expect(options.map((option) => option.textContent?.trim()).sort()).toEqual([
+		expect(optionsOf(field("What's in it?")).sort()).toEqual([
 			'12 Elm St',
 			'Something new…',
 			'Total Market ETF (VTI)',
@@ -349,19 +455,22 @@ describe('adding an account', () => {
 		['12,34,567', NOT_A_NUMBER],
 		['1.850,75', NOT_A_NUMBER],
 		['ten', NOT_A_NUMBER],
-		['-5', 'Leave out the minus sign and choose “I owe it” instead']
-	])('refuses the amount "%s" without sending anything', async (amount, message) => {
-		backend.addDollar();
-		await openForm();
-		await type(field('Name'), 'Everyday');
-		await type(field('Balance'), amount);
-		await press('Add account');
+		...NOT_QUANTITIES.map((amount) => [amount, NOT_A_NUMBER])
+	] as [string, string][])(
+		'refuses the amount "%s" without sending anything',
+		async (amount, message) => {
+			backend.addDollar();
+			await openForm();
+			await type(field('Name'), 'Everyday');
+			await type(field('Balance'), amount);
+			await press('Add account');
 
-		await expectFieldError('Balance', message);
-		expect(field('Balance')).toHaveValue(amount);
-		await settle();
-		expect(backend.sent).toEqual([]);
-	});
+			await expectFieldError('Balance', message);
+			expect(field('Balance')).toHaveValue(amount);
+			await settle();
+			expect(backend.sent).toEqual([]);
+		}
+	);
 
 	it('points at every other field that needs correcting', async () => {
 		backend.addDollar();

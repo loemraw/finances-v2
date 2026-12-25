@@ -8,12 +8,14 @@ function routeOf(url: URL): { id: string; params: Record<string, string> } {
 	const [, section, id, action] = url.pathname.split('/');
 	if (section !== 'accounts') return { id: url.pathname, params: {} };
 	if (id === undefined || id === 'new') return { id: url.pathname, params: {} };
-	return { id: `/accounts/[id]/${action ?? ''}`, params: { id: decodeURIComponent(id) } };
+	const route = action === undefined ? '/accounts/[id]' : `/accounts/[id]/${action}`;
+	return { id: route, params: { id: decodeURIComponent(id) } };
 }
 
 class FakePage {
 	url = $state.raw<URL>(new SvelteURL('/accounts', ORIGIN));
 	params = $state.raw<Record<string, string>>({});
+	route = $state.raw<{ id: string }>({ id: '/accounts' });
 }
 
 export const page = new FakePage();
@@ -23,7 +25,9 @@ export const destinations: string[] = [];
 
 export function visit(path: string): void {
 	page.url = new SvelteURL(path, ORIGIN);
-	page.params = routeOf(page.url).params;
+	const { id, params } = routeOf(page.url);
+	page.params = params;
+	page.route = { id };
 }
 
 /** Like the real one, a page never sees the address of another page: it is replaced first. */

@@ -5,6 +5,7 @@ import {
 	expectAmount,
 	findAlert,
 	lineAround,
+	linksAbove,
 	open,
 	outline,
 	press,
@@ -47,6 +48,7 @@ describe('the accounts list', () => {
 		const table = await openList();
 
 		expect(screen.getByRole('heading', { level: 1, name: 'Accounts' })).toBeVisible();
+		expect(linksAbove(), 'a main section has nothing above it').toEqual([]);
 		expect(screen.getByText('Net worth')).toBeVisible();
 		expectAmount(textOutsideTables(), '$669,340.75');
 
