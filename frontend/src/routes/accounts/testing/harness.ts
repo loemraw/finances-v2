@@ -1,0 +1,207 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import type { Component } from 'svelte';
+import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { FakeBackend } from './fake-backend';
+import * as kit from './fake-kit.svelte';
+
+/**
+ * Renders the real pages with only HTTP and SvelteKit's own modules faked.
+ *
+ * It is always 9:30 pm on December 24, 2026 in New York, where the UTC date is already the 25th.
+ */
+
+process.env.TZ = 'America/New_York';
+export const NOW = '2026-12-25T02:30:00Z';
+
+vi.mock('$app/state', async () => ({ page: (await import('./fake-kit.svelte')).page }));
+vi.mock('$app/navigation', async () => ({ goto: (await import('./fake-kit.svelte')).goto }));
+
+/** A browser resolves relative addresses and has its own kind of abort signal; Node does neither. */
+const NodeRequest = globalThis.Request;
+class BrowserRequest extends NodeRequest {
+	constructor(input: RequestInfo | URL, init?: RequestInit) {
+		const { signal, ...rest } = init ?? {};
+		super(typeof input === 'string' ? new URL(input, window.location.href).href : input, rest);
+		const browserSignal = signal ?? (input instanceof BrowserRequest ? input.signal : null);
+		if (browserSignal) Object.defineProperty(this, 'signal', { value: browserSignal });
+	}
+}
+
+export let backend = new FakeBackend();
+
+/** Where the pages asked to go. */
+export const destinations = kit.destinations;
+
+// The API client keeps the `fetch` and `Request` it finds when it is first imported, which is
+// why the pages are only imported by `open`.
+globalThis.Request = BrowserRequest;
+globalThis.fetch = (input, init) => backend.fetch(input, init);
+
+const pages = {
+	list: () => import('../+page.svelte'),
+	new: () => import('../new/+page.svelte'),
+	account: () => import('../[id]/+page.svelte'),
+	edit: () => import('../[id]/edit/+page.svelte')
+};
+
+function pageAt(path: string): keyof typeof pages {
+	const [, , id, action] = path.split('?')[0]!.split('/');
+	if (id === undefined) return 'list';
+	if (id === 'new') return 'new';
+	return action === 'edit' ? 'edit' : 'account';
+}
+
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
+	expect(new Date().getDate(), 'the tests run in New York time').toBe(24);
+	backend = new FakeBackend();
+	destinations.length = 0;
+});
+
+afterEach(async () => {
+	await settle(); // or a late request would reach the next test's backend
+	vi.useRealTimers();
+	expect(backend.mistakes, 'requests the backend has no answer for').toEqual([]);
+});
+
+export async function open(path: string): Promise<void> {
+	kit.visit(path);
+	const { default: Page } = await pages[pageAt(path)]();
+	render(Page as Component);
+}
+
+/** Lets anything already under way finish, before checking that nothing more happened. */
+export async function settle(): Promise<void> {
+	let quiet = 0;
+	for (let turn = 0; turn < 100 && quiet < 5; turn++) {
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		quiet = backend.pending === 0 ? quiet + 1 : 0;
+	}
+}
+
+// Finding things
+
+type Scope = HTMLElement;
+
+export function field(label: string, scope: Scope = document.body): HTMLInputElement {
+	return within(scope).getByLabelText<HTMLInputElement>(label, {
+		selector: 'input, select, textarea'
+	});
+}
+
+export async function findField(label: string, scope: Scope = document.body) {
+	return waitFor(() => field(label, scope));
+}
+
+export function noField(label: string, scope: Scope = document.body): boolean {
+	return within(scope).queryByLabelText(label, { selector: 'input, select, textarea' }) === null;
+}
+
+/** The words in an element, with a space between separate pieces, without a select's options. */
+export function textOf(element: Element): string {
+	const pieces: string[] = [];
+	const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+	while (walker.nextNode()) {
+		const parent = walker.currentNode.parentElement;
+		if (!parent?.closest('option, datalist, script, style')) {
+			pieces.push(walker.currentNode.textContent ?? '');
+		}
+	}
+	return pieces.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/** The words on the page that aren't in a table. */
+export function textOutsideTables(): string {
+	const copy = document.body.cloneNode(true) as HTMLElement;
+	for (const table of copy.querySelectorAll('table, [role="table"]')) table.remove();
+	return textOf(copy);
+}
+
+/** How often an amount appears, not counting longer amounts it is a part of. */
+export function countAmount(text: string, amount: string): number {
+	const literal = amount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return [...text.matchAll(new RegExp(`(?<![\\d.,$−-])${literal}(?![\\d]|[.,]\\d)`, 'g'))].length;
+}
+
+export function expectAmount(text: string, amount: string): void {
+	expect(countAmount(text, amount), `"${amount}" in "${text}"`).toBeGreaterThan(0);
+}
+
+/** What a row says, including the full names of buttons that show a shorter label. */
+function rowWords(row: HTMLElement): string {
+	const names = [...row.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label'));
+	return [textOf(row), ...names].join(' ');
+}
+
+/** The one row about `name`: an account, a bank, a date, or an asset as its button calls it. */
+export function rowOf(table: HTMLElement, name: string): HTMLElement {
+	const rows = within(table)
+		.getAllByRole('row')
+		.filter((row) => rowWords(row).includes(name));
+	expect(rows, `rows about ${name}`).toHaveLength(1);
+	return rows[0]!;
+}
+
+/** Which of these names each row is about, from top to bottom. */
+export function outline(table: HTMLElement, names: string[]): string[] {
+	return within(table)
+		.getAllByRole('row')
+		.flatMap((row) => names.filter((name) => rowWords(row).includes(name)));
+}
+
+/** The words of the smallest element around `element` that mentions `name`. */
+export function lineAround(element: HTMLElement, name: string): string {
+	let line: HTMLElement | null = element;
+	while (line && !textOf(line).includes(name)) line = line.parentElement;
+	expect(line, `something about ${name}`).not.toBeNull();
+	return textOf(line!);
+}
+
+export async function findAlert(words: string): Promise<void> {
+	await waitFor(() => {
+		const alerts = screen.getAllByRole('alert').map((alert) => alert.textContent);
+		expect(alerts.join('\n')).toContain(words);
+	});
+}
+
+/** What the page says about a save that stayed on the page. */
+export function statusText(): string {
+	return screen
+		.queryAllByRole('status')
+		.map((status) => status.textContent)
+		.join('\n');
+}
+
+export async function expectFieldError(
+	label: string,
+	message: string,
+	scope: () => Scope = () => document.body
+): Promise<void> {
+	await waitFor(() => {
+		expect(field(label, scope())).toHaveAttribute('aria-invalid', 'true');
+		expect(field(label, scope())).toHaveAccessibleDescription(expect.stringContaining(message));
+	});
+}
+
+// Doing things
+
+export async function type(input: HTMLInputElement, value: string): Promise<void> {
+	input.focus();
+	await fireEvent.input(input, { target: { value } });
+	await fireEvent.change(input);
+}
+
+export async function choose(select: HTMLElement, option: string): Promise<void> {
+	const found = await within(select).findByRole<HTMLOptionElement>('option', { name: option });
+	found.selected = true;
+	await fireEvent.input(select);
+	await fireEvent.change(select);
+}
+
+export async function press(name: string, scope: Scope = document.body): Promise<void> {
+	await fireEvent.click(await within(scope).findByRole('button', { name }));
+}
+
+export async function pick(radio: string, scope: Scope = document.body): Promise<void> {
+	await fireEvent.click(within(scope).getByRole('radio', { name: radio }));
+}
