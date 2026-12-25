@@ -3,7 +3,7 @@
 	import type { HTMLButtonAttributes } from 'svelte/elements';
 
 	interface Props extends Omit<HTMLButtonAttributes, 'class' | 'style'> {
-		variant?: 'secondary' | 'primary';
+		variant?: 'secondary' | 'primary' | 'text';
 		type?: 'button' | 'submit' | 'reset';
 		disabled?: boolean;
 		class?: string;

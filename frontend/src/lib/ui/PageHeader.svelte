@@ -4,15 +4,21 @@
 	interface Props {
 		title: string;
 		lead?: string;
+		back?: { label: string; href: string };
 		actions?: Snippet;
 		class?: string;
 	}
 
-	let { title, lead, actions, class: className }: Props = $props();
+	let { title, lead, back, actions, class: className }: Props = $props();
 
 	const classes = $derived(className ? `ui-page-header ${className}` : 'ui-page-header');
 </script>
 
+{#if back}
+	<p class="ui-page-back" data-ui="page-back">
+		<a href={back.href}>{back.label}</a>
+	</p>
+{/if}
 <div class={classes} data-ui="page-header">
 	<div class="ui-page-header__body" data-ui="page-header-body">
 		<h1 class="ui-page-header__title" data-ui="page-header-title">{title}</h1>

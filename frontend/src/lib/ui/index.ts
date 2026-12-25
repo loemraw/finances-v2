@@ -4,7 +4,14 @@
  */
 export { default as AppShell, type NavItem } from './AppShell.svelte';
 export { default as Button } from './Button.svelte';
+export { default as Figure } from './Figure.svelte';
 export { default as KeyValueList, type KeyValueItem } from './KeyValueList.svelte';
+export { default as LinkButton } from './LinkButton.svelte';
 export { default as Notice } from './Notice.svelte';
 export { default as PageHeader } from './PageHeader.svelte';
+export { default as RadioGroup } from './RadioGroup.svelte';
+export { default as SelectField, type SelectOption } from './SelectField.svelte';
+export { default as Table } from './Table.svelte';
+export { default as TextField } from './TextField.svelte';
 export { default as ThemeToggle } from './ThemeToggle.svelte';
+export { focusFirstInvalid } from './focus';

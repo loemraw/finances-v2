@@ -1,0 +1,21 @@
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+
+	interface Props {
+		label: string;
+		class?: string;
+		children: Snippet;
+	}
+
+	let { label, class: className, children }: Props = $props();
+
+	const classes = $derived(className ? `ui-table ${className}` : 'ui-table');
+</script>
+
+<!--
+	On a phone each row folds into two lines. `data-fold` on a cell says where it goes: "main",
+	"detail" (under the name), "figure" (right), "action" (right, under the figure) or "hide".
+-->
+<table class={classes} data-ui="table" aria-label={label}>
+	{@render children()}
+</table>

@@ -21,6 +21,7 @@
 	}
 
 	const DEFAULT_NAV_ITEMS: NavItem[] = [
+		{ label: 'Accounts', href: '/accounts' },
 		{ label: 'Transactions', href: '/transactions' },
 		{ label: 'Budgets', href: '/budgets' }
 	];

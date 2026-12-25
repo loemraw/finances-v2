@@ -17,6 +17,7 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 
 - **Desktop (`>= 768px`):** Compact single-row monochrome top bar (brand + primary nav left, quiet theme toggle + utility links right) over a centered max-width content container with flush outer gridlines. Active routes use bold ink and a solid bottom bar anchored to the topbar hairline.
 - **Mobile (`< 768px`):** Top bar collapses to brand + bordered `Menu` button opening a flat stacked drawer. All interactive touch targets stay `>= 44×44px` with zero horizontal overflow.
+- **Tables:** Full columns on desktop. On mobile each row folds into two lines, with secondary columns under the name, instead of scrolling sideways (`data-fold` in `Table.svelte`).
 - **Skip link:** First focusable control jumps to `<main id="main-content">`, rendering as a full-width top focus bar above the header when focused. Programmatic `tabindex="-1"` landmark targets suppress click outlines.
 
 ## Theming & Customization Conventions
