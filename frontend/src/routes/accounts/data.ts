@@ -7,6 +7,11 @@ export type Holding = Schemas['HoldingOut'];
 export type Snapshot = Schemas['HoldingSnapshotOut'];
 export type Valuation = Schemas['AccountsValuationOut'];
 export type AccountValuation = Schemas['AccountValuationOut'];
+/** What the totals of net worth, a bank and an account have in common. */
+export type Total = Pick<
+	Valuation,
+	'valued_total' | 'is_valuation_complete' | 'missing_rate_asset_ids' | 'unknown_asset_ids'
+>;
 export type HoldingValuation = Schemas['HoldingValuationOut'];
 
 export const BASE_ASSET_KEY = 'base_asset_id';
@@ -81,7 +86,7 @@ export function isZero(quantity: string): boolean {
 
 /** Whether something is left out and nothing else is there, so that no total can be shown. */
 export function hasNoPrice(
-	total: { is_valuation_complete: boolean },
+	total: Total,
 	parts: { account: Account; valuation: AccountValuation | undefined }[]
 ): boolean {
 	return (
@@ -96,10 +101,16 @@ export function hasNoPrice(
 	);
 }
 
-/** The assets an account's value leaves out. */
-export function leftOut(account: Account, valuation: AccountValuation): Asset[] {
-	const ids = new Set([...valuation.missing_rate_asset_ids, ...valuation.unknown_asset_ids]);
-	return account.holdings.map((holding) => holding.asset).filter((asset) => ids.has(asset.id));
+/** The names of the assets that the total of one or more accounts leaves out. */
+export function leftOut(total: Total, accounts: Account[]): string[] {
+	const ids = new Set([...total.missing_rate_asset_ids, ...total.unknown_asset_ids]);
+	const names = new Map(
+		accounts
+			.flatMap((account) => account.holdings.map((holding) => holding.asset))
+			.filter((asset) => ids.has(asset.id))
+			.map((asset) => [asset.id, asset.name])
+	);
+	return [...names.values()];
 }
 
 export const SIDES = [

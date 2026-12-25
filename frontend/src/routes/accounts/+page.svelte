@@ -14,6 +14,7 @@
 		type Account,
 		type AccountValuation,
 		type Asset,
+		type Total,
 		type Valuation
 	} from './data';
 	import LoadProblem from './LoadProblem.svelte';
@@ -95,6 +96,24 @@
 	</thead>
 {/snippet}
 
+{#snippet value(total: Total, parts: Row[])}
+	{#if hasNoPrice(total, parts)}
+		<span class="ui-table__warning">No price</span>
+	{:else}
+		{money(total.valued_total)}
+		{#if !total.is_valuation_complete}
+			<span class="ui-table__note">
+				Leaves out {formatList(
+					leftOut(
+						total,
+						parts.map(({ account }) => account)
+					)
+				)}
+			</span>
+		{/if}
+	{/if}
+{/snippet}
+
 {#snippet accountRow({ account, valuation }: Row, bank: string | null)}
 	<tr>
 		<th scope="row" data-fold="main">
@@ -110,16 +129,7 @@
 			{valuation?.as_of ? formatRecentDate(valuation.as_of) : 'Never'}
 		</td>
 		<td data-fold="figure">
-			{#if valuation && hasNoPrice(valuation, [{ account, valuation }])}
-				<span class="ui-table__warning">No price</span>
-			{:else if valuation}
-				{money(valuation.valued_total)}
-				{#if !valuation.is_valuation_complete}
-					<span class="ui-table__note">
-						Leaves out {formatList(leftOut(account, valuation).map((asset) => asset.name))}
-					</span>
-				{/if}
-			{/if}
+			{#if valuation}{@render value(valuation, [{ account, valuation }])}{/if}
 		</td>
 	</tr>
 {/snippet}
@@ -173,11 +183,7 @@
 							<th scope="rowgroup" data-fold="main">{total.institution_name ?? 'No bank'}</th>
 							<td data-fold="hide"></td>
 							<td data-fold="figure">
-								{#if hasNoPrice(total, rows)}
-									<span class="ui-table__warning">No price</span>
-								{:else}
-									{money(total.valued_total)}
-								{/if}
+								{@render value(total, rows)}
 							</td>
 						</tr>
 						{#each rows as row (row.account.id)}

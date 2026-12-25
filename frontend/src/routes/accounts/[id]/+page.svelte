@@ -2,7 +2,7 @@
 	import { tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { api, ApiError, reasonFor, unwrap } from '$lib/api/client';
-	import { formatDate, formatList, formatMoney, formatQuantity } from '$lib/format';
+	import { formatDate, formatList, formatMoney, formatPrice, formatQuantity } from '$lib/format';
 	import type { Side } from '$lib/input';
 	import { Button, Figure, LinkButton, Notice, PageHeader, Table } from '$lib/ui';
 	import AccountNotFound from '../AccountNotFound.svelte';
@@ -350,7 +350,7 @@
 				tone={noPrice ? 'warning' : 'neutral'}
 			>
 				{#if !valuation.is_valuation_complete}
-					{@const names = leftOut(account, valuation).map((asset) => asset.name)}
+					{@const names = leftOut(valuation, [account])}
 					<p>
 						Leaves out {formatList(names)}, because {names.length === 1 ? 'it has' : 'they have'} no price.
 					</p>
@@ -396,7 +396,7 @@
 								<td class="ui-table__number" data-fold="hide"></td>
 							{:else if valued?.rate != null}
 								<td class="ui-table__number ui-table__price" data-fold="detail">
-									{money(valued.rate)}
+									{formatPrice(valued.rate, loaded.currency.symbol)}
 								</td>
 							{:else}
 								<td

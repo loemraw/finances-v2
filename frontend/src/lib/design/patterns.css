@@ -827,6 +827,7 @@
 		display: block;
 		font-family: var(--font-sans);
 		font-size: var(--text-sm);
+		font-weight: var(--font-weight-regular);
 		color: var(--table-aside-ink);
 	}
 

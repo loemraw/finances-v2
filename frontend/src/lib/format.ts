@@ -9,17 +9,32 @@ function group(digits: string): string {
 	return digits.replace(/\B(?=(\d{3})+$)/g, ',');
 }
 
-/** Money rounded to the currency's own number of decimals, half away from zero. */
-export function formatMoney(amount: string, code: string | null): string {
+/** Money rounded to the currency's own number of decimals, or to `decimals` if that is more. */
+function roundMoney(amount: string, code: string | null, decimals = 0): string {
 	const known = code !== null && knownCurrencies.has(code);
+	const style: Intl.NumberFormatOptions = known ? { style: 'currency', currency: code } : {};
+	const own = known
+		? (new Intl.NumberFormat(LOCALE, style).resolvedOptions().maximumFractionDigits ?? 2)
+		: 2;
 	const format = new Intl.NumberFormat(LOCALE, {
-		...(known
-			? { style: 'currency' as const, currency: code }
-			: { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+		...style,
+		minimumFractionDigits: own,
+		maximumFractionDigits: Math.max(own, decimals),
 		signDisplay: 'negative'
 	});
 	const text = format.format(amount as Intl.StringNumericLiteral).replace('-', MINUS);
 	return known || code === null ? text : `${text} ${code}`;
+}
+
+/** Money in the currency's own format, rounded half away from zero. */
+export function formatMoney(amount: string, code: string | null): string {
+	return roundMoney(amount, code);
+}
+
+/** Like formatMoney, but below 1 with up to four significant digits, so it never reads as zero. */
+export function formatPrice(amount: string, code: string | null): string {
+	const zeros = /^-?0?\.(0*)[1-9]/.exec(amount)?.[1];
+	return roundMoney(amount, code, zeros === undefined ? 0 : zeros.length + 4);
 }
 
 /** A quantity with grouped thousands and every digit it has. */
