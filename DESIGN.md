@@ -35,3 +35,4 @@ Rules for adding or changing UI primitives:
 1. Keep base component styling in `patterns.css` inside `@layer components`—do not use Svelte scoped `<style>` blocks, so custom CSS never fights hashed selectors.
 2. Label every component and sub-part with stable semantic `.ui-*` classes and `data-ui` / `data-*` state attributes, and accept an optional `class` prop.
 3. Reference CSS custom properties only; never hardcode hex colors outside `src/lib/design/` or use inline `style=` attributes (enforced by `frontend/eslint.config.js` and `tests/unit/test_layering.py`).
+4. Lists of choices use the browser's own picker through `SelectField`, never a `datalist` or a custom list, so controls don't mix native and non-native looks.

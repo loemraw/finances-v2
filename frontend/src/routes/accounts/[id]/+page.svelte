@@ -3,7 +3,6 @@
 	import { page } from '$app/state';
 	import { api, ApiError, reasonFor, unwrap } from '$lib/api/client';
 	import { formatDate, formatList, formatMoney, formatPrice, formatQuantity } from '$lib/format';
-	import type { Side } from '$lib/input';
 	import { Button, Figure, LinkButton, Notice, PageHeader, Table } from '$lib/ui';
 	import AccountNotFound from '../AccountNotFound.svelte';
 	import AddHoldingForm from '../AddHoldingForm.svelte';
@@ -14,7 +13,6 @@
 		namesOf,
 		loadAssets,
 		loadPrices,
-		loadSnapshots,
 		loadValuation,
 		parseId,
 		shortName,
@@ -31,17 +29,12 @@
 	import LoadProblem from '../LoadProblem.svelte';
 	import UpdateForm from '../UpdateForm.svelte';
 
-	/** The most entries the backend lists, to look back past a run of zeros. */
-	const MOST_SNAPSHOTS = 500;
-
 	interface Loaded {
 		account: Account;
 		valuation: AccountValuation | undefined;
 		currency: Asset;
 		assets: Asset[];
 		prices: Map<number, string>;
-		/** The empty holdings that last held a debt, such as a paid-off credit card. */
-		pastDebts: Set<number>;
 	}
 
 	interface Status {
@@ -95,10 +88,6 @@
 	const valuationOf = (holding: Holding): HoldingValuation | undefined =>
 		loaded?.valuation?.holdings.find((v) => v.holding_id === holding.id);
 
-	function sideOf(holding: Holding): Side {
-		return holding.quantity.startsWith('-') || loaded?.pastDebts.has(holding.id) ? 'owe' : 'own';
-	}
-
 	async function fetchAll(id: number): Promise<Loaded | null> {
 		const { assets, currency } = await loadAssets();
 		if (currency === null) {
@@ -107,27 +96,13 @@
 		const account = await unwrap(
 			api.GET('/api/accounts/{account_id}', { params: { path: { account_id: id } } })
 		);
-		const [valuation, prices, histories] = await Promise.all([
-			loadValuation(),
-			loadPrices(),
-			Promise.all(
-				account.holdings
-					.filter((holding) => isZero(holding.quantity))
-					.map((holding) => loadSnapshots(id, holding.id, MOST_SNAPSHOTS))
-			)
-		]);
+		const [valuation, prices] = await Promise.all([loadValuation(), loadPrices()]);
 		return {
 			account,
 			valuation: valuation.accounts.find((v) => v.account_id === id),
 			currency,
 			assets,
-			prices,
-			pastDebts: new Set(
-				histories.flatMap((history) => {
-					const last = history.find((snapshot) => !isZero(snapshot.quantity));
-					return last?.quantity.startsWith('-') ? [last.holding_id] : [];
-				})
-			)
+			prices
 		};
 	}
 
@@ -550,7 +525,6 @@
 					holding={updating}
 					price={valuationOf(updating)}
 					currency={loaded.currency}
-					initialSide={sideOf(updating)}
 					startOnPrice={openForm.startOnPrice}
 					bind:busy
 					onpartlysaved={finishPart}

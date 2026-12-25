@@ -3,21 +3,19 @@
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { formatRecentDate } from '$lib/format';
 	import {
-		amountProblem,
 		dayOf,
 		isPastOrToday,
 		momentFor,
 		NUMBER_MESSAGE,
 		parseAmount,
-		withoutSign,
-		withSide,
-		type Side
+		parseQuantity,
+		quantityProblem
 	} from '$lib/input';
-	import { Button, focusFirstInvalid, Notice, RadioGroup, TextField } from '$lib/ui';
+	import { Button, focusFirstInvalid, Notice, TextField } from '$lib/ui';
 	import {
 		MAX_LENGTH,
 		shortName,
-		SIDES,
+		SIGN_HINT,
 		type Asset,
 		type AssetRate,
 		type Holding,
@@ -30,8 +28,6 @@
 		holding: Holding;
 		price: HoldingValuation | undefined;
 		currency: Asset;
-		/** What to choose under "Do you own it or owe it?" to start with. */
-		initialSide: Side;
 		/** Start on the price, for someone who came here to add one. */
 		startOnPrice?: boolean;
 		/** Whether anything on the page is being saved. The page clears it after `onsaved`. */
@@ -46,7 +42,6 @@
 		holding,
 		price,
 		currency,
-		initialSide,
 		startOnPrice = false,
 		busy = $bindable(),
 		onpartlysaved,
@@ -57,12 +52,10 @@
 	// The figures the form opened with. The page may reload the current ones while it is open.
 	const opened = untrack(() => ({
 		quantity: holding.quantity,
-		price: price?.rate ?? '',
-		side: initialSide
+		price: price?.rate ?? ''
 	}));
 
-	let quantity = $state(withoutSign(opened.quantity));
-	let side = $state(opened.side);
+	let quantity = $state(opened.quantity);
 	let newPrice = $state(opened.price);
 	let day = $state(dayOf(new Date()));
 	let note = $state('');
@@ -76,6 +69,14 @@
 	const id = $props.id();
 	const name = $derived(shortName(holding.asset));
 	const isPriced = $derived(holding.asset.id !== currency.id && !holding.asset.is_unknown);
+	const quantityHint = $derived(
+		[
+			holding.as_of && `Last set ${formatRecentDate(holding.as_of)}.`,
+			holding.asset.id === currency.id && SIGN_HINT
+		]
+			.filter(Boolean)
+			.join(' ') || undefined
+	);
 	const priceHint = $derived(
 		`${price?.rate_as_of ? `Last set ${formatRecentDate(price.rate_as_of)}. ` : ''}Used in every account that holds ${name}.`
 	);
@@ -96,7 +97,7 @@
 			return;
 		}
 		errors = {
-			quantity: amountProblem(quantity),
+			quantity: quantityProblem(quantity),
 			price: priceProblem(),
 			day: isPastOrToday(day) ? undefined : "Choose a date that isn't in the future"
 		};
@@ -106,7 +107,7 @@
 		}
 
 		// Read everything first, so that typing while this runs changes nothing.
-		const signed = withSide(parseAmount(quantity) ?? '', side);
+		const signed = parseQuantity(quantity) ?? '';
 		const rate = isPriced ? parseAmount(newPrice) : null;
 		const priceEdited = rate !== null && rate !== opened.price;
 		const quantityEdited = signed !== opened.quantity;
@@ -171,7 +172,7 @@
 	});
 
 	onMount(() => {
-		const inputs = form?.querySelectorAll<HTMLInputElement>('input:not([type="radio"])');
+		const inputs = form?.querySelectorAll<HTMLInputElement>('input');
 		inputs?.[startOnPrice && isPriced ? 1 : 0]?.focus();
 	});
 </script>
@@ -188,12 +189,10 @@
 		<TextField
 			label="Quantity"
 			mono
-			inputmode="decimal"
-			hint={holding.as_of ? `Last set ${formatRecentDate(holding.as_of)}.` : undefined}
+			hint={quantityHint}
 			bind:value={quantity}
 			error={errors.quantity}
 		/>
-		<RadioGroup label="Do you own it or owe it?" options={SIDES} bind:value={side} />
 		{#if isPriced}
 			<TextField
 				label={currency.symbol ? `Price of one (${currency.symbol})` : 'Price of one'}

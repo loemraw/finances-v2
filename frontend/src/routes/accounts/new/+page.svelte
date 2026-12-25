@@ -6,15 +6,14 @@
 	import { AccountDraft } from '../account-draft.svelte';
 	import AccountFields from '../AccountFields.svelte';
 	import CurrencySetup from '../CurrencySetup.svelte';
-	import { loadAccounts, loadAssets, loadPrices } from '../data';
+	import { banksOf, loadAccounts, loadAssets, loadPrices } from '../data';
 	import { HoldingDraft } from '../holding-draft.svelte';
 	import HoldingFields from '../HoldingFields.svelte';
 	import LoadProblem from '../LoadProblem.svelte';
 	import SavingNote from '../SavingNote.svelte';
 
-	const account = new AccountDraft();
+	let account = $state.raw<AccountDraft | null>(null);
 	let holding = $state<HoldingDraft | null>(null);
-	let banks = $state<string[]>([]);
 	let needsCurrency = $state(false);
 	let loadError = $state<string | null>(null);
 	let error = $state<string | null>(null);
@@ -32,9 +31,7 @@
 				return;
 			}
 			const [accounts, prices] = await Promise.all([loadAccounts(), loadPrices()]);
-			banks = [...new Set(accounts.flatMap((a) => a.institution_name ?? []))].sort((a, b) =>
-				a.localeCompare(b)
-			);
+			account = new AccountDraft(banksOf(accounts));
 			holding = new HoldingDraft(currency, assets, prices);
 		} catch (err) {
 			loadError = reasonFor(err);
@@ -43,7 +40,7 @@
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
-		if (saving || holding === null) {
+		if (saving || account === null || holding === null) {
 			return;
 		}
 		const accountIsValid = account.validate();
@@ -89,9 +86,9 @@
 	<PageHeader title="Add account" back={{ label: 'All accounts', href: '/accounts' }} />
 	{#if loadError}
 		<LoadProblem reason={loadError} onretry={load} />
-	{:else if holding}
+	{:else if account && holding}
 		<form class="ui-form" novalidate onsubmit={save} bind:this={form}>
-			<AccountFields draft={account} {banks} />
+			<AccountFields draft={account} />
 			<HoldingFields draft={holding} hint="You can add more holdings after saving." />
 			{#if error}
 				<Notice tone="error">{error}</Notice>

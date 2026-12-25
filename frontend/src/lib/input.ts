@@ -1,14 +1,11 @@
 /** Reading what people type: amounts as exact decimal strings, and dates as moments. */
 
-export type Side = 'own' | 'owe';
-
 export const NUMBER_MESSAGE = 'Enter a number, like 1,850.75';
-const MINUS_MESSAGE = 'Leave out the minus sign and choose “I owe it” instead';
 
 const PLAIN = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
 const GROUPED = /^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/;
 
-/** The number without a sign, in the backend's form ("1,850.50" is "1850.5"), or null. */
+/** A number that can't have a sign, in the backend's form ("1,850.50" is "1850.5"), or null. */
 export function parseAmount(text: string): string | null {
 	const typed = text.trim();
 	if (!PLAIN.test(typed) && !GROUPED.test(typed)) {
@@ -20,27 +17,19 @@ export function parseAmount(text: string): string | null {
 	return decimals ? `${digits}.${decimals}` : digits;
 }
 
+/** The same for a quantity, which can start with a minus sign: something owed is negative. */
+export function parseQuantity(text: string): string | null {
+	const [, sign, digits = ''] = /^([-\u2212]?)(\S*)$/.exec(text.trim()) ?? [];
+	const amount = parseAmount(digits);
+	return sign && amount !== null && amount !== '0' ? `-${amount}` : amount;
+}
+
 /** What is wrong with a typed quantity, if anything. */
-export function amountProblem(text: string): string | undefined {
-	const typed = text.trim();
-	if (!typed) {
+export function quantityProblem(text: string): string | undefined {
+	if (!text.trim()) {
 		return 'Enter an amount';
 	}
-	if (parseAmount(typed) !== null) {
-		return undefined;
-	}
-	return /^[-\u2212]/.test(typed) && parseAmount(typed.slice(1)) !== null
-		? MINUS_MESSAGE
-		: NUMBER_MESSAGE;
-}
-
-/** Something owed is a negative quantity. */
-export function withSide(amount: string, side: Side): string {
-	return side === 'owe' && amount !== '0' ? `-${amount}` : amount;
-}
-
-export function withoutSign(amount: string): string {
-	return amount.replace(/^-/, '');
+	return parseQuantity(text) === null ? NUMBER_MESSAGE : undefined;
 }
 
 /** The day of a moment in the browser's time zone, as a date field holds it. */

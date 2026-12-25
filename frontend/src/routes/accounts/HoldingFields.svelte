@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { RadioGroup, SelectField, TextField } from '$lib/ui';
+	import { SelectField, TextField } from '$lib/ui';
 	import { NEW_ASSET, type HoldingDraft } from './holding-draft.svelte';
-	import { MAX_LENGTH, shortName, SIDES } from './data';
+	import { MAX_LENGTH, shortName, SIGN_HINT } from './data';
 
 	let { draft, hint }: { draft: HoldingDraft; hint?: string } = $props();
 
@@ -48,7 +48,7 @@
 		label={draft.isCurrency ? 'Balance' : 'How many?'}
 		class="ui-field--grow"
 		mono
-		inputmode="decimal"
+		hint={draft.isCurrency ? SIGN_HINT : undefined}
 		bind:value={draft.amount}
 		error={draft.errors.amount}
 	/>
@@ -65,4 +65,3 @@
 		/>
 	{/if}
 </div>
-<RadioGroup label="Do you own it or owe it?" options={SIDES} bind:value={draft.side} />

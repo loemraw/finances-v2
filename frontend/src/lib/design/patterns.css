@@ -469,6 +469,7 @@
 	.ui-page-back {
 		margin-bottom: var(--space-2);
 		font-size: var(--text-sm);
+		overflow-wrap: anywhere;
 	}
 
 	.ui-page-back a {
@@ -640,76 +641,6 @@
 		font-size: var(--text-sm);
 		font-weight: var(--font-weight-semibold);
 		color: var(--field-error-ink);
-	}
-
-	.ui-radio-group {
-		min-width: 0;
-		margin: 0;
-		padding: 0;
-		border: 0;
-	}
-
-	.ui-radio-group > legend {
-		padding: 0;
-	}
-
-	.ui-radio-group__options {
-		display: flex;
-		flex-wrap: wrap;
-		column-gap: var(--space-4);
-		padding-top: var(--space-1);
-	}
-
-	.ui-radio {
-		position: relative;
-		display: inline-flex;
-		cursor: pointer;
-	}
-
-	/* The native control covers its whole label, and the label draws the circle and the dot. */
-	.ui-radio__control {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		margin: 0;
-		opacity: 0;
-		cursor: pointer;
-	}
-
-	.ui-radio__label {
-		position: relative;
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-2);
-		min-height: var(--layout-touch-min);
-	}
-
-	.ui-radio__label::before {
-		content: '';
-		width: 1.25rem;
-		height: 1.25rem;
-		background-color: var(--field-bg);
-		border: var(--border-thin) solid var(--field-border-color);
-		border-radius: 50%;
-	}
-
-	.ui-radio__control:checked + .ui-radio__label::before {
-		border-width: var(--border-strong);
-	}
-
-	.ui-radio__control:checked + .ui-radio__label::after {
-		content: '';
-		position: absolute;
-		left: 0.3125rem;
-		border: 0.3125rem solid var(--field-border-color);
-		border-radius: 50%;
-	}
-
-	.ui-radio__control:focus-visible + .ui-radio__label {
-		background-color: var(--color-focus-bg);
-		color: var(--color-focus-ink);
-		outline: var(--border-strong) solid var(--color-focus-ink);
 	}
 
 	/* =========================================================================
@@ -1071,13 +1002,8 @@
 			min-height: auto;
 		}
 
-		.ui-field__control,
-		.ui-radio__label {
+		.ui-field__control {
 			min-height: 2.5rem;
-		}
-
-		.ui-form__row > * {
-			flex: 0 0 auto;
 		}
 
 		.ui-form__row > .ui-field {

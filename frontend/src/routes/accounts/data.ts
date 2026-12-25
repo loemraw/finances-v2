@@ -34,6 +34,12 @@ export async function loadAccounts(): Promise<Account[]> {
 	return accounts.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
 }
 
+/** The banks the accounts are at, in alphabetical order. */
+export function banksOf(accounts: Account[]): string[] {
+	const names = new Set(accounts.flatMap((account) => account.institution_name ?? []));
+	return [...names].sort((a, b) => a.localeCompare(b));
+}
+
 export function loadValuation(): Promise<Valuation> {
 	return unwrap(
 		api.GET('/api/accounts/valuation', { params: { query: { include_archived: true } } })
@@ -101,6 +107,9 @@ export function hasNoPrice(
 	);
 }
 
+/** For the main currency. Nothing but the sign says that money is owed. */
+export const SIGN_HINT = 'Use a minus sign for money you owe.';
+
 /** The most characters the backend accepts. */
 export const MAX_LENGTH = { name: 120, mask: 16, notes: 2000, note: 500, ticker: 32 };
 
@@ -120,11 +129,6 @@ export function namesOf(assetIds: number[], accounts: Account[]): string[] {
 	);
 	return [...names.values()];
 }
-
-export const SIDES = [
-	{ value: 'own', label: 'I own it' },
-	{ value: 'owe', label: 'I owe it' }
-];
 
 /** The id in an address, or null if it cannot be one. */
 export function parseId(text: string | undefined): number | null {

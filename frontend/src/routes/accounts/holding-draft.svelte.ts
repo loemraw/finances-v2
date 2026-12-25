@@ -1,5 +1,5 @@
 import { api, reasonFor, unwrap } from '$lib/api/client';
-import { amountProblem, NUMBER_MESSAGE, parseAmount, withSide, type Side } from '$lib/input';
+import { NUMBER_MESSAGE, parseAmount, parseQuantity, quantityProblem } from '$lib/input';
 import { saveAsset, type Asset, type CreatedAsset } from './data';
 
 export const NEW_ASSET = 'new';
@@ -13,7 +13,6 @@ export class HoldingDraft {
 	newTicker = $state('');
 	amount = $state('');
 	price = $state('');
-	side = $state<Side>('own');
 	errors = $state<{ choice?: string; newName?: string; amount?: string; price?: string }>({});
 
 	readonly currency: Asset;
@@ -87,7 +86,7 @@ export class HoldingDraft {
 		this.errors = {
 			choice: this.#choice ? undefined : "Choose what's in it",
 			newName: this.isNew && !this.newName.trim() ? 'Enter what it is' : undefined,
-			amount: amountProblem(this.amount),
+			amount: quantityProblem(this.amount),
 			price: !this.isCurrency && price && parseAmount(price) === null ? NUMBER_MESSAGE : undefined
 		};
 		return Object.values(this.errors).every((error) => error === undefined);
@@ -96,7 +95,7 @@ export class HoldingDraft {
 	/** Store the asset and the price if needed, and return the holding to create. */
 	async save(): Promise<{ asset_id: number; quantity: string }> {
 		// Read everything first, so that typing while this runs changes nothing.
-		const quantity = withSide(parseAmount(this.amount) ?? '', this.side);
+		const quantity = parseQuantity(this.amount) ?? '';
 		const typedPrice = this.isCurrency ? null : parseAmount(this.price);
 		const rate = typedPrice === this.#currentPrice ? null : typedPrice;
 		let assetId = Number(this.#choice);

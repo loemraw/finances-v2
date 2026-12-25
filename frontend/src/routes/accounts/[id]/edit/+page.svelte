@@ -7,7 +7,7 @@
 	import { AccountDraft } from '../../account-draft.svelte';
 	import AccountFields from '../../AccountFields.svelte';
 	import AccountNotFound from '../../AccountNotFound.svelte';
-	import { MAX_LENGTH, parseId, type Account } from '../../data';
+	import { banksOf, loadAccounts, MAX_LENGTH, parseId, type Account } from '../../data';
 	import LoadProblem from '../../LoadProblem.svelte';
 	import SavingNote from '../../SavingNote.svelte';
 
@@ -30,10 +30,11 @@
 			return;
 		}
 		try {
-			const loaded = await unwrap(
-				api.GET('/api/accounts/{account_id}', { params: { path: { account_id: id } } })
-			);
-			draft = new AccountDraft(loaded);
+			const [loaded, accounts] = await Promise.all([
+				unwrap(api.GET('/api/accounts/{account_id}', { params: { path: { account_id: id } } })),
+				loadAccounts()
+			]);
+			draft = new AccountDraft(banksOf([...accounts, loaded]), loaded);
 			account = loaded;
 		} catch (err) {
 			if (err instanceof ApiError && err.status === 404) {
@@ -112,10 +113,7 @@
 	{:else if !account || !draft}
 		<p class="ui-loading">Loading…</p>
 	{:else if account.status === 'archived'}
-		<div class="ui-stack">
-			<Notice>{account.name} is archived. Unarchive it before changing it.</Notice>
-			<p><a href="/accounts/{account.id}" class="ui-inline-link">{account.name}</a></p>
-		</div>
+		<Notice>{account.name} is archived. Unarchive it before changing it.</Notice>
 	{:else}
 		<form class="ui-form" novalidate onsubmit={save} bind:this={form}>
 			<AccountFields {draft} />

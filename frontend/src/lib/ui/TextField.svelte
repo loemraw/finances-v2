@@ -11,7 +11,6 @@
 		hint?: string;
 		mono?: boolean;
 		multiline?: boolean;
-		suggestions?: string[];
 		inputmode?: HTMLInputAttributes['inputmode'];
 		max?: string;
 		maxlength?: number;
@@ -27,7 +26,6 @@
 		hint,
 		mono = false,
 		multiline = false,
-		suggestions,
 		inputmode,
 		max,
 		maxlength,
@@ -55,21 +53,7 @@
 	{:else if type === 'date'}
 		<input {...control} type="date" {max} bind:value />
 	{:else}
-		<input
-			{...control}
-			type="text"
-			{inputmode}
-			{maxlength}
-			list={suggestions ? `${id}-suggestions` : undefined}
-			bind:value
-		/>
-	{/if}
-	{#if suggestions}
-		<datalist id="{id}-suggestions">
-			{#each suggestions as suggestion (suggestion)}
-				<option value={suggestion}></option>
-			{/each}
-		</datalist>
+		<input {...control} type="text" {inputmode} {maxlength} bind:value />
 	{/if}
 	{#if error}
 		<p id="{id}-error" class="ui-field__error" data-ui="field-error">{error}</p>

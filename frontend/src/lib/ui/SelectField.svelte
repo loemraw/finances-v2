@@ -8,6 +8,8 @@
 <script lang="ts">
 	interface Props {
 		label: string;
+		/** Shown in brackets after the label, such as "optional". */
+		qualifier?: string;
 		value: string;
 		options: SelectOption[];
 		error?: string;
@@ -18,6 +20,7 @@
 
 	let {
 		label,
+		qualifier,
 		value = $bindable(),
 		options,
 		error,
@@ -31,7 +34,9 @@
 </script>
 
 <div class={classes} data-ui="field" data-invalid={error ? 'true' : undefined}>
-	<label class="ui-field__label" data-ui="field-label" for="{id}-control">{label}</label>
+	<label class="ui-field__label" data-ui="field-label" for="{id}-control">
+		{label}{#if qualifier}<span class="ui-field__qualifier">{` (${qualifier})`}</span>{/if}
+	</label>
 	<select
 		id="{id}-control"
 		class="ui-field__control"

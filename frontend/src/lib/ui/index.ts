@@ -9,7 +9,6 @@ export { default as KeyValueList, type KeyValueItem } from './KeyValueList.svelt
 export { default as LinkButton } from './LinkButton.svelte';
 export { default as Notice } from './Notice.svelte';
 export { default as PageHeader } from './PageHeader.svelte';
-export { default as RadioGroup } from './RadioGroup.svelte';
 export { default as SelectField, type SelectOption } from './SelectField.svelte';
 export { default as Table } from './Table.svelte';
 export { default as TextField } from './TextField.svelte';
