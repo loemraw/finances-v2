@@ -107,6 +107,8 @@ def run_live_stack(
             "app.services.seed",
             "--profile",
             seed_profile,
+            "--as-of",
+            "2026-12-16T12:00:00Z",
         ],
         cwd=str(BACKEND_DIR),
         env=env,
