@@ -6084,6 +6084,7 @@ def test_cash_position_uses_the_currency_on_its_holding(
     known = [
         held("heldcur-usd", "heldcur-shared", 40.0, "USD"),
         held("heldcur-eur", "heldcur-shared", 60.0, "EUR"),
+        held("heldcur-fund", "heldcur-ticker", 50.0, "USD"),
     ]
     fake.register_item(
         public_token="pub-heldcur",
@@ -6092,16 +6093,17 @@ def test_cash_position_uses_the_currency_on_its_holding(
         products=["investments"],
         accounts=[
             _brokerage(f"heldcur-{name}", f"Heldcur {name}")
-            for name in ("usd", "eur", "late", "chosen")
+            for name in ("usd", "eur", "fund", "late", "chosen")
         ],
         securities=[
             _plaid_security(
                 f"heldcur-{name}",
                 name=f"Sweep {name}",
+                ticker_symbol=ticker,
                 plaid_type="cash",
                 iso_currency_code=None,
             )
-            for name in ("shared", "bare")
+            for name, ticker in (("shared", None), ("bare", None), ("ticker", "HMMF"))
         ],
         holdings=[
             *known,
@@ -6133,6 +6135,9 @@ def test_cash_position_uses_the_currency_on_its_holding(
         assert change(name, vti) == 409
         assert only_holding(name) == holding
 
+    fund = only_holding("fund")
+    assert (fund["asset"]["symbol"], fund["quantity"]) == ("HMMF", "50")
+
     # The unidentified position's holdings now have a currency.
     late = only_holding("late")
     assert late["asset"]["name"] == "Sweep bare"
@@ -6153,6 +6158,13 @@ def test_cash_position_uses_the_currency_on_its_holding(
     assert change("late", vti) == 409
     chosen = only_holding("chosen")
     assert (chosen["asset"]["id"], chosen["quantity"]) == (vti, "10")
+
+    # Units of a fund don't become dollars when Plaid stops sending its ticker.
+    fake.items[access_token]["securities"][2]["ticker_symbol"] = None
+    fake.apply()
+    warnings = _sync_ok(api, result["item"]["id"])["warnings"]
+    assert len(warnings) == len(_naming(warnings, "Sweep ticker")) == 1
+    assert only_holding("fund") == fund
 
 
 def test_restored_transactions_have_what_plaid_sent_while_they_were_deleted(
