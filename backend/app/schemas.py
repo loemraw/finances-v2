@@ -364,6 +364,37 @@ class AccountUpdateIn(BaseModel):
         return self
 
 
+class ValuationTotalOut(BaseModel):
+    valued_total: str
+    is_valuation_complete: bool
+    missing_rate_asset_ids: list[int]
+    unknown_asset_ids: list[int]
+
+
+class HoldingValuationOut(BaseModel):
+    holding_id: int
+    asset_id: int
+    rate: str | None
+    rate_as_of: str | None
+    value: str | None
+
+
+class AccountValuationOut(ValuationTotalOut):
+    account_id: int
+    as_of: str | None
+    holdings: list[HoldingValuationOut]
+
+
+class InstitutionValuationOut(ValuationTotalOut):
+    institution_name: str | None
+
+
+class AccountsValuationOut(ValuationTotalOut):
+    quote_asset_id: int
+    institutions: list[InstitutionValuationOut]
+    accounts: list[AccountValuationOut]
+
+
 class CategoryOut(BaseModel):
     id: int
     group_id: int
