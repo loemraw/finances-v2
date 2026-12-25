@@ -1485,7 +1485,9 @@ def test_sync_balances_signs_refresh_decimals_dedup_and_account_preservation(
         assert sync1["accounts_updated"] == 0
         assert sync1["holdings_updated"] == 9
         assert sync1["snapshots_created"] == 9
-        assert sync1["warnings"] == []
+        # Only the account without a balance is worth a warning.
+        assert len(sync1["warnings"]) == 1
+        assert "Pending Balance Account" in sync1["warnings"][0]
 
         paths_called = [r["path"] for r in fake.requests()]
         assert "/accounts/get" in paths_called
@@ -3207,8 +3209,9 @@ def test_sync_transactions_modified_and_removed_user_edits_reconciled_splits_tra
 
         user_del_after = api.get(f"/api/transactions/{tx_user_del['id']}").json()
         assert user_del_after["deleted_at"] == user_del_ts  # never un-deleted!
-        assert user_del_after["amount"] == "-40"
-        assert user_del_after["payee"] == "User Deleted"
+        # Its unedited fields follow Plaid, ready for a restore.
+        assert user_del_after["amount"] == "-42"
+        assert user_del_after["payee"] == "Modified Deleted"
 
         rec_after = api.get(f"/api/transactions/{tx_rec['id']}").json()
         assert rec_after["status"] == "reconciled"
@@ -5916,3 +5919,654 @@ def test_plaid_owns_the_holdings_of_a_connected_account(shared_plaid: PlaidEnv) 
             for h in _get_account(api, account_id)["holdings"]
         }
         assert by_asset == {eur["id"]: "1", vti["id"]: "999"}
+
+
+# ---------------------------------------------------------------------------
+# 18. Follow-up fixes of 2026-12-25, on the same shared stack
+# ---------------------------------------------------------------------------
+
+
+def _ok(resp: httpx.Response) -> dict[str, Any]:
+    assert resp.is_success, (resp.request.method, resp.request.url, resp.text)
+    return resp.json() if resp.content else {}
+
+
+def _naming(warnings: list[str], *names: str) -> list[str]:
+    return [w for w in warnings if any(name in w for name in names)]
+
+
+def _set_asset(
+    api: httpx.Client, account_id: int, holding_id: int, asset_id: int
+) -> httpx.Response:
+    return api.patch(
+        f"/api/accounts/{account_id}/holdings/{holding_id}", json={"asset_id": asset_id}
+    )
+
+
+def _link(api: httpx.Client, transaction_id: int, counterpart_id: int) -> None:
+    _ok(
+        api.post(
+            f"/api/transactions/{transaction_id}/transfer-link",
+            json={"counterpart_transaction_id": counterpart_id},
+        )
+    )
+
+
+def _ids_by_payee(api: httpx.Client, *account_ids: int) -> dict[str, int]:
+    return {
+        t["payee"]: t["id"]
+        for account_id in account_ids
+        for t in _list_txs(api, account_id=account_id)
+    }
+
+
+def _brokerage(account_id: str, name: str, **kwargs: Any) -> dict[str, Any]:
+    return _plaid_account(
+        account_id, name, plaid_type="investment", subtype="brokerage", **kwargs
+    )
+
+
+def test_unknown_transactions_get_their_currency_once_nothing_blocks_it(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    assets = _get_assets_by_symbol(api)
+    usd, eur = assets["USD"][0]["id"], assets["EUR"][0]["id"]
+
+    def tx(
+        name: str, amount: float, account: str = "late-1", iso: str | None = None
+    ) -> dict[str, Any]:
+        return _plaid_tx(
+            f"late-tx-{name}",
+            account,
+            amount=amount,
+            merchant_name=name,
+            iso_currency_code=iso,
+        )
+
+    access_token = "access-sandbox-late"
+    fake.register_item(
+        public_token="pub-late",
+        access_token=access_token,
+        external_item_id="item-late",
+        accounts=[
+            _plaid_account(f"late-{n}", f"Mystery {n}", iso_currency_code=None)
+            for n in (1, 2, 3)
+        ],
+        sync_pages={
+            "": _tx_page(
+                "late-c1",
+                added=[
+                    tx("paired", 10.0),
+                    tx("in-paired", -10.0, "late-2"),
+                    tx("reconciled", 11.0),
+                    tx("split", 12.0),
+                    tx("set-unknown", 13.0, iso="USD"),
+                    tx("no-code-paired", 14.0, "late-3"),
+                    tx("in-no-code-paired", -14.0, "late-2"),
+                    tx("no-code-reconciled", 15.0, "late-3"),
+                ],
+            ),
+            # Plaid sends these currencies while something holds the asset in place.
+            "late-c1": _tx_page(
+                "late-c2",
+                modified=[
+                    tx("paired", 10.0, iso="USD"),
+                    tx("reconciled", 11.0, iso="EUR"),
+                    tx("split", 12.0, iso="USD"),
+                ],
+            ),
+        },
+    )
+    fake.apply()
+    item = _exchange(api, "pub-late")["item"]
+    ids = _ids_by_payee(api, *_account_ids(item).values())
+    unknown = _get_unknown_asset(api)["id"]
+    _ok(
+        api.patch(f"/api/transactions/{ids['set-unknown']}", json={"asset_id": unknown})
+    )
+    for name in ("reconciled", "no-code-reconciled"):
+        _ok(api.patch(f"/api/transactions/{ids[name]}", json={"status": "reconciled"}))
+    for name in ("paired", "no-code-paired"):
+        _link(api, ids[name], ids[f"in-{name}"])
+    split = _ok(
+        api.put(
+            f"/api/transactions/{ids['split']}/splits",
+            json={"splits": [{"amount": "-5"}, {"amount": "-7"}]},
+        )
+    )
+    ids["child-1"], ids["child-2"] = (c["id"] for c in split["splits"])
+
+    def asset_ids() -> dict[str, int]:
+        return {name: _get_tx(api, tx_id)["asset_id"] for name, tx_id in ids.items()}
+
+    expected = dict.fromkeys(ids, unknown)
+    assert asset_ids() == expected
+
+    fake.items[access_token]["accounts"][2]["balances"]["iso_currency_code"] = "EUR"
+    fake.apply()
+    warnings = _sync_ok(api, item["id"])["warnings"]
+    assert _naming(warnings, "late-tx-split", "late-tx-set-unknown") == []
+    expected |= dict.fromkeys(("split", "child-1", "child-2", "set-unknown"), usd)
+    assert asset_ids() == expected
+
+    # Nothing holds the others back any more, and the next sync has no events.
+    for name in ("paired", "no-code-paired"):
+        _ok(api.delete(f"/api/transactions/{ids[name]}/transfer-link"))
+    for name in ("reconciled", "no-code-reconciled"):
+        _ok(api.patch(f"/api/transactions/{ids[name]}", json={"status": "cleared"}))
+    assert asset_ids() == expected
+    warnings = _sync_ok(api, item["id"])["warnings"]
+    expected |= {
+        "paired": usd,
+        "reconciled": eur,
+        "no-code-paired": eur,
+        "no-code-reconciled": eur,
+    }
+    assert asset_ids() == expected
+    changed = ("paired", "reconciled", "no-code-paired", "no-code-reconciled")
+    assert _naming(warnings, *(f"late-tx-{name}" for name in changed)) == []
+
+
+def test_cash_position_uses_the_currency_on_its_holding(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    assets = _get_assets_by_symbol(api)
+    usd, eur, vti = (assets[symbol][0]["id"] for symbol in ("USD", "EUR", "VTI"))
+
+    def held(account: str, security: str, quantity: float, iso: str | None) -> Any:
+        return _plaid_holding(
+            account, security, quantity=quantity, iso_currency_code=iso
+        )
+
+    access_token = "access-sandbox-heldcur"
+    known = [
+        held("heldcur-usd", "heldcur-shared", 40.0, "USD"),
+        held("heldcur-eur", "heldcur-shared", 60.0, "EUR"),
+    ]
+    fake.register_item(
+        public_token="pub-heldcur",
+        access_token=access_token,
+        external_item_id="item-heldcur",
+        products=["investments"],
+        accounts=[
+            _brokerage(f"heldcur-{name}", f"Heldcur {name}")
+            for name in ("usd", "eur", "late", "chosen")
+        ],
+        securities=[
+            _plaid_security(
+                f"heldcur-{name}",
+                name=f"Sweep {name}",
+                plaid_type="cash",
+                iso_currency_code=None,
+            )
+            for name in ("shared", "bare")
+        ],
+        holdings=[
+            *known,
+            held("heldcur-late", "heldcur-bare", 7.0, None),
+            held("heldcur-chosen", "heldcur-bare", 8.0, None),
+        ],
+    )
+    fake.apply()
+    result = _exchange(api, "pub-heldcur")
+    account_ids = _account_ids(result["item"])
+
+    def only_holding(name: str) -> dict[str, Any]:
+        holdings = _get_account(api, account_ids[f"heldcur-{name}"])["holdings"]
+        assert len(holdings) == 1, holdings
+        return holdings[0]
+
+    def change(name: str, asset_id: int) -> int:
+        account_id = account_ids[f"heldcur-{name}"]
+        return _set_asset(
+            api, account_id, only_holding(name)["id"], asset_id
+        ).status_code
+
+    warnings = result["sync"]["warnings"]
+    assert _naming(warnings, "Sweep bare", "heldcur-bare") != []
+    assert _naming(warnings, "Sweep shared", "heldcur-shared") == []
+    for name, asset_id, quantity in (("usd", usd, "40"), ("eur", eur, "60")):
+        holding = only_holding(name)
+        assert (holding["asset"]["id"], holding["quantity"]) == (asset_id, quantity)
+        assert change(name, vti) == 409
+        assert only_holding(name) == holding
+
+    # The unidentified position's holdings now have a currency.
+    late = only_holding("late")
+    assert late["asset"]["name"] == "Sweep bare"
+    assert change("chosen", vti) == 200
+    fake.items[access_token]["holdings"] = [
+        *known,
+        held("heldcur-late", "heldcur-bare", 9.0, "EUR"),
+        held("heldcur-chosen", "heldcur-bare", 10.0, "EUR"),
+    ]
+    fake.apply()
+    assert _sync_ok(api, result["item"]["id"])["warnings"] == []
+    after = only_holding("late")
+    assert (after["id"], after["asset"]["id"], after["quantity"]) == (
+        late["id"],
+        eur,
+        "9",
+    )
+    assert change("late", vti) == 409
+    chosen = only_holding("chosen")
+    assert (chosen["asset"]["id"], chosen["quantity"]) == (vti, "10")
+
+
+def test_restored_transactions_have_what_plaid_sent_while_they_were_deleted(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    eur = _get_assets_by_symbol(api)["EUR"][0]["id"]
+
+    def tx(name: str, amount: float, day: int = 1, **kwargs: Any) -> dict[str, Any]:
+        kwargs.setdefault("merchant_name", name)
+        return _plaid_tx(
+            f"trash-{name}",
+            "trash-chk",
+            amount=amount,
+            tx_date=f"2026-12-{day:02}",
+            **kwargs,
+        )
+
+    fake.register_item(
+        public_token="pub-trash",
+        access_token="access-sandbox-trash",
+        external_item_id="item-trash",
+        accounts=[_plaid_account("trash-chk", "Trash Checking")],
+        sync_pages={
+            "": _tx_page(
+                "trash-1",
+                added=[
+                    tx("plain", 10.0),
+                    tx("edited", 20.0),
+                    tx("split", 30.0),
+                    tx("currency", 40.0, iso_currency_code="BAD CODE"),
+                ],
+            ),
+            "trash-1": _tx_page(
+                "trash-2",
+                modified=[
+                    tx("plain", 15.0, 5, merchant_name="Renamed"),
+                    tx("edited", 25.0, 6),
+                    tx("split", 30.0, 7),
+                    tx("currency", 40.0, iso_currency_code="EUR"),
+                ],
+            ),
+            # One new value, and one event that repeats what Plaid last sent.
+            "trash-2": _tx_page(
+                "trash-3",
+                modified=[
+                    tx("plain", 17.0, 5, merchant_name="Renamed"),
+                    tx("edited", 25.0, 6),
+                ],
+            ),
+        },
+    )
+    fake.apply()
+    item = _exchange(api, "pub-trash")["item"]
+    ids = _ids_by_payee(api, *_account_ids(item).values())
+    _ok(api.patch(f"/api/transactions/{ids['edited']}", json={"amount": "-21"}))
+    _ok(
+        api.put(
+            f"/api/transactions/{ids['split']}/splits",
+            json={"splits": [{"amount": "-12"}, {"amount": "-18"}]},
+        )
+    )
+    for transaction_id in ids.values():
+        _ok(api.delete(f"/api/transactions/{transaction_id}"))
+
+    result = _sync_ok(api, item["id"])
+    assert result["warnings"] == []
+    assert result["transactions_modified"] == 0
+    for transaction_id in ids.values():
+        assert _get_tx(api, transaction_id)["deleted_at"] is not None
+        _ok(api.post(f"/api/transactions/{transaction_id}/restore"))
+
+    def state(name: str) -> tuple[str, str, str]:
+        row = _get_tx(api, ids[name])
+        assert row["deleted_at"] is None
+        return row["amount"], row["date"], row["payee"]
+
+    assert state("plain") == ("-15", "2026-12-05", "Renamed")
+    assert state("edited") == ("-21", "2026-12-06", "edited")
+    assert state("split") == ("-30", "2026-12-07", "split")
+    children = _get_tx(api, ids["split"])["splits"]
+    assert [(c["amount"], c["date"], c["deleted_at"]) for c in children] == [
+        ("-12", "2026-12-07", None),
+        ("-18", "2026-12-07", None),
+    ]
+    assert _get_tx(api, ids["currency"])["asset_id"] == eur
+
+    assert _sync_ok(api, item["id"])["warnings"] == []
+    assert state("plain") == ("-17", "2026-12-05", "Renamed")
+    assert state("edited") == ("-21", "2026-12-06", "edited")
+
+
+def test_allocation_rule_added_during_a_disconnect_stops_the_archiving(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    access_token = "access-sandbox-latrule"
+    fake.register_item(
+        public_token="pub-latrule",
+        access_token=access_token,
+        external_item_id="item-latrule",
+        accounts=[
+            _plaid_account("latrule-1", "Late Rule One"),
+            _plaid_account("latrule-2", "Late Rule Two"),
+        ],
+    )
+    fake.items[access_token]["endpoint_delays"] = {"/item/remove": OVERLAP_DELAY}
+    fake.apply()
+    item = _exchange(api, "pub-latrule")["item"]
+    account_ids = _account_ids(item)
+    fund = _ok(api.post("/api/funds", json={"name": "Late Rule Fund"}))
+    rules_url = f"/api/accounts/{account_ids['latrule-1']}/allocation-rules"
+    rule = {"rule_kind": "remainder", "target_fund_id": fund["id"]}
+    disconnect_url = f"/api/plaid/items/{item['id']}/disconnect"
+
+    def account_statuses() -> list[str]:
+        return [_get_account(api, a)["status"] for a in account_ids.values()]
+
+    with ThreadPoolExecutor() as pool:
+        disconnect = pool.submit(
+            api.post, disconnect_url, json={"archive_accounts": True}
+        )
+        _wait_for_request(fake, "/item/remove", access_token)
+        _ok(api.put(rules_url, json={"rules": [rule]}))
+        assert not disconnect.done(), "The disconnect ended before its overlap"
+        resp = disconnect.result()
+
+    assert resp.status_code == 409, resp.text
+    assert _get_item(api, item["id"])["status"] == "disconnected"
+    assert account_statuses() == ["active", "active"]
+
+    _ok(api.put(rules_url, json={"rules": []}))
+    repeated = _disconnect(api, item["id"], archive_accounts=True)
+    assert {a["account_status"] for a in repeated["accounts"]} == {"archived"}
+    assert account_statuses() == ["archived", "archived"]
+    assert _paths_for(fake, access_token).count("/item/remove") == 1
+
+
+def test_fund_without_a_ticker_can_be_changed_while_connected(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    vti = _get_assets_by_symbol(api)["VTI"][0]["id"]
+    twin = _ok(api.post("/api/assets", json={"name": "Public Twin"}))["id"]
+    access_token = "access-sandbox-trust"
+
+    def holdings(quantity: float, price: float, day: int) -> list[dict[str, Any]]:
+        priced = {
+            "institution_price": price,
+            "institution_price_as_of": f"2026-12-{day}",
+        }
+        return [
+            _plaid_holding("trust-1", "trust-fund", quantity=quantity, **priced),
+            _plaid_holding("trust-1", "trust-ticker", quantity=3.0),
+        ]
+
+    fake.register_item(
+        public_token="pub-trust",
+        access_token=access_token,
+        external_item_id="item-trust",
+        products=["investments"],
+        accounts=[_brokerage("trust-1", "Trust Account")],
+        securities=[
+            _plaid_security("trust-fund", name="Index Trust", plaid_type="mutual fund"),
+            _plaid_security("trust-ticker", name="Ticker Fund", ticker_symbol="TKRF"),
+        ],
+        holdings=holdings(400.0, 25.30, 10),
+    )
+    fake.apply()
+    item = _exchange(api, "pub-trust")["item"]
+    account_id = _account_ids(item)["trust-1"]
+    first = {h["asset"]["name"]: h for h in _get_account(api, account_id)["holdings"]}
+    fund, ticker = first["Index Trust"], first["Ticker Fund"]
+    own = fund["asset"]["id"]
+
+    def rates(asset_id: int) -> list[dict[str, Any]]:
+        resp = api.get(f"/api/assets/{asset_id}/rates")
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    def assert_held(asset_id: int, quantity: str) -> None:
+        now = _holdings_by_id(_get_account(api, account_id))
+        assert set(now) == {fund["id"], ticker["id"]}
+        assert now[fund["id"]]["asset"]["id"] == asset_id
+        assert now[fund["id"]]["quantity"] == quantity
+        assert now[ticker["id"]] == ticker
+
+    vti_rates = rates(vti)
+    assert _set_asset(api, account_id, ticker["id"], vti).status_code == 409
+    taken = _set_asset(api, account_id, fund["id"], ticker["asset"]["id"])
+    assert taken.status_code == 409
+    assert_held(own, "400")
+
+    # Each choice, the original asset included, survives the next sync. Plaid's
+    # price stays with the fund's own asset.
+    for day, (asset_id, quantity, price) in enumerate(
+        ((vti, 410.0, 26.0), (twin, 420.0, 27.0), (own, 430.0, 28.0)), start=11
+    ):
+        _ok(_set_asset(api, account_id, fund["id"], asset_id))
+        fake.items[access_token]["holdings"] = holdings(quantity, price, day)
+        fake.apply()
+        _sync_ok(api, item["id"])
+        assert_held(asset_id, str(int(quantity)))
+        assert rates(own)[0]["rate"] == str(int(price))
+        assert rates(vti) == vti_rates
+        assert rates(twin) == []
+
+    # A ticker that arrives later changes neither the asset nor the user's choice.
+    fake.items[access_token]["securities"][0]["ticker_symbol"] = "TRSTX"
+    fake.apply()
+    _sync_ok(api, item["id"])
+    assert_held(own, "430")
+    _ok(_set_asset(api, account_id, fund["id"], vti))
+    _sync_ok(api, item["id"])
+    assert_held(vti, "430")
+    assert rates(vti) == vti_rates
+
+
+def test_missing_balance_warns_on_each_sync(shared_plaid: PlaidEnv) -> None:
+    api, fake = shared_plaid
+    access_token = "access-sandbox-nobal"
+    fake.register_item(
+        public_token="pub-nobal",
+        access_token=access_token,
+        external_item_id="item-nobal",
+        products=["transactions", "investments"],
+        accounts=[
+            _plaid_account("nobal-never", "Nobal Never", current=None),
+            _plaid_account("nobal-earlier", "Nobal Earlier", current=80.0),
+            _plaid_account("nobal-archived", "Nobal Archived", current=90.0),
+            _brokerage("nobal-positions", "Nobal Positions", current=None),
+        ],
+        securities=[_plaid_security("nobal-sec", ticker_symbol="NOBL")],
+        holdings=[_plaid_holding("nobal-positions", "nobal-sec", quantity=3.0)],
+        sync_pages={"": _tx_page("nobal-1")},
+    )
+    fake.apply()
+    result = _exchange(api, "pub-nobal")
+    warnings = result["sync"]["warnings"]
+    assert len(warnings) == len(_naming(warnings, "Nobal Never")) == 1
+
+    account_ids = _account_ids(result["item"])
+    archived = account_ids["nobal-archived"]
+    _ok(api.patch(f"/api/accounts/{archived}", json={"status": "archived"}))
+    for account in fake.items[access_token]["accounts"]:
+        account["balances"]["current"] = None
+    fake.apply()
+    earlier = _get_account(api, account_ids["nobal-earlier"])
+    for _ in range(2):
+        warnings = _sync_ok(api, result["item"]["id"])["warnings"]
+        assert len(warnings) == 2
+        assert len(_naming(warnings, "Nobal Never")) == 1
+        assert len(_naming(warnings, "Nobal Earlier")) == 1
+    assert _get_account(api, account_ids["nobal-never"])["holdings"] == []
+    assert _get_account(api, earlier["id"])["holdings"] == earlier["holdings"]
+    assert [h["quantity"] for h in earlier["holdings"]] == ["80"]
+
+
+# --- Gaps in the tests of the revision of 2026-12-24 -----------------------
+
+
+def test_holding_shared_with_identified_cash_cannot_be_changed(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    assets = _get_assets_by_symbol(api)
+    usd, eur = assets["USD"][0]["id"], assets["EUR"][0]["id"]
+    access_token = "access-sandbox-joined"
+    unidentified = _plaid_holding(
+        "joined-1", "joined-bare", quantity=30.0, iso_currency_code=None
+    )
+    fake.register_item(
+        public_token="pub-joined",
+        access_token=access_token,
+        external_item_id="item-joined",
+        products=["investments"],
+        accounts=[_brokerage("joined-1", "Joined Brokerage")],
+        securities=[
+            _plaid_security(
+                "joined-bare",
+                name="Joined Sweep",
+                plaid_type="cash",
+                iso_currency_code=None,
+            ),
+            _plaid_security("joined-usd", ticker_symbol="CUR:USD", plaid_type="cash"),
+        ],
+        holdings=[unidentified],
+    )
+    fake.apply()
+    item = _exchange(api, "pub-joined")["item"]
+    account_id = _account_ids(item)["joined-1"]
+    holding = _get_account(api, account_id)["holdings"][0]
+    _ok(_set_asset(api, account_id, holding["id"], usd))
+
+    # Dollars that Plaid does identify now share the holding the user set to USD.
+    fake.items[access_token]["holdings"] = [
+        unidentified,
+        _plaid_holding("joined-1", "joined-usd", quantity=70.0),
+    ]
+    fake.apply()
+    _sync_ok(api, item["id"])
+    shared = _get_account(api, account_id)
+    assert [(h["id"], h["quantity"]) for h in shared["holdings"]] == [
+        (holding["id"], "100")
+    ]
+    assert _set_asset(api, account_id, holding["id"], eur).status_code == 409
+    assert _get_account(api, account_id) == shared
+
+
+def test_moved_transaction_keeps_its_asset_when_a_balance_changes(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    assets = _get_assets_by_symbol(api)
+    usd, eur = assets["USD"][0]["id"], assets["EUR"][0]["id"]
+
+    def tx(name: str, account: str) -> dict[str, Any]:
+        return _plaid_tx(
+            f"moved-{name}", account, merchant_name=name, iso_currency_code=None
+        )
+
+    access_token = "access-sandbox-moved"
+    fake.register_item(
+        public_token="pub-moved",
+        access_token=access_token,
+        external_item_id="item-moved",
+        accounts=[
+            _plaid_account(f"moved-{n}", f"Moved {n}", iso_currency_code=None)
+            for n in (1, 2)
+        ],
+        sync_pages={
+            "": _tx_page(
+                "moved-c1",
+                added=[
+                    tx("to-second", "moved-1"),
+                    tx("to-first", "moved-2"),
+                    tx("first", "moved-1"),
+                    tx("second", "moved-2"),
+                ],
+            )
+        },
+    )
+    fake.apply()
+    item = _exchange(api, "pub-moved")["item"]
+    first, second = (_account_ids(item)[f"moved-{n}"] for n in (1, 2))
+    ids = _ids_by_payee(api, first, second)
+    unknown = _get_unknown_asset(api)["id"]
+    for name, account_id in (("to-second", second), ("to-first", first)):
+        _ok(
+            api.patch(f"/api/transactions/{ids[name]}", json={"account_id": account_id})
+        )
+
+    def asset_ids() -> dict[str, int]:
+        return {name: _get_tx(api, tx_id)["asset_id"] for name, tx_id in ids.items()}
+
+    # The user picks one balance's asset, and Plaid then identifies the other.
+    holding = _get_account(api, first)["holdings"][0]
+    _ok(_set_asset(api, first, holding["id"], usd))
+    expected = {"to-second": unknown, "to-first": unknown, "second": unknown}
+    assert asset_ids() == expected | {"first": usd}
+    fake.items[access_token]["accounts"][1]["balances"]["iso_currency_code"] = "EUR"
+    fake.apply()
+    _sync_ok(api, item["id"])
+    assert asset_ids() == expected | {"first": usd, "second": eur}
+
+
+def test_security_keeps_its_asset_when_its_ticker_changes(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    access_token = "access-sandbox-renamed"
+    fake.register_item(
+        public_token="pub-renamed",
+        access_token=access_token,
+        external_item_id="item-renamed",
+        products=["investments"],
+        accounts=[_brokerage("renamed-1", "Renamed Brokerage")],
+        securities=[_plaid_security("renamed-sec", ticker_symbol="OLDT")],
+        holdings=[_plaid_holding("renamed-1", "renamed-sec", quantity=5.0)],
+    )
+    fake.apply()
+    item = _exchange(api, "pub-renamed")["item"]
+    account_id = _account_ids(item)["renamed-1"]
+    before = _get_account(api, account_id)["holdings"]
+    assert [(h["asset"]["symbol"], h["quantity"]) for h in before] == [("OLDT", "5")]
+
+    fake.items[access_token]["securities"][0]["ticker_symbol"] = "NEWT"
+    fake.apply()
+    _sync_ok(api, item["id"])
+    assert _get_account(api, account_id)["holdings"] == before
+
+
+def test_failed_sync_during_a_disconnect_leaves_no_error_behind(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+    public_token, access_token = _register_bank(
+        fake,
+        "late-error",
+        endpoint_errors={"/accounts/get": _plaid_error("INTERNAL", status=500)},
+    )
+    fake.items[access_token]["endpoint_delays"] = {"/item/remove": OVERLAP_DELAY}
+    fake.apply()
+    item_id = _exchange(api, public_token, initial_sync=False)["item"]["id"]
+
+    with ThreadPoolExecutor() as pool:
+        disconnect = pool.submit(_disconnect, api, item_id)
+        _wait_for_request(fake, "/item/remove", access_token)
+        failed = api.post(f"/api/plaid/items/{item_id}/sync", json={})
+        assert failed.status_code == 502, failed.text
+        assert _get_item(api, item_id)["status"] == "error"
+        assert not disconnect.done(), "The disconnect ended before its overlap"
+        disconnect.result()
+
+    item = _get_item(api, item_id)
+    assert item["status"] == "disconnected"
+    assert (item["error_code"], item["error_message"]) == (None, None)
