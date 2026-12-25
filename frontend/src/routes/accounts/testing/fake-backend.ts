@@ -152,6 +152,8 @@ export class FakeBackend {
 	/** How many requests are waiting for an answer. */
 	pending = 0;
 
+	/** Requests waiting for `answerByHand`, or null when they are answered as they come. */
+	private waiting: { request: string; release: () => void }[] | null = null;
 	private failures: Failure[] = [];
 	private held: { method: string; path: RegExp; released: Promise<void> }[] = [];
 	// Ids of different things never overlap, so using one for another can't go unnoticed.
@@ -250,6 +252,21 @@ export class FakeBackend {
 		return release;
 	}
 
+	/** Answers nothing until told to. `answer` answers what was asked for so far, and says what. */
+	answerByHand(): { answer: () => string[]; stop: () => void } {
+		this.waiting = [];
+		const answer = () => {
+			const answered = this.waiting?.splice(0) ?? [];
+			for (const { release } of answered) release();
+			return answered.map(({ request }) => request);
+		};
+		const stop = () => {
+			answer();
+			this.waiting = null;
+		};
+		return { answer, stop };
+	}
+
 	quantityOf(account: StoredAccount, asset: Asset): string | undefined {
 		const holding = account.holdings.find((h) => h.asset.id === asset.id);
 		return holding && (newestFirst(holding.snapshots)[0]?.quantity ?? '0');
@@ -287,6 +304,10 @@ export class FakeBackend {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		for (const { method: heldMethod, path, released } of this.held) {
 			if (heldMethod === method && path.test(pathname)) await released;
+		}
+		if (this.waiting) {
+			const request = `${method} ${pathname}${search}`;
+			await new Promise<void>((release) => this.waiting!.push({ request, release }));
 		}
 		if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError');
 		if (this.offline) throw new TypeError('Failed to fetch');

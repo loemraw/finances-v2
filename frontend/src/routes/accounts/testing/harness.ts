@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import type { Component } from 'svelte';
+import { tick, type Component } from 'svelte';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { FakeBackend } from './fake-backend';
 import * as kit from './fake-kit.svelte';
+import Host from './Host.svelte';
 
 /**
  * Renders the real pages with only HTTP and SvelteKit's own modules faked.
@@ -13,7 +14,10 @@ import * as kit from './fake-kit.svelte';
 process.env.TZ = 'America/New_York';
 export const NOW = '2026-12-25T02:30:00Z';
 
-vi.mock('$app/state', async () => ({ page: (await import('./fake-kit.svelte')).page }));
+vi.mock('$app/state', async () => {
+	const { navigating, page } = await import('./fake-kit.svelte');
+	return { navigating, page };
+});
 vi.mock('$app/navigation', async () => ({ goto: (await import('./fake-kit.svelte')).goto }));
 
 /** A browser resolves relative addresses and has its own kind of abort signal; Node does neither. */
@@ -35,7 +39,13 @@ export const destinations = kit.destinations;
 // The API client keeps the `fetch` and `Request` it finds when it is first imported, which is
 // why the pages are only imported by `open`.
 globalThis.Request = BrowserRequest;
-globalThis.fetch = (input, init) => backend.fetch(input, init);
+globalThis.fetch = (input, init) => {
+	if (loading) backend.mistakes.push('`load` asked for something without the `fetch` it was given');
+	return backend.fetch(input, init);
+};
+
+/** Whether a `load` is running while no page is open that could ask for anything itself. */
+let loading = false;
 
 const pages = {
 	list: () => import('../+page.svelte'),
@@ -44,6 +54,11 @@ const pages = {
 	edit: () => import('../[id]/edit/+page.svelte')
 };
 
+type Data = Record<string, unknown>;
+type Load = (event: object) => Promise<Data> | Data;
+const loads = import.meta.glob<{ load: Load }>('../**/+page.ts');
+const folders = { list: '..', new: '../new', account: '../[id]', edit: '../[id]/edit' };
+
 function pageAt(path: string): keyof typeof pages {
 	const [, , id, action] = path.split('?')[0]!.split('/');
 	if (id === undefined) return 'list';
@@ -51,11 +66,16 @@ function pageAt(path: string): keyof typeof pages {
 	return action === 'edit' ? 'edit' : 'account';
 }
 
+/** The page that is open, and how to close it. */
+let shown: { name: keyof typeof pages; close: () => void } | null = null;
+
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
 	expect(new Date().getDate(), 'the tests run in New York time').toBe(24);
 	backend = new FakeBackend();
 	destinations.length = 0;
+	shown = null;
+	loading = false;
 });
 
 afterEach(async () => {
@@ -64,11 +84,67 @@ afterEach(async () => {
 	expect(backend.mistakes, 'requests the backend has no answer for').toEqual([]);
 });
 
-export async function open(path: string): Promise<void> {
-	kit.visit(path);
-	const { default: Page } = await pages[pageAt(path)]();
-	render(Page as Component);
+/** Runs the `load` for an address with the only things it may use. */
+async function dataFor(path: string): Promise<Data> {
+	const module = await loads[`${folders[pageAt(path)]}/+page.ts`]?.();
+	if (!module) return {};
+	const url = new URL(path, window.location.href);
+	const event = {
+		params: kit.routeOf(url).params,
+		url,
+		fetch: (input: RequestInfo | URL, init?: RequestInit) => backend.fetch(input, init)
+	};
+	const strict = new Proxy(event, {
+		get(target, name) {
+			if (name in target) return target[name as keyof typeof event];
+			backend.mistakes.push(`\`load\` used \`${String(name)}\` from its event`);
+		}
+	});
+	loading = shown === null;
+	try {
+		return await module.load(strict);
+	} finally {
+		loading = false;
+	}
 }
+
+/**
+ * Loads what is at an address, as SvelteKit does when a link to it is followed. The page that is
+ * open stays as it is until the returned function is called. That shows the new one, or gives
+ * the new data to the one that is open when it is the same page at another address.
+ */
+export async function prepare(path: string): Promise<() => Promise<void>> {
+	const name = pageAt(path);
+	const { default: Page } = await pages[name]();
+	const data = await dataFor(path);
+	return async () => {
+		if (shown?.name !== name) {
+			close();
+			kit.visit(path, data);
+			const { unmount } = render(Host, {
+				props: { Page: Page as unknown as Component<{ data: Data }> }
+			});
+			shown = { name, close: unmount };
+		} else {
+			kit.visit(path, data);
+		}
+		await tick();
+	};
+}
+
+/** Leaves the page that is open, for none. */
+export function close(): void {
+	shown?.close();
+	shown = null;
+}
+
+/** Goes to an address, and waits until it is shown. */
+export async function open(path: string): Promise<void> {
+	const show = await prepare(path);
+	await show();
+}
+
+kit.move.within = open;
 
 /** Lets anything already under way finish, before checking that nothing more happened. */
 export async function settle(): Promise<void> {
