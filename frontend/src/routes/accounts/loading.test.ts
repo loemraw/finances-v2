@@ -257,6 +257,22 @@ describe('choosing another holding in the history', () => {
 		expect(table('History')).not.toHaveTextContent('Bond note');
 	});
 
+	it('allows no old entry to be deleted until the new ones arrive', async () => {
+		const { pickOption, hold } = await openThree();
+		const name = 'Delete entry for Dec 15, 2026';
+		expect(screen.getByRole('button', { name })).toBeEnabled();
+		const release = hold(1);
+
+		await pickOption(/Coin|BTC/);
+		await settle();
+		expect(table('History')).toHaveTextContent('Bond note');
+		expect(screen.getByRole('button', { name })).toBeDisabled();
+
+		release();
+		await waitFor(() => expect(table('History')).toHaveTextContent('Coin note'));
+		await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled());
+	});
+
 	it('ends with the one chosen last, whichever arrives last', async () => {
 		const { pickOption, hold } = await openThree();
 		const release = hold(1);

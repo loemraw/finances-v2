@@ -252,6 +252,11 @@ export class FakeBackend {
 		return release;
 	}
 
+	/** Lets new requests through again, while those that `hold` keeps waiting go on waiting. */
+	holdNoMore(): void {
+		this.held = [];
+	}
+
 	/** Answers nothing until told to. `answer` answers what was asked for so far, and says what. */
 	answerByHand(): { answer: () => string[]; stop: () => void } {
 		this.waiting = [];

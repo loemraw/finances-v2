@@ -1,5 +1,6 @@
 /** Stand-ins for the two SvelteKit modules the app uses: `$app/state` and `$app/navigation`. */
 
+import { tick } from 'svelte';
 import { SvelteURL } from 'svelte/reactivity';
 
 const ORIGIN = 'http://localhost:3000';
@@ -68,17 +69,41 @@ class FakeNavigating implements Move {
 			delta: null,
 			complete
 		};
+		const mine = this.move;
 		return () => {
-			this.move = null;
+			if (this.move === mine) this.move = null;
 			end();
 		};
+	}
+
+	/** Forgets a move that never arrived. */
+	reset(): void {
+		this.move = null;
 	}
 }
 
 export const navigating = new FakeNavigating();
 
-/** How to load and show another address of the page that is open. The harness knows how. */
-export const move = { within: async (path: string): Promise<void> => visit(path) };
+/**
+ * How to load and show another address of the page that is open, and how to load the one it is at.
+ * The harness knows how.
+ */
+export const move = {
+	within: async (path: string): Promise<void> => visit(path),
+	load: async (path: string): Promise<Record<string, unknown>> => ({ path })
+};
+
+let latest: object;
+
+/**
+ * Starts a move or a reload, and returns whether it is still the latest. As in SvelteKit, one that
+ * no longer is changes nothing: a page that reloads or goes somewhere cancels a move under way.
+ */
+export function begin(): () => boolean {
+	const mine = {};
+	latest = mine;
+	return () => latest === mine;
+}
 
 /** Every place a page asked to go, in order. */
 export const destinations: string[] = [];
@@ -106,5 +131,15 @@ export function visitNowhere(path: string): void {
 export async function goto(target: string | URL): Promise<void> {
 	const url = new SvelteURL(target, page.url);
 	destinations.push(url.pathname + url.search);
+	begin();
 	if (routeOf(url).id === routeOf(page.url).id) await move.within(url.pathname + url.search);
+}
+
+/** Runs `load` again for the address the app is at, and gives the page what it returns. */
+export async function invalidateAll(): Promise<void> {
+	const isLatest = begin();
+	const data = await move.load(page.url.pathname + page.url.search);
+	if (!isLatest()) return;
+	page.data = data;
+	await tick();
 }

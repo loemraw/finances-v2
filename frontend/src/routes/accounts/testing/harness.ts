@@ -18,7 +18,10 @@ vi.mock('$app/state', async () => {
 	const { navigating, page } = await import('./fake-kit.svelte');
 	return { navigating, page };
 });
-vi.mock('$app/navigation', async () => ({ goto: (await import('./fake-kit.svelte')).goto }));
+vi.mock('$app/navigation', async () => {
+	const { goto, invalidateAll } = await import('./fake-kit.svelte');
+	return { goto, invalidateAll };
+});
 
 /** A browser resolves relative addresses and has its own kind of abort signal; Node does neither. */
 const NodeRequest = globalThis.Request;
@@ -35,6 +38,9 @@ export let backend = new FakeBackend();
 
 /** Where the pages asked to go. */
 export const destinations = kit.destinations;
+
+/** The address of the page that is open. */
+export const address = () => kit.page.url.pathname + kit.page.url.search;
 
 // The API client keeps the `fetch` and `Request` it finds when it is first imported, which is
 // why the pages are only imported by `open`.
@@ -74,6 +80,7 @@ beforeEach(() => {
 	expect(new Date().getDate(), 'the tests run in New York time').toBe(24);
 	backend = new FakeBackend();
 	destinations.length = 0;
+	kit.navigating.reset();
 	shown = null;
 	loading = false;
 });
@@ -111,13 +118,17 @@ async function dataFor(path: string): Promise<Data> {
 /**
  * Loads what is at an address, as SvelteKit does when a link to it is followed. The page that is
  * open stays as it is until the returned function is called. That shows the new one, or gives
- * the new data to the one that is open when it is the same page at another address.
+ * the new data to the one that is open when it is the same page at another address. It does
+ * nothing if a page has reloaded or gone somewhere else by then, because that cancels the move.
  */
 export async function prepare(path: string): Promise<() => Promise<void>> {
+	const isLatest = kit.begin();
+	const arrive = shown ? kit.navigating.start(path) : () => {};
 	const name = pageAt(path);
 	const { default: Page } = await pages[name]();
 	const data = await dataFor(path);
 	return async () => {
+		if (!isLatest()) return;
 		if (shown?.name !== name) {
 			close();
 			kit.visit(path, data);
@@ -128,6 +139,8 @@ export async function prepare(path: string): Promise<() => Promise<void>> {
 		} else {
 			kit.visit(path, data);
 		}
+		await tick();
+		arrive();
 		await tick();
 	};
 }
@@ -145,6 +158,7 @@ export async function open(path: string): Promise<void> {
 }
 
 kit.move.within = open;
+kit.move.load = dataFor;
 
 /** Lets anything already under way finish, before checking that nothing more happened. */
 export async function settle(): Promise<void> {

@@ -838,6 +838,42 @@ describe('updating a holding', () => {
 		]);
 	});
 
+	it.each([
+		{ form: 'Update VTI', first: 'Quantity', open: () => press('Update VTI') },
+		{ form: 'Add holding', first: "What's in it?", open: () => press('Add holding') }
+	])('puts the focus in the first field of $form', async ({ form, first, open }) => {
+		await openVti();
+		await press('Cancel');
+		await waitFor(() => expect(screen.queryByRole('form')).toBeNull());
+
+		await open();
+
+		const opened = await screen.findByRole('form', { name: form });
+		await waitFor(() => expect(field(first, opened)).toHaveFocus());
+		await settle();
+		expect(field(first, opened)).toHaveFocus();
+	});
+
+	it.each([
+		{ what: 'the quantity', holding: 0, name: 'VTI', focused: 'Quantity' },
+		{ what: 'the price if it has none', holding: 1, name: 'EUR', focused: 'Price of one (USD)' }
+	])('puts the focus on $what from a link to the form', async ({ holding, name, focused }) => {
+		backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		backend.addRate(etf, '295', DEC_15);
+		const account = backend.addAccount({ name: 'Brokerage' }, [
+			[etf, [DEC_15, '42.1']],
+			[backend.addAsset('Euro', 'EUR'), [DEC_15, '100']]
+		]);
+
+		await open(`/accounts/${account.id}?holding=${account.holdings[holding]!.id}`);
+
+		const form = await screen.findByRole('form', { name: `Update ${name}` });
+		await waitFor(() => expect(field(focused, form)).toHaveFocus());
+		await settle();
+		expect(field(focused, form)).toHaveFocus();
+	});
+
 	it.each(['Cancel', 'Save'])('takes the focus, and gives it back on "%s"', async (close) => {
 		const { form } = await openVti();
 		await waitFor(() => expect(form).toContainElement(document.activeElement as HTMLElement));
