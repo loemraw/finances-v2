@@ -84,6 +84,8 @@ def upsert_setting(
     if existing is not None and existing.value == next_value:
         return SettingOut(key=clean_key, value=next_value)
     with ledger_commit(session, actor=actor, reason=reason, metadata={"setting_key": clean_key}):
+        # Another request may have created the setting since the check above.
+        existing = session.get(AppSetting, clean_key, populate_existing=True)
         if existing is None:
             session.add(AppSetting(key=clean_key, value=next_value))
         else:

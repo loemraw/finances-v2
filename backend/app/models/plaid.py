@@ -93,7 +93,12 @@ class PlaidAccount(Base):
 
 
 class PlaidSecurity(Base):
-    """Many-to-one mapping from a Plaid security_id to a universal asset."""
+    """Many-to-one mapping from a Plaid security_id to a universal asset.
+
+    `own_asset_id` is the asset made for this security alone because Plaid sent nothing that
+    identifies it. It stays set if Plaid identifies the security later. `asset_id` is null for a
+    cash security that only its holdings give a currency.
+    """
 
     __tablename__ = "plaid_security"
     __table_args__ = (
@@ -102,11 +107,16 @@ class PlaidSecurity(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     external_security_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    asset_id: Mapped[int] = mapped_column(
+    asset_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("asset.id", name="fk_plaid_security_asset_id"),
-        nullable=False,
+        nullable=True,
         index=True,
+    )
+    own_asset_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("asset.id", name="fk_plaid_security_own_asset_id"),
+        nullable=True,
     )
     ticker_symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
     name: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -154,6 +164,8 @@ class PlaidHolding(Base):
         nullable=False,
         index=True,
     )
+    iso_currency_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    unofficial_currency_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
