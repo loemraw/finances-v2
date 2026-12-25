@@ -376,7 +376,7 @@
 		</div>
 	{/if}
 
-	{#if valuation}
+	{#if valuation && account.holdings.length > 0}
 		<Figure
 			label="Value"
 			value={noPrice ? 'No price' : money(valuation.valued_total)}
