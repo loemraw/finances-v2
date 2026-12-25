@@ -11,7 +11,7 @@
 	import {
 		hasNoPrice,
 		isZero,
-		leftOut,
+		namesOf,
 		loadAssets,
 		loadPrices,
 		loadSnapshots,
@@ -44,12 +44,23 @@
 		pastDebts: Set<number>;
 	}
 
+	interface Status {
+		at: 'holdings' | 'history';
+		/** What was saved, or null if the open form says it. */
+		text: (() => string) | null;
+		/** What to say instead while the page is stale. */
+		stale: string;
+	}
+
 	let loaded = $state.raw<Loaded | null>(null);
 	let needsCurrency = $state(false);
 	let notFound = $state(false);
 	let loadError = $state<string | null>(null);
 	let actionError = $state<string | null>(null);
-	let status = $state<{ at: 'holdings' | 'history'; text: string } | null>(null);
+	let status = $state.raw<Status | null>(null);
+	/** The load after a save failed, so the page may still show the figures from before it. */
+	let isStale = $state(false);
+	let isAfterSave = $state(false);
 	let openForm = $state.raw<
 		{ kind: 'update'; holdingId: number; startOnPrice: boolean } | { kind: 'add' } | null
 	>(null);
@@ -127,6 +138,7 @@
 			if (thisLoad !== latestLoad) {
 				return;
 			}
+			isStale = false;
 			needsCurrency = next === null;
 			notFound = next !== null && id === null;
 			loaded = next !== null && 'account' in next ? next : null;
@@ -140,6 +152,8 @@
 			}
 			if (err instanceof ApiError && err.status === 404) {
 				notFound = true;
+			} else if (isAfterSave) {
+				isStale = true;
 			} else {
 				loadError = reasonFor(err);
 			}
@@ -161,13 +175,14 @@
 	/** Load an account from scratch, and open the form its address asks for. */
 	async function start() {
 		loaded = null;
-		needsCurrency = notFound = showEmpty = busy = false;
+		needsCurrency = notFound = showEmpty = busy = isStale = isAfterSave = false;
 		openForm = draft = status = actionError = historyHoldingId = null;
 		await load();
 		const asked = parseId(page.url.searchParams.get('holding') ?? undefined);
 		const holding = account?.holdings.find((h) => h.id === asked);
 		if (holding && !isArchived) {
 			const hasPrice = valuationOf(holding)?.rate != null;
+			historyHoldingId = holding.id;
 			openForm = { kind: 'update', holdingId: holding.id, startOnPrice: !hasPrice };
 		}
 	}
@@ -180,23 +195,48 @@
 			?.focus();
 	}
 
-	function toggleUpdate(holding: Holding) {
+	/** Forget the last result, unless the page still shows figures from before it. */
+	function clearStatus() {
+		isAfterSave = false;
+		if (!isStale) {
+			status = null;
+		}
+	}
+
+	/** Refresh the page after a save, and say what was saved. */
+	async function report(result: Status) {
+		isAfterSave = true;
+		await load();
+		status = result;
+	}
+
+	async function refreshAgain() {
+		isAfterSave = true;
+		await load();
+		if (!isStale) {
+			// The button that was pressed is gone.
+			await focusOn('[data-result]', 'form :is(input, select)');
+		}
+	}
+
+	function openUpdate(holding: Holding) {
 		if (updating?.id === holding.id) {
-			void closeForm();
+			void focusOn('form input');
 			return;
 		}
-		status = null;
+		clearStatus();
+		historyHoldingId = holding.id;
 		openForm = { kind: 'update', holdingId: holding.id, startOnPrice: false };
 	}
 
-	function toggleAdd() {
+	function openAdd() {
 		if (openForm?.kind === 'add') {
-			void closeForm();
+			void focusOn('form select');
 		} else if (loaded) {
 			const held = new Set(loaded.account.holdings.map((h) => h.asset.id));
 			const assets = loaded.assets.filter((asset) => !held.has(asset.id));
 			draft = new HoldingDraft(loaded.currency, assets, loaded.prices);
-			status = null;
+			clearStatus();
 			openForm = { kind: 'add' };
 		}
 	}
@@ -218,40 +258,63 @@
 		holding: Holding,
 		saved: { snapshot: Snapshot | null; rate: AssetRate | null }
 	) {
-		historyHoldingId = holding.id;
-		await load();
-		const current = account?.holdings.find((h) => h.id === holding.id) ?? holding;
-		const sentences = [
-			`Saved for ${formatDate(saved.snapshot?.as_of ?? saved.rate?.as_of ?? new Date().toISOString())}.`
-		];
+		const savedFor = `Saved for ${formatDate(saved.snapshot?.as_of ?? saved.rate?.as_of ?? new Date().toISOString())}`;
 		const stays = (
 			what: string,
 			asOf: string | null | undefined,
 			savedAsOf: string | undefined
-		) => {
-			if (asOf && savedAsOf && Date.parse(asOf) > Date.parse(savedAsOf)) {
-				sentences.push(`The newer ${what} from ${formatDate(asOf)} stays current.`);
-			}
-		};
-		stays('quantity', current.as_of, saved.snapshot?.as_of);
-		stays('price', valuationOf(current)?.rate_as_of, saved.rate?.as_of);
-		status = { at: 'holdings', text: sentences.join(' ') };
+		): string[] =>
+			asOf && savedAsOf && Date.parse(asOf) > Date.parse(savedAsOf)
+				? [`The newer ${what} from ${formatDate(asOf)} stays current.`]
+				: [];
+		historyHoldingId = holding.id;
+		await report({
+			at: 'holdings',
+			text: () => {
+				const current = account?.holdings.find((h) => h.id === holding.id) ?? holding;
+				return [
+					`${savedFor}.`,
+					...stays('quantity', current.as_of, saved.snapshot?.as_of),
+					...stays('price', valuationOf(current)?.rate_as_of, saved.rate?.as_of)
+				].join(' ');
+			},
+			stale: `${savedFor}, but the page couldn't refresh.`
+		});
 		await closeForm();
 	}
 
 	async function finishAdd(holding: Holding) {
-		historyHoldingId = holding.id;
-		await load();
-		status = { at: 'holdings', text: `Added ${shortName(holding.asset)}.` };
+		const name = shortName(holding.asset);
+		await report({
+			at: 'holdings',
+			text: () => `Added ${name}.`,
+			stale: `Saved. ${name} was added, but the page couldn't refresh.`
+		});
+		if (account?.holdings.some((h) => h.id === holding.id)) {
+			historyHoldingId = holding.id;
+		}
 		draft = null;
 		await closeForm();
+	}
+
+	/** Part of what the open form saves was stored. The form says which part. */
+	function finishPart(): Promise<void> {
+		return report({
+			at: 'holdings',
+			text: null,
+			stale: "Part of this was saved, but the page couldn't refresh."
+		});
 	}
 
 	async function finishDelete(snapshot: Snapshot) {
 		// An open form would still show the figure from before.
 		openForm = null;
-		await load();
-		status = { at: 'history', text: `Deleted the entry for ${formatDate(snapshot.as_of)}.` };
+		const date = formatDate(snapshot.as_of);
+		await report({
+			at: 'history',
+			text: () => `Deleted the entry for ${date}.`,
+			stale: `Saved. The entry for ${date} was deleted, but the page couldn't refresh.`
+		});
 	}
 
 	async function unarchive() {
@@ -262,7 +325,7 @@
 		busy = true;
 		actionError = null;
 		try {
-			await unwrap(
+			const active = await unwrap(
 				api.PATCH('/api/accounts/{account_id}', {
 					params: { path: { account_id: id } },
 					body: { status: 'active', reason: 'Unarchive account' }
@@ -271,9 +334,15 @@
 			if (account?.id !== id) {
 				return;
 			}
-			await load();
+			await report({
+				at: 'holdings',
+				text: () => 'This account is no longer archived.',
+				stale: "Saved. This account is no longer archived, but the page couldn't refresh."
+			});
+			if (isStale && loaded) {
+				loaded = { ...loaded, account: active };
+			}
 			busy = false;
-			status = { at: 'holdings', text: 'This account is no longer archived.' };
 			await focusOn('[data-add-holding]');
 		} catch (err) {
 			if (account?.id === id) {
@@ -290,12 +359,30 @@
 	});
 </script>
 
+{#snippet result(at: Status['at'])}
+	{#if status?.at === at && (isStale || status.text)}
+		<div class={at === 'holdings' ? 'ui-section' : undefined} tabindex="-1" data-result>
+			<Notice tone="status">
+				{#if isStale}
+					<div class="ui-stack ui-stack--sm">
+						<p>{status.stale} The figures shown may be from before.</p>
+						<div><Button disabled={busy} onclick={refreshAgain}>Try again</Button></div>
+					</div>
+				{:else}
+					{status.text?.()}
+				{/if}
+			</Notice>
+		</div>
+	{/if}
+{/snippet}
+
 {#if notFound}
 	<AccountNotFound />
 {:else if needsCurrency && !loadError}
 	<CurrencySetup onsaved={start} />
 {:else if !loaded || !account}
 	{#if loadError}
+		<PageHeader title="Account" back={{ label: 'All accounts', href: '/accounts' }} />
 		<LoadProblem reason={loadError} onretry={start} />
 	{:else}
 		<p class="ui-loading">Loading…</p>
@@ -315,7 +402,7 @@
 						data-add-holding
 						disabled={busy}
 						aria-expanded={openForm?.kind === 'add' ? 'true' : undefined}
-						onclick={toggleAdd}
+						onclick={openAdd}
 					>
 						Add holding
 					</Button>
@@ -342,12 +429,6 @@
 			</div>
 		{/if}
 
-		{#if loadError}
-			<div class="ui-section">
-				<LoadProblem reason={loadError} disabled={busy} onretry={load} />
-			</div>
-		{/if}
-
 		{#if valuation}
 			<Figure
 				label="Value"
@@ -355,19 +436,23 @@
 				tone={noPrice ? 'warning' : 'neutral'}
 			>
 				{#if !valuation.is_valuation_complete}
-					{@const names = leftOut(valuation, [account])}
-					<p>
-						Leaves out {formatList(names)}, because {names.length === 1 ? 'it has' : 'they have'} no price.
-					</p>
+					{@const unpriced = namesOf(valuation.missing_rate_asset_ids, [account])}
+					{@const unknown = namesOf(valuation.unknown_asset_ids, [account])}
+					{#if unpriced.length > 0}
+						<p>
+							Leaves out {formatList(unpriced)}, because {unpriced.length === 1
+								? 'it has'
+								: 'they have'} no price.
+						</p>
+					{/if}
+					{#if unknown.length > 0}
+						<p>Leaves out {formatList(unknown)}, because its currency isn't known.</p>
+					{/if}
 				{/if}
 			</Figure>
 		{/if}
 
-		{#if status?.at === 'holdings'}
-			<div class="ui-section">
-				<Notice tone="status">{status.text}</Notice>
-			</div>
-		{/if}
+		{@render result('holdings')}
 
 		{#if account.holdings.length === 0}
 			<p>Nothing in this account yet.</p>
@@ -394,10 +479,14 @@
 									<span class="ui-table__aside">{holding.asset.symbol}</span>
 								{/if}
 							</th>
-							<td class="ui-table__number" data-fold="detail">
+							<td
+								class="ui-table__number ui-table__quantity"
+								data-fold="detail"
+								data-unit={holding.asset.symbol}
+							>
 								{formatQuantity(holding.quantity)}
 							</td>
-							{#if isCurrency}
+							{#if isCurrency || (valued?.rate == null && isZero(holding.quantity))}
 								<td class="ui-table__number" data-fold="hide"></td>
 							{:else if valued?.rate != null}
 								<td class="ui-table__number ui-table__price" data-fold="detail">
@@ -414,7 +503,7 @@
 							{#if valued?.value != null}
 								<td class="ui-table__number" data-fold="figure">{money(valued.value)}</td>
 							{:else}
-								<td class="ui-table__number" data-fold="hide"></td>
+								<td class="ui-table__number" data-fold="hide">—</td>
 							{/if}
 							<td class="ui-table__action" data-fold="action">
 								{#if !isArchived}
@@ -423,7 +512,7 @@
 										aria-expanded={updating?.id === holding.id ? 'true' : undefined}
 										data-update={holding.id}
 										disabled={busy}
-										onclick={() => toggleUpdate(holding)}
+										onclick={() => openUpdate(holding)}
 									>
 										Update
 									</Button>
@@ -444,7 +533,7 @@
 					initialSide={sideOf(updating)}
 					startOnPrice={openForm.startOnPrice}
 					bind:busy
-					onpartlysaved={load}
+					onpartlysaved={finishPart}
 					onsaved={(saved) => updating && finishUpdate(updating, saved)}
 					oncancel={closeForm}
 				/>
@@ -454,7 +543,7 @@
 				accountId={account.id}
 				{draft}
 				bind:busy
-				onpartlysaved={load}
+				onpartlysaved={finishPart}
 				onsaved={finishAdd}
 				oncancel={closeForm}
 			/>
@@ -478,10 +567,13 @@
 				{account}
 				bind:holdingId={historyHoldingId}
 				bind:busy
-				status={status?.at === 'history' ? status.text : null}
-				onclearstatus={() => (status = null)}
+				{isAfterSave}
+				onclearstatus={clearStatus}
+				onstale={() => (isStale = true)}
 				ondeleted={finishDelete}
-			/>
+			>
+				{#snippet notice()}{@render result('history')}{/snippet}
+			</History>
 		{/if}
 	</div>
 {/if}

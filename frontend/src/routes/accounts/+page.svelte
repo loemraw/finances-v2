@@ -117,7 +117,9 @@
 {#snippet accountRow({ account, valuation }: Row, bank: string | null)}
 	<tr>
 		<th scope="row" data-fold="main">
-			<a href="/accounts/{account.id}">{account.name}</a>
+			<a href="/accounts/{account.id}" data-short={account.name.length <= 10 ? 'true' : undefined}
+				>{account.name}</a
+			>
 			{#if bank}<span class="ui-table__aside">{bank}</span>{/if}
 			{#if account.mask}<span class="ui-table__aside">{account.mask}</span>{/if}
 		</th>

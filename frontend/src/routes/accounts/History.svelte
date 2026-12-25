@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { formatDate, formatQuantity } from '$lib/format';
 	import { Button, Notice, SelectField, Table } from '$lib/ui';
@@ -12,24 +12,32 @@
 		/** Reloaded by the page after every change, which reloads the history too. */
 		account: Account;
 		holdingId: number;
-		status: string | null;
+		/** The result of a delete. */
+		notice: Snippet;
+		/** Reloading after a save, which must not look like the save failed. */
+		isAfterSave: boolean;
 		/** Whether anything on the page is being saved. */
 		busy: boolean;
 		onclearstatus: () => void;
+		/** The reload after a save failed, which the page reports with the save. */
+		onstale: () => void;
 		ondeleted: (snapshot: Snapshot) => Promise<void>;
 	}
 
 	let {
 		account,
 		holdingId = $bindable(),
-		status,
+		notice,
+		isAfterSave,
 		busy = $bindable(),
 		onclearstatus,
+		onstale,
 		ondeleted
 	}: Props = $props();
 
 	let snapshots = $state.raw<Snapshot[] | null>(null);
 	let loadError = $state<string | null>(null);
+	let isMissing = $state(false);
 	let confirmingId = $state<number | null>(null);
 	let deleteError = $state<string | null>(null);
 	let section: HTMLElement | undefined = $state();
@@ -39,6 +47,7 @@
 	let latestLoad = 0;
 
 	const isArchived = $derived(account.status === 'archived');
+	const unit = $derived(account.holdings.find((h) => h.id === holdingId)?.asset.symbol);
 	const options = $derived(
 		account.holdings.map((holding) => ({
 			value: String(holding.id),
@@ -55,13 +64,20 @@
 		}
 		shownHoldingId = holdingId;
 		loadError = null;
+		isMissing = false;
 		try {
 			const loaded = await loadSnapshots(account.id, holdingId, LIMIT);
 			if (thisLoad === latestLoad) {
 				snapshots = loaded;
 			}
 		} catch (err) {
-			if (thisLoad === latestLoad) {
+			if (thisLoad !== latestLoad) {
+				return;
+			}
+			if (isAfterSave) {
+				isMissing = snapshots === null;
+				onstale();
+			} else {
 				snapshots = null;
 				loadError = reasonFor(err);
 			}
@@ -146,11 +162,11 @@
 			/>
 		{/if}
 	</div>
-	{#if status}
-		<Notice tone="status">{status}</Notice>
-	{/if}
+	{@render notice()}
 	{#if loadError}
 		<LoadProblem reason={loadError} disabled={busy} onretry={load} />
+	{:else if isMissing}
+		<p>The history couldn't be loaded.</p>
 	{:else if snapshots === null}
 		<p class="ui-loading">Loading…</p>
 	{:else if snapshots.length === 0}
@@ -199,7 +215,8 @@
 									data-confirm
 								>
 									<p id="confirm-{snapshot.id}">
-										Delete the entry for {date}?
+										Delete the entry of {formatQuantity(snapshot.quantity)}{unit ? ` ${unit}` : ''} for
+										{date}?
 										{#if index === 0}
 											It is the current quantity, which goes back to {formatQuantity(
 												snapshots[1]?.quantity ?? '0'
