@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Operational guide for working in `finances-v2`.
+Operational guide for working in `finances-v2`. Work here follows the `software-factory` skill.
 
 ## Commands
 
@@ -13,25 +13,33 @@ Operational guide for working in `finances-v2`.
 
 ## Local isolated stack
 
-Run the real FastAPI backend, real SQLite database (WAL mode + strict ledger triggers), Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
+Run `just install` once in every new checkout or worktree. Then run the real FastAPI backend, real SQLite database (WAL mode + strict ledger triggers), Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
 
 ```sh
-just up                          # Start dev stack (app http://127.0.0.1:5180, API :8180, fakes :9181/:9182)
+just up                          # Start dev stack and print its addresses
 just down                        # Stop dev stack
 just reset                       # Wipe isolated .local/dev state, re-migrate, and re-seed
 just reset --seed-profile empty  # Reset to empty-state seed
 just seed                        # Seed database idempotently if empty
-just status                      # Check running services
+just status                      # Check running services and print their addresses
 just logs                        # Tail recent service logs
 ```
 
-Dev (`5180/8180/9181/9182`), explore (`8190/9191/9192`), and acceptance tests (ephemeral ports + `tmp_path`) use separate ports and isolated state directories under `.local/`.
+Every checkout runs its own stack and explorer, so worktrees can run side by side:
+- **Main checkout:** fixed ports, dev (`5180/8180/9181/9182`) and explore (`8190/9191/9192`). `up` fails if one is taken. A separate clone counts as a main checkout.
+- **Linked worktree:** its own free ports, remembered in `.local/`. Read the addresses from `just up` or `just status`.
+
+Dev and explore keep separate state directories under `.local/`. Acceptance tests use ephemeral ports and `tmp_path`.
+
+Frontend and backend edits take effect in a running dev stack. `just explore start` always builds the frontend first.
+
+The `realistic` seed is dated relative to the moment of seeding, and has budgets and funds.
 
 ## Tests and verification
 
-Test ownership is split by directory:
-- `tests/unit/` and `frontend/src/lib/ui/*.test.ts`: fast builder-owned unit, primitive, trigger, and layering guardrail tests.
-- `tests/acceptance/`: owner-owned black-box tests running against a freshly booted isolated stack.
+Tests are split by directory:
+- `tests/unit/` and `frontend/src/**/*.test.ts`: fast unit, primitive, trigger, and layering guardrail tests.
+- `tests/acceptance/`: black-box tests running against a freshly booted isolated stack. They belong to the owner, and only the owner decides to change one.
 
 Run the single verification command (exact CI gate):
 
@@ -43,6 +51,17 @@ Targeted runs:
 - `just test-unit` — frontend Vitest + backend `pytest tests/unit`
 - `just test-acceptance` — builds SPA and runs `pytest tests/acceptance`
 - `just gen-client` — regenerate `frontend/src/lib/api/schema.ts` whenever backend routes/schemas change (`just check` fails on contract drift)
+
+Checking one part:
+
+```sh
+PYTHONPATH="$PWD:$PWD/backend" uv run --project backend pytest -q tests/unit/test_budgets.py  # one backend test file
+npm --prefix frontend run test:unit -- src/lib/ui/primitives.test.ts                         # one frontend test file
+uv run --project backend mypy --config-file backend/pyproject.toml backend/app               # backend types
+npm --prefix frontend run check                                                              # frontend types
+```
+
+The same `pytest` command runs one acceptance test file. Those tests serve `frontend/build`, so run `npm --prefix frontend run build` first if the frontend changed.
 
 ## Frontend explorer and visual audit
 
@@ -67,7 +86,7 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 - **Backend layering (`tests/unit/test_layering.py`):** `app/models/` stays pure ORM; `app/services/` owns business logic and external provider HTTP adapters (no FastAPI imports); `app/routers/` delegates to services (no ORM model imports).
 - **External boundaries:** SimpleFIN and Plaid calls use configurable base URLs (`SIMPLEFIN_BASE_URL`, `PLAID_BASE_URL`) backed locally by `dev/fakes/`. Never mock internal app logic in acceptance tests.
 - **Design baseline & shared UI primitives:** Visual principles and theming conventions live in `DESIGN.md`; code is the source of truth for exact tokens and `.ui-*` / `data-ui` selectors (`frontend/src/lib/design/`, with unlayered overrides in `custom.css`, and canonical UI primitives in `frontend/src/lib/ui/`). Route code must import shared primitives from `$lib/ui`, never import headless UI libraries or raw CSS directly (except `+layout.svelte`), and never use raw hex colors or inline `style=` attributes.
-- **Suppressions and skipped tests (`tests/unit/test_layering.py`):** Fail CI unless the same line carries `APPROVED: <reason>`. Python files under `backend/app/`, `backend/migrations/`, `dev/`, `scripts/` (including shebang scripts), `tests/unit/`, and `tests/acceptance/` may not use `# noqa` (including `# ruff: noqa` / `# flake8: noqa`) or `# type: ignore`. Frontend files under `frontend/src/` (except generated `schema.ts`) may not use `eslint-disable`, `@ts-ignore`, or `@ts-nocheck`. Python tests under `tests/unit/` and `tests/acceptance/` may not reference `pytest.mark.skip`, `pytest.mark.skipif`, `pytest.mark.xfail`, `pytest.skip`, `pytest.xfail`, `unittest.skip`, `unittest.skipIf`, or `unittest.skipUnless`. Frontend `*.test`/`*.spec` `.ts`/`.js` files may not use `describe`/`it`/`test`/`suite` `.skip` or `.only`.
+- **Suppressions and skipped tests:** `tests/unit/test_layering.py` rejects lint and type suppressions and skipped or focused tests unless the same line carries `APPROVED: <reason>`. The approval is the owner's, so ask before adding one.
 
 ## PR policy
 

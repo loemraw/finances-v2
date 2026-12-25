@@ -1408,7 +1408,9 @@ def test_seed_realistic_is_single_commit_idempotent_and_consistent(
             install_ledger_triggers(conn, Base.metadata)
         factory = build_session_factory(engine)
         with factory() as session:
-            counts = seed_database(session, settings, profile="realistic")
+            counts = seed_database(
+                session, settings, profile="realistic", as_of="2026-12-16T12:00:00Z"
+            )
             assert counts["settings"] == 2
             assert counts["assets"] >= 3
             assert counts["accounts"] >= 5

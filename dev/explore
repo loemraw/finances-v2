@@ -11,19 +11,20 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CONTAINER_NAME = "finances-v2-explorer"
+STACK = str(ROOT / "dev" / "stack")
+# The path tells checkouts apart, so that none of them touches another's explorer.
+CONTAINER_NAME = f"finances-v2-explorer-{hashlib.sha256(str(ROOT).encode()).hexdigest()[:12]}"
 EXPLORER_IMAGE = os.environ.get("EXPLORE_DOCKER_IMAGE", "finances-v2-explorer-browser:v1.62.0")
 STATE_DIR = "/tmp/finances-v2-explore-state"
-APP_URL_IN_DOCKER = "http://host.docker.internal:8190"
-SIMPLEFIN_URL_IN_DOCKER = "http://host.docker.internal:9191"
-PLAID_URL_IN_DOCKER = "http://host.docker.internal:9192"
 
 
 def _docker_rm_force() -> None:
@@ -48,6 +49,15 @@ def _exec_explore(*args: str, check: bool = False) -> subprocess.CompletedProces
         text=True,
         check=check,
     )
+
+
+def _stack_urls_in_docker() -> dict[str, str]:
+    """Read the explore stack's addresses, as the container reaches them."""
+    status = subprocess.run(
+        [STACK, "status", "--profile", "explore"], text=True, capture_output=True, check=True
+    ).stdout
+    urls = re.findall(r"^(App origin|SimpleFIN fake|Plaid fake):\s+(\S+)$", status, re.MULTILINE)
+    return {name: url.replace("127.0.0.1", "host.docker.internal") for name, url in urls}
 
 
 def _ensure_explorer_image() -> None:
@@ -78,33 +88,13 @@ def cmd_start(device: str, seed_profile: str, output_dir: Path) -> int:
     _ensure_explorer_image()
     _docker_rm_force()
 
-    # Reset and start the dedicated isolated explore stack (ports 8190 / 9191 / 9192).
-    subprocess.run(
-        [
-            str(ROOT / "dev" / "stack"),
-            "reset",
-            "--profile",
-            "explore",
-            "--mode",
-            "spa",
-            "--seed-profile",
-            seed_profile,
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            str(ROOT / "dev" / "stack"),
-            "up",
-            "--profile",
-            "explore",
-            "--mode",
-            "spa",
-            "--seed-profile",
-            seed_profile,
-        ],
-        check=True,
-    )
+    # Reset and start the dedicated isolated explore stack.
+    for action in ("reset", "up"):
+        options = ["--profile", "explore", "--mode", "spa", "--seed-profile", seed_profile]
+        code = subprocess.run([STACK, action, *options], check=False).returncode
+        if code != 0:
+            return code  # the stack has printed why
+    urls = _stack_urls_in_docker()
 
     output_dir.mkdir(parents=True, exist_ok=True)
     rel_out = output_dir.resolve().relative_to(ROOT.resolve())
@@ -123,15 +113,15 @@ def cmd_start(device: str, seed_profile: str, output_dir: Path) -> int:
             "-w",
             "/work",
             "-e",
-            f"SIMPLEFIN_FAKE_URL={SIMPLEFIN_URL_IN_DOCKER}",
+            f"SIMPLEFIN_FAKE_URL={urls['SimpleFIN fake']}",
             "-e",
-            f"PLAID_FAKE_URL={PLAID_URL_IN_DOCKER}",
+            f"PLAID_FAKE_URL={urls['Plaid fake']}",
             EXPLORER_IMAGE,
             "python3",
             "/work/tests/explore/explore.py",
             "_serve",
             "--url",
-            APP_URL_IN_DOCKER,
+            urls["App origin"],
             "--device",
             device,
             "--output",
@@ -202,7 +192,7 @@ def cmd_stop() -> int:
         check=False,
     )
     _docker_rm_force()
-    subprocess.run([str(ROOT / "dev" / "stack"), "down", "--profile", "explore"], check=False)
+    subprocess.run([STACK, "down", "--profile", "explore"], check=False)
     return 0
 
 
