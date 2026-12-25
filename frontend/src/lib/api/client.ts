@@ -8,16 +8,56 @@ export type Health = Schemas['HealthOut'];
 export type Setting = Schemas['SettingOut'];
 export type LedgerCommit = Schemas['LedgerCommitOut'];
 
+/** A response from the backend that refused the request, with its reason as the message. */
+export class ApiError extends Error {
+	readonly status: number;
+
+	constructor(message: string, status: number) {
+		super(message);
+		this.name = 'ApiError';
+		this.status = status;
+	}
+}
+
+/** The reason in an error body: a string, or for validation errors a list of `{ msg }`. */
+function describeError(error: unknown, status: number): string {
+	const detail =
+		typeof error === 'object' && error !== null && 'detail' in error ? error.detail : undefined;
+	if (typeof detail === 'string' && detail) {
+		return detail;
+	}
+	if (Array.isArray(detail)) {
+		const messages = detail
+			.map((item: unknown) =>
+				typeof item === 'object' && item !== null && 'msg' in item ? String(item.msg) : ''
+			)
+			.map((message) => message.replace(/^Value error, /, ''))
+			.filter(Boolean);
+		if (messages.length > 0) {
+			return messages.join('; ');
+		}
+	}
+	return `Request failed (HTTP ${status})`;
+}
+
 export async function unwrap<T>(
 	promise: Promise<{ data?: T; error?: unknown; response: Response }>
 ): Promise<T> {
-	const { data, error, response } = await promise;
-	if (error !== undefined || data === undefined) {
-		const detail =
-			typeof error === 'object' && error !== null && 'detail' in error
-				? String((error as { detail: unknown }).detail)
-				: `Request failed (HTTP ${response.status})`;
-		throw new Error(detail);
+	let result: { data?: T; error?: unknown; response: Response };
+	try {
+		result = await promise;
+	} catch (cause) {
+		throw new Error("Couldn't reach the app. Check that it's running, then try again.", { cause });
 	}
-	return data;
+	const { data, error, response } = result;
+	// A 204 has no body, so its missing data is not a failure.
+	if (error !== undefined || !response.ok || (data === undefined && response.status !== 204)) {
+		throw new ApiError(describeError(error, response.status), response.status);
+	}
+	return data as T;
+}
+
+/** What to tell people about a failed request. */
+export function reasonFor(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
 }
