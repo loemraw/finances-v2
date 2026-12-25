@@ -24,7 +24,9 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +68,23 @@ def log_tail(profile: str, name: str, start: int = 0) -> str:
     """Return the last lines that a service logged after byte `start`."""
     text = log_file(profile, name).read_bytes()[start:].decode("utf-8", errors="replace")
     return "\n".join(text.splitlines()[-40:])
+
+
+@contextlib.contextmanager
+def stack_lock(profile: str) -> Iterator[None]:
+    """Let one command at a time change this checkout's stack.
+
+    Services don't inherit the lock, and it ends with the command, however that ends.
+    """
+    path = ROOT / ".local" / f"{profile}.lock"  # outside `profile_dir`, which `reset` wipes
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"[{profile}] waiting for another dev/stack command to finish...", flush=True)
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
 
 def is_linked_worktree() -> bool:
@@ -114,6 +133,22 @@ def is_port_free(host: str, port: int) -> bool:
     return True
 
 
+def is_shadowed(port: int) -> bool:
+    """Whether another program holds 127.0.0.1 on a port that our service holds on 0.0.0.0.
+
+    Only macOS allows that, and it sends local requests to the other program.
+    """
+    if sys.platform != "darwin":
+        return False
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    return False
+
+
 def claim_ports(profile: str, mode: str) -> dict[str, int]:
     """Return ports that are free for every service of `mode`, or fail in the main checkout."""
     ports = load_ports(profile)
@@ -144,7 +179,8 @@ def running_pid(profile: str, name: str) -> int | None:
         try:
             fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            return int(fh.read())
+            pid = fh.read()
+            return int(pid) if pid else None  # empty for an instant while `up` starts it
     return None
 
 
@@ -263,14 +299,15 @@ def start_service(
     *,
     cwd: Path,
     env: dict[str, str],
+    host: str,
     listening: str,
     urls: list[str],
     timeout: float = 20.0,
 ) -> None:
     """Start a service and wait until it logs `listening` and all `urls` answer.
 
-    The log line proves that our own process got the port. An answer alone could come from
-    another program that took it first.
+    The log line shows that our own process is listening, since an answer alone could come from
+    another program. On 0.0.0.0, `is_shadowed` must also rule out that one took 127.0.0.1.
     """
     pfile = pid_file(profile, name)
     lfile = log_file(profile, name)
@@ -298,9 +335,15 @@ def start_service(
         if proc.poll() is not None:
             problem = f"exited with code {proc.returncode} while starting"
             break
-        started = listening.encode() in lfile.read_bytes()[log_start:]
-        if started and all(answers(url) for url in urls):
-            return
+        if listening.encode() in lfile.read_bytes()[log_start:]:
+            ready = all(answers(url) for url in urls)
+            ports = [urllib.parse.urlsplit(url).port for url in urls]
+            shadowed = [port for port in ports if host == "0.0.0.0" and is_shadowed(port)]
+            if shadowed:
+                problem = f"lost port {shadowed[0]} on 127.0.0.1 to another program"
+                break
+            if ready:
+                return
         time.sleep(0.2)
     raise RuntimeError(
         f"[{profile}] {name} {problem}. End of {lfile}:\n{log_tail(profile, name, log_start)}"
@@ -389,6 +432,7 @@ def start_stack(profile: str, seed_profile: str, mode: str) -> None:
         ],
         cwd=ROOT,
         env=env,
+        host=bind_host,
         listening="Boundary fakes ready",
         urls=[f"{simplefin_url}/_health", f"{plaid_url}/_health"],
     )
@@ -412,6 +456,7 @@ def start_stack(profile: str, seed_profile: str, mode: str) -> None:
         ],
         cwd=BACKEND_DIR,
         env=env,
+        host=bind_host,
         listening="Uvicorn running on",
         urls=[f"{backend_url}/api/health"],
     )
@@ -436,6 +481,7 @@ def start_stack(profile: str, seed_profile: str, mode: str) -> None:
             ],
             cwd=FRONTEND_DIR,
             env=fe_env,
+            host="127.0.0.1",
             listening="ready in",
             urls=[f"http://127.0.0.1:{ports['frontend_port']}/"],
         )
@@ -482,18 +528,21 @@ def main() -> None:
     args = parser.parse_args()
 
     mode = args.mode or ("spa" if args.profile == "explore" else "dev")
-    if args.action == "up":
-        cmd_up(args.profile, args.seed_profile, mode)
-    elif args.action == "down":
-        cmd_down(args.profile)
-    elif args.action == "reset":
-        cmd_reset(args.profile, args.seed_profile, mode)
-    elif args.action == "seed":
-        cmd_seed(args.profile, args.seed_profile, mode)
-    elif args.action == "status":
+    if args.action == "status":
         cmd_status(args.profile, mode)
-    elif args.action == "logs":
+        return
+    if args.action == "logs":
         cmd_logs(args.profile)
+        return
+    with stack_lock(args.profile):
+        if args.action == "up":
+            cmd_up(args.profile, args.seed_profile, mode)
+        elif args.action == "down":
+            cmd_down(args.profile)
+        elif args.action == "reset":
+            cmd_reset(args.profile, args.seed_profile, mode)
+        elif args.action == "seed":
+            cmd_seed(args.profile, args.seed_profile, mode)
 
 
 if __name__ == "__main__":

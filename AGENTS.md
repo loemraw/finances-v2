@@ -33,7 +33,7 @@ Dev and explore keep separate state directories under `.local/`. Acceptance test
 
 Frontend and backend edits take effect in a running dev stack. `just explore start` always builds the frontend first.
 
-The `realistic` seed is dated relative to the moment of seeding, and has budgets and funds. To seed as of a fixed moment, use `python -m app.services.seed --as-of 2026-12-16T12:00:00Z`.
+The `realistic` seed is dated relative to the moment of seeding, and has budgets and funds.
 
 ## Tests and verification
 

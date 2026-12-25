@@ -9,7 +9,7 @@ Self-hosted personal finance app:
 
 ```sh
 just install        # install Python (uv) and Node dependencies
-just up             # start isolated local stack (http://127.0.0.1:5180)
+just up             # start isolated local stack and print its address
 just check          # run full lint, typecheck, contract, unit, build, and acceptance checks
 ```
 
