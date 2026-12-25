@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { Button, focusFirstInvalid, Notice, PageHeader, TextField } from '$lib/ui';
 	import { BASE_ASSET_KEY, MAX_LENGTH, saveAsset, type CreatedAsset } from './data';
@@ -12,6 +13,7 @@
 	let error = $state<string | null>(null);
 	let saving = $state(false);
 	let created: CreatedAsset | null = null;
+	let isGone = false;
 	let form: HTMLFormElement | undefined = $state();
 
 	async function save(event: SubmitEvent) {
@@ -43,13 +45,19 @@
 					body: { value: String(id), reason: 'Choose main currency' }
 				})
 			);
-			await onsaved();
+			if (!isGone) {
+				await onsaved();
+			}
 		} catch (err) {
 			error = reasonFor(err);
 		} finally {
 			saving = false;
 		}
 	}
+
+	onDestroy(() => {
+		isGone = true;
+	});
 </script>
 
 <PageHeader

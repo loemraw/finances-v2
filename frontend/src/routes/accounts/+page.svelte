@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { formatList, formatMoney, formatRecentDate } from '$lib/format';
+	import { reload } from '$lib/moves';
 	import { Button, Figure, LinkButton, PageHeader, Table } from '$lib/ui';
 	import CurrencySetup from './CurrencySetup.svelte';
 	import {
@@ -11,7 +12,6 @@
 		type Total
 	} from './data';
 	import LoadProblem from './LoadProblem.svelte';
-	import { loadListPage } from './pages';
 	import type { PageProps } from './$types';
 
 	interface Row {
@@ -21,12 +21,11 @@
 
 	let { data }: PageProps = $props();
 
-	let shown = $derived(data);
 	let showArchived = $state(false);
 
-	const currency = $derived(shown.state === 'ready' ? shown.currency : null);
-	const accounts = $derived(shown.state === 'ready' ? shown.accounts : []);
-	const valuation = $derived(shown.state === 'ready' ? shown.valuation : null);
+	const currency = $derived(data.state === 'ready' ? data.currency : null);
+	const accounts = $derived(data.state === 'ready' ? data.accounts : []);
+	const valuation = $derived(data.state === 'ready' ? data.valuation : null);
 	const rows = $derived<Row[]>(
 		accounts.map((account) => ({
 			account,
@@ -61,10 +60,6 @@
 
 	const money = (amount: string) => formatMoney(amount, currency?.symbol ?? null);
 	const count = (n: number) => `${n} archived ${n === 1 ? 'account' : 'accounts'}`;
-
-	async function reload() {
-		shown = await loadListPage();
-	}
 </script>
 
 {#snippet head()}
@@ -121,7 +116,7 @@
 	</tr>
 {/snippet}
 
-{#if shown.state === 'needs-currency'}
+{#if data.state === 'needs-currency'}
 	<CurrencySetup onsaved={reload} />
 {:else}
 	<PageHeader title="Accounts">
@@ -132,18 +127,18 @@
 		{/snippet}
 	</PageHeader>
 
-	{#if shown.state === 'failed'}
-		<LoadProblem reason={shown.reason} onretry={reload} />
+	{#if data.state === 'failed'}
+		<LoadProblem reason={data.reason} onretry={reload} />
 	{:else if accounts.length === 0}
 		<div class="ui-stack">
 			<p>No accounts yet</p>
 			<div><LinkButton href="/accounts/new" variant="primary">Add account</LinkButton></div>
 		</div>
 	{:else}
-		{@const noPrice = hasNoPrice(shown.valuation, active)}
+		{@const noPrice = hasNoPrice(data.valuation, active)}
 		<Figure
 			label="Net worth"
-			value={noPrice ? 'No price' : money(shown.valuation.valued_total)}
+			value={noPrice ? 'No price' : money(data.valuation.valued_total)}
 			tone={noPrice ? 'warning' : 'neutral'}
 		>
 			{#each gaps as { asset, holdings, first } (asset.id)}

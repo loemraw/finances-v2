@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
+	import { goOn } from '$lib/moves';
 	import { upFrom } from '$lib/navigation';
 	import { Button, focusFirstInvalid, LinkButton, Notice } from '$lib/ui';
 	import { AccountDraft } from './account-draft.svelte';
@@ -41,7 +41,7 @@
 			return;
 		}
 		if (!isGone) {
-			await goto(next, { invalidateAll: true });
+			await goOn(next);
 		}
 	}
 
