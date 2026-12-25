@@ -13,20 +13,27 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
+import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
 
+# The main checkout's ports. A linked worktree picks its own.
 PROFILES = {
     "dev": {
         "frontend_port": 5180,
@@ -57,63 +64,157 @@ def log_file(profile: str, name: str) -> Path:
     return profile_dir(profile) / "logs" / f"{name}.log"
 
 
-def is_pid_alive(pid: int) -> bool:
+def log_tail(profile: str, name: str, start: int = 0) -> str:
+    """Return the last lines that a service logged after byte `start`."""
+    text = log_file(profile, name).read_bytes()[start:].decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines()[-40:])
+
+
+@contextlib.contextmanager
+def stack_lock(profile: str) -> Iterator[None]:
+    """Let one command at a time change this checkout's stack.
+
+    Services don't inherit the lock, and it ends with the command, however that ends.
+    """
+    path = ROOT / ".local" / f"{profile}.lock"  # outside `profile_dir`, which `reset` wipes
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"[{profile}] waiting for another dev/stack command to finish...", flush=True)
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def is_linked_worktree() -> bool:
+    return (ROOT / ".git").is_file()
+
+
+def ports_file(profile: str) -> Path:
+    """Where a linked worktree remembers its ports. `reset` only wipes `profile_dir`."""
+    return ROOT / ".local" / f"{profile}-ports.json"
+
+
+def pick_free_ports(names: list[str]) -> dict[str, int]:
+    # Hold every socket until all ports are known, so that no port is picked twice.
+    socks = [socket.create_server(("127.0.0.1", 0)) for _ in names]
+    ports = {name: sock.getsockname()[1] for name, sock in zip(names, socks, strict=True)}
+    for sock in socks:
+        sock.close()
+    return ports
+
+
+def save_ports(profile: str, ports: dict[str, int]) -> dict[str, int]:
+    ports_file(profile).parent.mkdir(parents=True, exist_ok=True)
+    ports_file(profile).write_text(json.dumps(ports) + "\n", encoding="utf-8")
+    return ports
+
+
+def load_ports(profile: str) -> dict[str, int]:
+    fixed = {name: port for name, port in PROFILES[profile].items() if name.endswith("_port")}
+    if not is_linked_worktree():
+        return fixed
+    if ports_file(profile).is_file():
+        return json.loads(ports_file(profile).read_text(encoding="utf-8"))
+    return save_ports(profile, pick_free_ports(list(fixed)))
+
+
+def is_port_free(host: str, port: int) -> bool:
+    # On macOS, 0.0.0.0 can be bound while another server holds 127.0.0.1 on the same port, and
+    # the other way around, so binding alone would miss a server that answers at our address.
+    with socket.socket() as client:
+        if client.connect_ex(("127.0.0.1", port)) == 0:
+            return False
     try:
-        os.kill(pid, 0)
-        return True
+        socket.create_server((host, port)).close()
     except OSError:
         return False
+    return True
 
 
-def read_pid(path: Path) -> int | None:
-    if not path.is_file():
-        return None
+def is_shadowed(port: int) -> bool:
+    """Whether another program holds 127.0.0.1 on a port that our service holds on 0.0.0.0.
+
+    Only macOS allows that, and it sends local requests to the other program.
+    """
+    if sys.platform != "darwin":
+        return False
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    return False
+
+
+def claim_ports(profile: str, mode: str) -> dict[str, int]:
+    """Return ports that are free for every service of `mode`, or fail in the main checkout."""
+    ports = load_ports(profile)
+    needed = ["simplefin_port", "plaid_port", "backend_port"]
+    if mode == "dev":
+        needed.append("frontend_port")
+    host = PROFILES[profile]["bind_host"]
+    taken = [name for name in needed if not is_port_free(host, ports[name])]
+    if not taken:
+        return ports
+    if not is_linked_worktree():
+        listed = ", ".join(f"{ports[name]} ({name.removesuffix('_port')})" for name in taken)
+        raise RuntimeError(f"[{profile}] port already in use by another program: {listed}")
+    return save_ports(profile, ports | pick_free_ports(taken))
+
+
+def running_pid(profile: str, name: str) -> int | None:
+    """Return the pid of a service that this checkout started and that is still running.
+
+    A running service holds the lock on its pid file. The number alone could by now belong to
+    an unrelated process.
+    """
     try:
-        pid = int(path.read_text(encoding="utf-8").strip())
-    except ValueError:
+        fh = pid_file(profile, name).open(encoding="utf-8")
+    except FileNotFoundError:
         return None
-    return pid if is_pid_alive(pid) else None
+    with fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pid = fh.read()
+            return int(pid) if pid else None  # empty for an instant while `up` starts it
+    return None
 
 
 def stop_proc(profile: str, name: str) -> None:
-    pfile = pid_file(profile, name)
-    pid = read_pid(pfile)
-    if pid is not None:
-        try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-        except OSError:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pid = running_pid(profile, name)
+        if pid is None:
+            break
+        with contextlib.suppress(OSError):  # it may have just exited
+            os.killpg(pid, sig)  # every service leads its own process group
         deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and is_pid_alive(pid):
+        while time.monotonic() < deadline and running_pid(profile, name):
             time.sleep(0.1)
-        if is_pid_alive(pid):
-            try:
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
-            except OSError:
-                pass
-    if pfile.exists():
-        pfile.unlink()
+    if running_pid(profile, name):
+        raise RuntimeError(f"[{profile}] could not stop {name} (pid {pid})")
+    pid_file(profile, name).unlink(missing_ok=True)
 
 
-def wait_http(url: str, timeout: float = 20.0) -> None:
-    deadline = time.monotonic() + timeout
-    last_err: str = "no response"
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=1.5) as resp:
-                if resp.status < 500:
-                    return
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            last_err = str(exc)
-        time.sleep(0.2)
-    raise RuntimeError(f"Timed out waiting for {url}: {last_err}")
+def answers(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=1.5) as resp:
+            return resp.status < 500
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        return False
+
+
+def app_port(ports: dict[str, int], mode: str) -> int:
+    """Vite serves the app in dev mode, and FastAPI does in spa mode."""
+    return ports["frontend_port" if mode == "dev" else "backend_port"]
 
 
 def stack_env(profile: str, *, mode: str) -> dict[str, str]:
-    cfg = PROFILES[profile]
+    ports = load_ports(profile)
+    origin_port = app_port(ports, mode)
     pdir = profile_dir(profile)
     db_path = (pdir / "app.db").resolve()
     key_path = (pdir / "fernet.key").resolve()
@@ -123,12 +224,12 @@ def stack_env(profile: str, *, mode: str) -> dict[str, str]:
             "PYTHONPATH": str(ROOT),
             "DATABASE_URL": f"sqlite:///{db_path}",
             "FERNET_KEY_FILE": str(key_path),
-            "SIMPLEFIN_BASE_URL": f"http://127.0.0.1:{cfg['simplefin_port']}",
-            "PLAID_BASE_URL": f"http://127.0.0.1:{cfg['plaid_port']}",
+            "SIMPLEFIN_BASE_URL": f"http://127.0.0.1:{ports['simplefin_port']}",
+            "PLAID_BASE_URL": f"http://127.0.0.1:{ports['plaid_port']}",
             "CORS_ORIGINS": (
-                f"http://127.0.0.1:{cfg['frontend_port']},"
-                f"http://localhost:{cfg['frontend_port']},"
-                f"http://host.docker.internal:{cfg['frontend_port']}"
+                f"http://127.0.0.1:{origin_port},"
+                f"http://localhost:{origin_port},"
+                f"http://host.docker.internal:{origin_port}"
             ),
         }
     )
@@ -191,34 +292,71 @@ def run_seed(profile: str, seed_profile: str, env: dict[str, str]) -> None:
     )
 
 
-def spawn_bg(profile: str, name: str, cmd: list[str], *, cwd: Path, env: dict[str, str]) -> int:
+def start_service(
+    profile: str,
+    name: str,
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    host: str,
+    listening: str,
+    urls: list[str],
+    timeout: float = 20.0,
+) -> None:
+    """Start a service and wait until it logs `listening` and all `urls` answer.
+
+    The log line shows that our own process is listening, since an answer alone could come from
+    another program. On 0.0.0.0, `is_shadowed` must also rule out that one took 127.0.0.1.
+    """
     pfile = pid_file(profile, name)
     lfile = log_file(profile, name)
     pfile.parent.mkdir(parents=True, exist_ok=True)
     lfile.parent.mkdir(parents=True, exist_ok=True)
 
-    existing = read_pid(pfile)
-    if existing is not None:
-        return existing
+    with pfile.open("w", encoding="utf-8") as lock, lfile.open("ab") as fh:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        log_start = fh.tell()
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            pass_fds=[lock.fileno()],  # keeps the lock for as long as the service runs
+        )
+        lock.write(f"{proc.pid}\n")
 
-    fh = lfile.open("ab")
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=fh,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
+    problem = f"was not ready after {timeout:.0f} seconds"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            problem = f"exited with code {proc.returncode} while starting"
+            break
+        if listening.encode() in lfile.read_bytes()[log_start:]:
+            ready = all(answers(url) for url in urls)
+            ports = [urllib.parse.urlsplit(url).port for url in urls]
+            shadowed = [port for port in ports if host == "0.0.0.0" and is_shadowed(port)]
+            if shadowed:
+                problem = f"lost port {shadowed[0]} on 127.0.0.1 to another program"
+                break
+            if ready:
+                return
+        time.sleep(0.2)
+    raise RuntimeError(
+        f"[{profile}] {name} {problem}. End of {lfile}:\n{log_tail(profile, name, log_start)}"
     )
-    fh.close()
-    pfile.write_text(f"{proc.pid}\n", encoding="utf-8")
-    return proc.pid
+
+
+def stop_all(profile: str) -> None:
+    for svc in ("frontend", "backend", "fakes"):
+        stop_proc(profile, svc)
 
 
 def cmd_down(profile: str) -> None:
-    for svc in ("frontend", "backend", "fakes"):
-        stop_proc(profile, svc)
+    stop_all(profile)
     print(f"[{profile}] stack stopped.")
 
 
@@ -239,20 +377,41 @@ def cmd_seed(profile: str, seed_profile: str, mode: str) -> None:
 
 
 def cmd_up(profile: str, seed_profile: str, mode: str) -> None:
-    cfg = PROFILES[profile]
+    services = ["fakes", "backend", *(["frontend"] if mode == "dev" else [])]
+    if all(running_pid(profile, svc) for svc in services):
+        print(f"[{profile}] stack is already running")
+        print_addresses(profile, mode)
+        return
+
+    stop_all(profile)  # what is left of a stack that partly died
+    claim_ports(profile, mode)
+    try:
+        start_stack(profile, seed_profile, mode)
+    except BaseException:
+        stop_all(profile)
+        raise
+    print(f"[{profile}] stack is UP")
+    print_addresses(profile, mode)
+
+
+def start_stack(profile: str, seed_profile: str, mode: str) -> None:
+    ports = load_ports(profile)
+    bind_host = str(PROFILES[profile]["bind_host"])
+    simplefin_url = f"http://127.0.0.1:{ports['simplefin_port']}"
+    plaid_url = f"http://127.0.0.1:{ports['plaid_port']}"
+    backend_url = f"http://127.0.0.1:{ports['backend_port']}"
     pdir = profile_dir(profile)
     pdir.mkdir(parents=True, exist_ok=True)
     env = stack_env(profile, mode=mode)
-    ensure_key(profile)
 
-    if mode == "spa" and not (FRONTEND_DIR / "build" / "index.html").is_file():
-        print(f"[{profile}] building frontend SPA bundle...")
+    if mode == "spa":
+        print(f"[{profile}] building frontend SPA bundle...", flush=True)
         subprocess.run(["npm", "run", "build"], cwd=str(FRONTEND_DIR), check=True)
 
     run_seed(profile, seed_profile, env)
 
     # 1. Local boundary fakes (SimpleFIN + Plaid)
-    spawn_bg(
+    start_service(
         profile,
         "fakes",
         [
@@ -263,22 +422,23 @@ def cmd_up(profile: str, seed_profile: str, mode: str) -> None:
             "python",
             str(ROOT / "dev" / "fakes" / "server.py"),
             "--host",
-            str(cfg["bind_host"]),
+            bind_host,
             "--simplefin-port",
-            str(cfg["simplefin_port"]),
+            str(ports["simplefin_port"]),
             "--plaid-port",
-            str(cfg["plaid_port"]),
+            str(ports["plaid_port"]),
             "--state-dir",
             str(pdir / "fakes"),
         ],
         cwd=ROOT,
         env=env,
+        host=bind_host,
+        listening="Boundary fakes ready",
+        urls=[f"{simplefin_url}/_health", f"{plaid_url}/_health"],
     )
-    wait_http(f"http://127.0.0.1:{cfg['simplefin_port']}/_health")
-    wait_http(f"http://127.0.0.1:{cfg['plaid_port']}/_health")
 
     # 2. Real FastAPI backend
-    spawn_bg(
+    start_service(
         profile,
         "backend",
         [
@@ -289,20 +449,23 @@ def cmd_up(profile: str, seed_profile: str, mode: str) -> None:
             "uvicorn",
             "app.main:app",
             "--host",
-            str(cfg["bind_host"]),
+            bind_host,
             "--port",
-            str(cfg["backend_port"]),
+            str(ports["backend_port"]),
+            *(["--reload", "--reload-dir", "app"] if mode == "dev" else []),
         ],
         cwd=BACKEND_DIR,
         env=env,
+        host=bind_host,
+        listening="Uvicorn running on",
+        urls=[f"{backend_url}/api/health"],
     )
-    wait_http(f"http://127.0.0.1:{cfg['backend_port']}/api/health")
 
     # 3. Unified local origin (Vite proxy in dev mode; FastAPI serves SPA directly in spa mode)
     if mode == "dev":
         fe_env = env.copy()
-        fe_env["VITE_API_PROXY"] = f"http://127.0.0.1:{cfg['backend_port']}"
-        spawn_bg(
+        fe_env["VITE_API_PROXY"] = backend_url
+        start_service(
             profile,
             "frontend",
             [
@@ -313,32 +476,39 @@ def cmd_up(profile: str, seed_profile: str, mode: str) -> None:
                 "--host",
                 "127.0.0.1",
                 "--port",
-                str(cfg["frontend_port"]),
+                str(ports["frontend_port"]),
                 "--strictPort",
             ],
             cwd=FRONTEND_DIR,
             env=fe_env,
+            host="127.0.0.1",
+            listening="ready in",
+            urls=[f"http://127.0.0.1:{ports['frontend_port']}/"],
         )
-        wait_http(f"http://127.0.0.1:{cfg['frontend_port']}/")
-        origin = f"http://127.0.0.1:{cfg['frontend_port']}"
-    else:
-        origin = f"http://127.0.0.1:{cfg['backend_port']}"
-
-    print(f"[{profile}] stack is UP")
-    print(f"  App origin:     {origin}")
-    print(f"  API health:     http://127.0.0.1:{cfg['backend_port']}/api/health")
-    print(f"  SimpleFIN fake: http://127.0.0.1:{cfg['simplefin_port']}")
-    print(f"  Plaid fake:     http://127.0.0.1:{cfg['plaid_port']}")
-    print(f"  State dir:      {pdir}")
 
 
-def cmd_status(profile: str) -> None:
-    cfg = PROFILES[profile]
-    print(f"[{profile}] status (origin http://127.0.0.1:{cfg['frontend_port']}):")
+def print_addresses(profile: str, default_mode: str) -> None:
+    # A stack keeps the mode it was started in, whatever mode this command was given.
+    mode = default_mode
+    if pid_file(profile, "frontend").exists():
+        mode = "dev"
+    elif pid_file(profile, "backend").exists():
+        mode = "spa"
+    ports = load_ports(profile)
+    print(f"App origin:     http://127.0.0.1:{app_port(ports, mode)}")
+    print(f"API health:     http://127.0.0.1:{ports['backend_port']}/api/health")
+    print(f"SimpleFIN fake: http://127.0.0.1:{ports['simplefin_port']}")
+    print(f"Plaid fake:     http://127.0.0.1:{ports['plaid_port']}")
+    print(f"State dir:      {profile_dir(profile)}")
+
+
+def cmd_status(profile: str, mode: str) -> None:
+    print(f"[{profile}] status:")
     for svc in ("fakes", "backend", "frontend"):
-        pid = read_pid(pid_file(profile, svc))
+        pid = running_pid(profile, svc)
         state = f"running (pid {pid})" if pid else "stopped"
         print(f"  {svc:<10} {state}")
+    print_addresses(profile, mode)
 
 
 def cmd_logs(profile: str) -> None:
@@ -346,8 +516,7 @@ def cmd_logs(profile: str) -> None:
         lf = log_file(profile, svc)
         if lf.is_file():
             print(f"=== {svc} ({lf}) ===")
-            lines = lf.read_text(encoding="utf-8", errors="replace").splitlines()
-            print("\n".join(lines[-40:]))
+            print(log_tail(profile, svc))
 
 
 def main() -> None:
@@ -359,18 +528,21 @@ def main() -> None:
     args = parser.parse_args()
 
     mode = args.mode or ("spa" if args.profile == "explore" else "dev")
-    if args.action == "up":
-        cmd_up(args.profile, args.seed_profile, mode)
-    elif args.action == "down":
-        cmd_down(args.profile)
-    elif args.action == "reset":
-        cmd_reset(args.profile, args.seed_profile, mode)
-    elif args.action == "seed":
-        cmd_seed(args.profile, args.seed_profile, mode)
-    elif args.action == "status":
-        cmd_status(args.profile)
-    elif args.action == "logs":
+    if args.action == "status":
+        cmd_status(args.profile, mode)
+        return
+    if args.action == "logs":
         cmd_logs(args.profile)
+        return
+    with stack_lock(args.profile):
+        if args.action == "up":
+            cmd_up(args.profile, args.seed_profile, mode)
+        elif args.action == "down":
+            cmd_down(args.profile)
+        elif args.action == "reset":
+            cmd_reset(args.profile, args.seed_profile, mode)
+        elif args.action == "seed":
+            cmd_seed(args.profile, args.seed_profile, mode)
 
 
 if __name__ == "__main__":

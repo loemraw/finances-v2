@@ -1,12 +1,16 @@
 """Deterministic seed runner for local development, acceptance tests, and exploration.
 
 All writes go through strict `ledger_commit()` transactions.
+
+Dates and months are written as if seeding in December 2026, and `_shift` moves them to the
+month of the actual seeding moment. `strftime` codes in notes are filled in from the moved date.
 """
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import select
@@ -18,17 +22,23 @@ from ..db import Base, build_engine, build_session_factory
 from ..ledger import install_ledger_triggers, ledger_commit
 from ..models import (
     Account,
+    AllocationEdge,
+    AllocationPool,
     AppSetting,
     Asset,
     AssetRate,
+    BudgetAmount,
     Category,
     CategoryGroup,
+    Fund,
+    FundExcludedAccount,
     Holding,
     HoldingSnapshot,
     Tag,
     Transaction,
     TransactionTag,
 )
+from ..validation import normalize_utc_timestamp, utc_now_iso
 
 
 @dataclass(frozen=True)
@@ -56,6 +66,7 @@ class _AccountSeed:
     holdings: tuple[_HoldingSeed, ...]
 
 
+_WRITTEN_FOR = datetime.fromisoformat("2026-12-01T00:00:00Z")
 _SEED_CREATED_AT = "2026-01-01T12:00:00Z"
 
 _BASE_ASSET_NAME = "US Dollar"
@@ -78,12 +89,8 @@ class _RateSeed:
 
 # Every seeded rate quotes into the base asset (US Dollar).
 _REALISTIC_ASSET_RATES: tuple[_RateSeed, ...] = (
-    _RateSeed(
-        "Vanguard Total Stock Market ETF", "2026-11-15T12:00:00Z", "285", "November VTI close"
-    ),
-    _RateSeed(
-        "Vanguard Total Stock Market ETF", "2026-12-15T12:00:00Z", "295", "December VTI close"
-    ),
+    _RateSeed("Vanguard Total Stock Market ETF", "2026-11-15T12:00:00Z", "285", "%B VTI close"),
+    _RateSeed("Vanguard Total Stock Market ETF", "2026-12-15T12:00:00Z", "295", "%B VTI close"),
     _RateSeed("123 Main St", "2026-06-01T12:00:00Z", "640000", "Mid-year property valuation"),
     _RateSeed("123 Main St", "2026-12-15T12:00:00Z", "650000", "Year-end property valuation"),
 )
@@ -104,12 +111,12 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="4850.25",
-                        note="November checking balance",
+                        note="%B checking balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="5420.5",
-                        note="December checking balance",
+                        note="%B checking balance",
                     ),
                 ),
             ),
@@ -130,12 +137,12 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="-612.4",
-                        note="November statement balance",
+                        note="%B statement balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="-450",
-                        note="December current card balance",
+                        note="%B current card balance",
                     ),
                 ),
             ),
@@ -156,12 +163,12 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="1200",
-                        note="November settlement balance",
+                        note="%B settlement balance",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="1850.75",
-                        note="December settlement balance",
+                        note="%B settlement balance",
                     ),
                 ),
             ),
@@ -172,12 +179,12 @@ _REALISTIC_ACCOUNTS: tuple[_AccountSeed, ...] = (
                     _SnapshotSeed(
                         as_of="2026-11-15T12:00:00Z",
                         quantity="40.5",
-                        note="November ETF snapshot",
+                        note="%B ETF snapshot",
                     ),
                     _SnapshotSeed(
                         as_of="2026-12-15T12:00:00Z",
                         quantity="42.125",
-                        note="December ETF snapshot",
+                        note="%B ETF snapshot",
                     ),
                 ),
             ),
@@ -321,6 +328,33 @@ _REALISTIC_TAGS: tuple[str, ...] = (
     "travel",
 )
 
+_PAYCHECK_SPLITS: tuple[_SplitChildSeed, ...] = (
+    _SplitChildSeed(
+        amount="5000",
+        category_name="Salary",
+        payee="Acme Corp Payroll",
+        note="Gross salary",
+        reviewed=True,
+        tags=("recurring",),
+    ),
+    _SplitChildSeed(
+        amount="-1150",
+        category_name="Taxes",
+        payee="Acme Corp Payroll",
+        note="Federal and state withholding",
+        reviewed=True,
+        tags=("tax-deductible",),
+    ),
+    _SplitChildSeed(
+        amount="-350",
+        category_name="Health & Benefits",
+        payee="Acme Corp Payroll",
+        note="Health insurance and benefits",
+        reviewed=True,
+        tags=("recurring",),
+    ),
+)
+
 _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
     _TransactionSeed(
         account_name="Main Checking",
@@ -332,32 +366,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
         category_name=None,
         status="reconciled",
         reviewed=True,
-        splits=(
-            _SplitChildSeed(
-                amount="5000",
-                category_name="Salary",
-                payee="Acme Corp Payroll",
-                note="Gross salary",
-                reviewed=True,
-                tags=("recurring",),
-            ),
-            _SplitChildSeed(
-                amount="-1150",
-                category_name="Taxes",
-                payee="Acme Corp Payroll",
-                note="Federal and state withholding",
-                reviewed=True,
-                tags=("tax-deductible",),
-            ),
-            _SplitChildSeed(
-                amount="-350",
-                category_name="Health & Benefits",
-                payee="Acme Corp Payroll",
-                note="Health insurance and benefits",
-                reviewed=True,
-                tags=("recurring",),
-            ),
-        ),
+        splits=_PAYCHECK_SPLITS,
     ),
     _TransactionSeed(
         account_name="Main Checking",
@@ -365,7 +374,7 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
         asset_name="US Dollar",
         amount="-1850",
         payee="City Property Mgmt",
-        note="December apartment rent",
+        note="%B apartment rent",
         category_name="Housing & Utilities",
         status="reconciled",
         reviewed=True,
@@ -481,7 +490,234 @@ _REALISTIC_TRANSACTIONS: tuple[_TransactionSeed, ...] = (
         status="pending",
         reviewed=False,
     ),
+    # The month before: complete, and entirely in US dollars.
+    _TransactionSeed(
+        account_name="Main Checking",
+        date="2026-11-01",
+        asset_name="US Dollar",
+        amount="3500",
+        payee="Acme Corp Payroll",
+        note="Bi-weekly paycheck net deposit",
+        category_name=None,
+        status="reconciled",
+        reviewed=True,
+        splits=_PAYCHECK_SPLITS,
+    ),
+    _TransactionSeed(
+        account_name="Main Checking",
+        date="2026-11-03",
+        asset_name="US Dollar",
+        amount="-1850",
+        payee="City Property Mgmt",
+        note="%B apartment rent",
+        category_name="Housing & Utilities",
+        status="reconciled",
+        reviewed=True,
+        tags=("recurring",),
+    ),
+    _TransactionSeed(
+        account_name="Sapphire Reserve",
+        date="2026-11-06",
+        asset_name="US Dollar",
+        amount="-138.4",
+        payee="Trader Joe's",
+        note="Weekly groceries",
+        category_name="Groceries",
+        status="reconciled",
+        reviewed=True,
+    ),
+    _TransactionSeed(
+        account_name="Sapphire Reserve",
+        date="2026-11-08",
+        asset_name="US Dollar",
+        amount="-24.5",
+        payee="Blue Door Cafe",
+        note="Sunday brunch",
+        category_name="Dining",
+        status="reconciled",
+        reviewed=True,
+    ),
+    _TransactionSeed(
+        account_name="Sapphire Reserve",
+        date="2026-11-13",
+        asset_name="US Dollar",
+        amount="-152.75",
+        payee="Whole Foods Market",
+        note="Weekly groceries",
+        category_name="Groceries",
+        status="reconciled",
+        reviewed=True,
+    ),
+    _TransactionSeed(
+        account_name="Taxable Brokerage",
+        date="2026-11-18",
+        asset_name="US Dollar",
+        amount="98.6",
+        payee="Vanguard Settlement Fund",
+        note="Monthly dividend",
+        category_name="Interest & Dividends",
+        status="reconciled",
+        reviewed=True,
+    ),
+    _TransactionSeed(
+        account_name="Sapphire Reserve",
+        date="2026-11-20",
+        asset_name="US Dollar",
+        amount="-129.9",
+        payee="Trader Joe's",
+        note="Weekly groceries",
+        category_name="Groceries",
+        status="reconciled",
+        reviewed=True,
+    ),
+    _TransactionSeed(
+        account_name="Sapphire Reserve",
+        date="2026-11-22",
+        asset_name="US Dollar",
+        amount="-31.8",
+        payee="Golden Boy Pizza",
+        note="Takeout dinner",
+        category_name="Dining",
+        status="reconciled",
+        reviewed=True,
+    ),
+    _TransactionSeed(
+        account_name="Sapphire Reserve",
+        date="2026-11-27",
+        asset_name="US Dollar",
+        amount="-141.2",
+        payee="Whole Foods Market",
+        note="Weekly groceries",
+        category_name="Groceries",
+        status="reconciled",
+        reviewed=True,
+    ),
 )
+
+
+@dataclass(frozen=True)
+class _BudgetTargetSeed:
+    category_name: str
+    amount: str
+    month: str = "2026-11"
+    applies: Literal["onward", "this_month"] = "onward"
+
+
+# All in the base asset. Reimbursable has no target on purpose.
+_REALISTIC_BUDGET_TARGETS: tuple[_BudgetTargetSeed, ...] = (
+    _BudgetTargetSeed("Salary", "5000"),
+    _BudgetTargetSeed("Interest & Dividends", "100"),
+    _BudgetTargetSeed("Groceries", "-600"),
+    _BudgetTargetSeed("Housing & Utilities", "-1850"),
+    _BudgetTargetSeed("Taxes", "-1150"),
+    _BudgetTargetSeed("Health & Benefits", "-350"),
+    _BudgetTargetSeed("Dining", "-60"),
+    _BudgetTargetSeed("Travel", "-100"),
+    _BudgetTargetSeed("Travel", "-500", month="2026-12", applies="this_month"),
+    _BudgetTargetSeed("Shopping", "0"),
+)
+
+_REALISTIC_FUNDS: tuple[str, ...] = ("Monthly Budget", "Car", "Retirement", "Down Payment")
+_LONG_TERM_POOL_NAME = "Long-term investments"
+
+
+def _shift(written: str, now: str) -> str:
+    """Move a timestamp from around `_WRITTEN_FOR` to the same day around `now`, but never past it.
+
+    Written days must exist in every month, so none may be later than the 28th.
+    """
+    moment, current = datetime.fromisoformat(written), datetime.fromisoformat(now)
+    months = (current.year - _WRITTEN_FOR.year) * 12 + current.month - _WRITTEN_FOR.month
+    years, month_index = divmod(moment.month - 1 + months, 12)
+    moved = moment.replace(year=moment.year + years, month=month_index + 1)
+    return min(moved, current).isoformat().replace("+00:00", "Z")
+
+
+def _dated_note(note: str | None, timestamp: str) -> str | None:
+    return None if note is None else datetime.fromisoformat(timestamp).strftime(note)
+
+
+def _seed_budget_targets(
+    session: Session, categories: dict[str, Category], base_asset: Asset, *, now: str
+) -> None:
+    created_at = _shift(_SEED_CREATED_AT, now)
+    session.add_all(
+        BudgetAmount(
+            category_id=categories[target.category_name].id,
+            asset_id=base_asset.id,
+            month=_shift(f"{target.month}-01T00:00:00Z", now)[:7],
+            applies=target.applies,
+            amount=target.amount,
+            created_at=created_at,
+            updated_at=created_at,
+        )
+        for target in _REALISTIC_BUDGET_TARGETS
+    )
+
+
+def _seed_funds(
+    session: Session, accounts: dict[str, Account], assets: dict[str, Asset], *, now: str
+) -> None:
+    created_at = _shift(_SEED_CREATED_AT, now)
+    funds = {
+        name: Fund(name=name, sort_order=order, created_at=created_at, updated_at=created_at)
+        for order, name in enumerate(_REALISTIC_FUNDS)
+    }
+    pool = AllocationPool(name=_LONG_TERM_POOL_NAME, created_at=created_at, updated_at=created_at)
+    session.add_all([*funds.values(), pool])
+    session.flush()
+
+    checking = accounts["Main Checking"].id
+    usd = assets[_BASE_ASSET_NAME].id
+    vti = assets["Vanguard Total Stock Market ETF"].id
+    budget, car = funds["Monthly Budget"].id, funds["Car"].id
+    rules = (
+        AllocationEdge(
+            source_account_id=checking,
+            target_fund_id=budget,
+            rule_kind="fixed",
+            asset_id=usd,
+            quantity="3000",
+            priority=1,
+        ),
+        AllocationEdge(
+            source_account_id=checking,
+            target_fund_id=car,
+            rule_kind="fixed",
+            asset_id=usd,
+            quantity="4000",
+            priority=2,
+        ),
+        AllocationEdge(
+            source_account_id=accounts["Sapphire Reserve"].id,
+            target_fund_id=budget,
+            rule_kind="remainder",
+        ),
+        AllocationEdge(
+            source_account_id=accounts["Taxable Brokerage"].id,
+            target_pool_id=pool.id,
+            rule_kind="asset",
+            asset_id=vti,
+        ),
+        AllocationEdge(
+            source_pool_id=pool.id,
+            target_fund_id=funds["Retirement"].id,
+            rule_kind="percent",
+            percent="70",
+        ),
+        AllocationEdge(
+            source_pool_id=pool.id,
+            target_fund_id=funds["Down Payment"].id,
+            rule_kind="remainder",
+        ),
+    )
+    for rule in rules:
+        rule.created_at = rule.updated_at = created_at
+        session.add(rule)
+        session.flush()  # keeps ids in the order written
+    session.add(
+        FundExcludedAccount(account_id=accounts["Primary Residence"].id, created_at=created_at)
+    )
 
 
 def seed_database(
@@ -489,8 +725,9 @@ def seed_database(
     _settings: Settings,
     *,
     profile: Literal["realistic", "empty"] = "realistic",
+    as_of: str | None = None,
 ) -> dict[str, int]:
-    """Populate baseline settings, assets, rates, accounts, categories, tags, and transactions."""
+    """Populate the baseline data, dated relative to `as_of` (default: now)."""
     if profile == "empty":
         return {
             "settings": 0,
@@ -513,6 +750,8 @@ def seed_database(
     existing_category = session.scalar(select(Category.id).limit(1))
     existing_tag = session.scalar(select(Tag.id).limit(1))
     existing_tx = session.scalar(select(Transaction.id).limit(1))
+    existing_fund = session.scalar(select(Fund.id).limit(1))
+    existing_pool = session.scalar(select(AllocationPool.id).limit(1))
     if any(
         item is not None
         for item in (
@@ -523,10 +762,14 @@ def seed_database(
             existing_category,
             existing_tag,
             existing_tx,
+            existing_fund,
+            existing_pool,
         )
     ):
         return {"skipped": 1}
 
+    now = utc_now_iso() if as_of is None else normalize_utc_timestamp(as_of, field="as_of")
+    seed_created_at = _shift(_SEED_CREATED_AT, now)
     holding_count = 0
     snapshot_count = 0
     category_count = 0
@@ -545,8 +788,8 @@ def seed_database(
                 name=asset_name,
                 symbol=symbol,
                 notes=notes,
-                created_at=_SEED_CREATED_AT,
-                updated_at=_SEED_CREATED_AT,
+                created_at=seed_created_at,
+                updated_at=seed_created_at,
             )
             session.add(asset)
             assets_by_name[asset_name] = asset
@@ -559,32 +802,33 @@ def seed_database(
                 AppSetting(key="base_asset_id", value=str(base_asset.id)),
             ]
         )
-        session.add_all(
-            AssetRate(
-                asset_id=assets_by_name[rate_seed.asset_name].id,
-                quote_asset_id=base_asset.id,
-                rate=rate_seed.rate,
-                as_of=rate_seed.as_of,
-                source="manual",
-                note=rate_seed.note,
-                created_at=rate_seed.as_of,
+        for rate_seed in _REALISTIC_ASSET_RATES:
+            rate_as_of = _shift(rate_seed.as_of, now)
+            session.add(
+                AssetRate(
+                    asset_id=assets_by_name[rate_seed.asset_name].id,
+                    quote_asset_id=base_asset.id,
+                    rate=rate_seed.rate,
+                    as_of=rate_as_of,
+                    source="manual",
+                    note=_dated_note(rate_seed.note, rate_as_of),
+                    created_at=rate_as_of,
+                )
             )
-            for rate_seed in _REALISTIC_ASSET_RATES
-        )
 
         accounts_by_name: dict[str, Account] = {}
         for acct_seed in _REALISTIC_ACCOUNTS:
-            account_updated_at = acct_seed.archived_at or _SEED_CREATED_AT
+            archived_at = _shift(acct_seed.archived_at, now) if acct_seed.archived_at else None
             account = Account(
                 name=acct_seed.name,
                 source="manual",
                 institution_name=acct_seed.institution_name,
                 mask=acct_seed.mask,
                 status=acct_seed.status,
-                archived_at=acct_seed.archived_at,
+                archived_at=archived_at,
                 notes=acct_seed.notes,
-                created_at=_SEED_CREATED_AT,
-                updated_at=account_updated_at,
+                created_at=seed_created_at,
+                updated_at=archived_at or seed_created_at,
             )
             session.add(account)
             session.flush()
@@ -595,29 +839,31 @@ def seed_database(
                     enumerate(h_seed.snapshots),
                     key=lambda pair: (pair[1].as_of, pair[0]),
                 )[1]
+                latest_as_of = _shift(latest_snap.as_of, now)
                 holding = Holding(
                     account_id=account.id,
                     asset_id=assets_by_name[h_seed.asset_name].id,
                     source="manual",
                     quantity=latest_snap.quantity,
-                    as_of=latest_snap.as_of,
+                    as_of=latest_as_of,
                     notes=h_seed.notes,
-                    created_at=_SEED_CREATED_AT,
-                    updated_at=latest_snap.as_of,
+                    created_at=seed_created_at,
+                    updated_at=latest_as_of,
                 )
                 session.add(holding)
                 session.flush()
                 holding_count += 1
 
                 for snap_seed in h_seed.snapshots:
+                    snap_as_of = _shift(snap_seed.as_of, now)
                     session.add(
                         HoldingSnapshot(
                             holding_id=holding.id,
                             quantity=snap_seed.quantity,
-                            as_of=snap_seed.as_of,
+                            as_of=snap_as_of,
                             source="manual",
-                            note=snap_seed.note,
-                            created_at=snap_seed.as_of,
+                            note=_dated_note(snap_seed.note, snap_as_of),
+                            created_at=snap_as_of,
                         )
                     )
                     snapshot_count += 1
@@ -629,8 +875,8 @@ def seed_database(
                 sort_order=group_seed.sort_order,
                 status="active",
                 archived_at=None,
-                created_at=_SEED_CREATED_AT,
-                updated_at=_SEED_CREATED_AT,
+                created_at=seed_created_at,
+                updated_at=seed_created_at,
             )
             session.add(group)
             session.flush()
@@ -641,8 +887,8 @@ def seed_database(
                     sort_order=cat_seed.sort_order,
                     status="active",
                     archived_at=None,
-                    created_at=_SEED_CREATED_AT,
-                    updated_at=_SEED_CREATED_AT,
+                    created_at=seed_created_at,
+                    updated_at=seed_created_at,
                 )
                 session.add(category)
                 session.flush()
@@ -655,26 +901,26 @@ def seed_database(
                 name=tag_name,
                 status="active",
                 archived_at=None,
-                created_at=_SEED_CREATED_AT,
-                updated_at=_SEED_CREATED_AT,
+                created_at=seed_created_at,
+                updated_at=seed_created_at,
             )
             session.add(tag)
             session.flush()
             tags_by_name[tag_name] = tag
 
         for tx_seed in _REALISTIC_TRANSACTIONS:
-            tx_created = f"{tx_seed.date}T12:00:00Z"
-            tx_updated = tx_seed.deleted_at or tx_created
+            tx_created = _shift(f"{tx_seed.date}T12:00:00Z", now)
+            deleted_at = _shift(tx_seed.deleted_at, now) if tx_seed.deleted_at else None
             is_parent = bool(tx_seed.splits)
             tx = Transaction(
                 account_id=accounts_by_name[tx_seed.account_name].id,
                 parent_transaction_id=None,
                 is_split_parent=is_parent,
-                date=tx_seed.date,
+                date=tx_created[:10],
                 asset_id=assets_by_name[tx_seed.asset_name].id,
                 amount=tx_seed.amount,
                 payee=tx_seed.payee,
-                note=tx_seed.note,
+                note=_dated_note(tx_seed.note, tx_created),
                 category_id=(
                     categories_by_name[tx_seed.category_name].id
                     if tx_seed.category_name is not None
@@ -685,10 +931,10 @@ def seed_database(
                 is_transfer=tx_seed.is_transfer,
                 transfer_transaction_id=None,
                 source="manual",
-                deleted_at=tx_seed.deleted_at,
+                deleted_at=deleted_at,
                 deleted_with_parent=False,
                 created_at=tx_created,
-                updated_at=tx_updated,
+                updated_at=deleted_at or tx_created,
             )
             session.add(tx)
             session.flush()
@@ -733,12 +979,12 @@ def seed_database(
                     transaction_tag_count += 1
 
         # Paired transfer across Main Checking <-> Sapphire Reserve.
-        transfer_ts = "2026-12-10T12:00:00Z"
+        transfer_ts = _shift("2026-12-10T12:00:00Z", now)
         checking_leg = Transaction(
             account_id=accounts_by_name["Main Checking"].id,
             parent_transaction_id=None,
             is_split_parent=False,
-            date="2026-12-10",
+            date=transfer_ts[:10],
             asset_id=base_asset.id,
             amount="-450",
             payee="Chase Card Autopay",
@@ -761,7 +1007,7 @@ def seed_database(
             account_id=accounts_by_name["Sapphire Reserve"].id,
             parent_transaction_id=None,
             is_split_parent=False,
-            date="2026-12-10",
+            date=transfer_ts[:10],
             asset_id=base_asset.id,
             amount="450",
             payee="Chase Card Autopay",
@@ -782,6 +1028,9 @@ def seed_database(
         checking_leg.transfer_transaction_id = card_leg.id
         transaction_count += 2
 
+        _seed_budget_targets(session, categories_by_name, base_asset, now=now)
+        _seed_funds(session, accounts_by_name, assets_by_name, now=now)
+
     return {
         "settings": 2,
         "assets": len(_REALISTIC_ASSETS),
@@ -801,6 +1050,7 @@ def main() -> None:
     _ = models.__all__
     parser = argparse.ArgumentParser(description="Seed finances-v2 database deterministically.")
     parser.add_argument("--profile", choices=["realistic", "empty"], default="realistic")
+    parser.add_argument("--as-of", help="UTC timestamp to seed as of (default: now)")
     args = parser.parse_args()
 
     settings = get_settings()
@@ -810,7 +1060,7 @@ def main() -> None:
         install_ledger_triggers(conn, Base.metadata)
     factory = build_session_factory(engine)
     with factory() as session:
-        counts = seed_database(session, settings, profile=args.profile)
+        counts = seed_database(session, settings, profile=args.profile, as_of=args.as_of)
     print(f"Seeded ({args.profile}): {counts}")
 
 
