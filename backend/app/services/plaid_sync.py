@@ -47,6 +47,7 @@ from .plaid_links import (
     BALANCE_KEY,
     SECURITY_KEY_PREFIX,
     give_asset,
+    holding_currency,
     is_currency_ticker,
     is_unidentified_cash,
     move_currencyless_transactions,
@@ -400,12 +401,10 @@ class _SyncApplier:
         return row
 
     def _holding_currency(self, entry: HoldingData) -> str | None:
-        """The currency that identifies this position because its cash security has none."""
         row = self._security_rows.get(entry.security_id)
-        if row is None or not is_unidentified_cash(row):
+        if row is None:
             return None
-        symbol, _ = pick_currency_symbol(entry.iso_currency_code, entry.unofficial_currency_code)
-        return symbol
+        return holding_currency(row, entry.iso_currency_code, entry.unofficial_currency_code)
 
     def _position_asset(self, row: PlaidSecurity, ph: PlaidHolding | None) -> Asset:
         """The asset for a position whose own currency does not identify it."""
@@ -417,37 +416,6 @@ class _SyncApplier:
             row.updated_at = self.now
             return own
         return self.session.get_one(Asset, row.asset_id)
-
-    def _position_keys(
-        self, pa: PlaidAccount, entries: list[HoldingData]
-    ) -> dict[tuple[str, str | None], str]:
-        """The link key for each security and holding currency on one account.
-
-        Nearly always one per security. Cash held in several currencies gets a link for each, so
-        that each keeps its own holding and any asset the user chose.
-        """
-        currencies: dict[str, list[str | None]] = {}
-        for entry in entries:
-            seen = currencies.setdefault(entry.security_id, [])
-            currency = self._holding_currency(entry)
-            if currency not in seen:
-                seen.append(currency)
-        keys: dict[tuple[str, str | None], str] = {}
-        for security_id, symbols in currencies.items():
-            main_key = f"{SECURITY_KEY_PREFIX}{security_id}"
-            own_keys = {symbol: f"{main_key}:{symbol or ''}" for symbol in symbols}
-            link = self._plaid_holdings.get((pa.id, main_key))
-            unlinked = [s for s in symbols if (pa.id, own_keys[s]) not in self._plaid_holdings]
-            main: list[str | None] = []
-            if link is not None:
-                linked, _ = pick_currency_symbol(
-                    link.iso_currency_code, link.unofficial_currency_code
-                )
-                main = [s for s in unlinked if s == linked]
-            main = main or [s for s in unlinked if s is None] or unlinked[:1]
-            for symbol in symbols:
-                keys[security_id, symbol] = main_key if symbol in main else own_keys[symbol]
-        return keys
 
     # -- accounts ----------------------------------------------------------
 
@@ -668,16 +636,17 @@ class _SyncApplier:
         securities: dict[str, SecurityData],
     ) -> None:
         totals: dict[int, list[Decimal]] = {}
-        links: list[tuple[str, int, int, HoldingData]] = []
+        links: dict[str, tuple[int, int, HoldingData]] = {}
         # A null quantity is missing data, not a sale: its linked holding stays as it is.
         unreported: set[int] = set()
         for entry in holdings:
             if entry.quantity is not None:
                 self._security_row(entry.security_id, securities.get(entry.security_id))
-        keys = self._position_keys(pa, holdings)
-        for entry in holdings:
+        # If one security comes in several currencies, only its first entry is linked. That is one
+        # without a currency if possible, since only the link remembers what the user chose for it.
+        for entry in sorted(holdings, key=lambda e: self._holding_currency(e) is not None):
             currency = self._holding_currency(entry)
-            key = keys[entry.security_id, currency]
+            key = f"{SECURITY_KEY_PREFIX}{entry.security_id}"
             ph = self._plaid_holdings.get((pa.id, key))
             if entry.quantity is None:
                 if ph is not None:
@@ -704,15 +673,19 @@ class _SyncApplier:
             if ph is None:
                 target_asset, imported = asset.id, asset.id
             else:
-                target_asset, imported = self._route(ph, asset, in_place=True)
+                # A holding already in another currency, or still in use, keeps its history.
+                in_place = currency is None or (
+                    ph.imported_asset_id == row.own_asset_id and row.own_asset_id not in totals
+                )
+                target_asset, imported = self._route(ph, asset, in_place=in_place)
             totals.setdefault(target_asset, []).append(entry.quantity)
-            links.append((key, target_asset, imported, entry))
+            links.setdefault(key, (target_asset, imported, entry))
 
         present: set[int] = set()
         for asset_id, quantities in totals.items():
             quantity = self.canonical(sum_decimals(quantities), "quantity")
             present.add(self._upsert_holding(account.id, asset_id, quantity).id)
-        for key, target_asset, imported, entry in links:
+        for key, (target_asset, imported, entry) in links.items():
             self._link(pa, key, self._holdings[account.id][target_asset], imported, entry)
 
         kept = present | unreported

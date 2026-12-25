@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -24,8 +24,6 @@ from ..validation import normalize_optional_symbol
 from .errors import ConflictError
 
 BALANCE_KEY = "__balance__"
-# Followed by the security's ID. If an account holds one cash security in several currencies, the
-# extra links also end in ":" and their currency.
 SECURITY_KEY_PREFIX = "security:"
 CURRENCY_TICKER_PREFIX = "CUR:"
 
@@ -88,6 +86,18 @@ def is_unidentified_cash(security: PlaidSecurity) -> bool:
     )
 
 
+def holding_currency(security: PlaidSecurity, iso: object, unofficial: object) -> str | None:
+    """The currency a holding gives its cash security, which Plaid never identified itself.
+
+    A security that lost its ticker or currency keeps its asset instead: units of a money market
+    fund must not turn into dollars.
+    """
+    if not is_unidentified_cash(security) or security.asset_id not in (None, security.own_asset_id):
+        return None
+    symbol, _ = pick_currency_symbol(iso, unofficial)
+    return symbol
+
+
 def _connected_plaid_account(session: Session, account_id: int) -> PlaidAccount | None:
     return session.scalars(
         select(PlaidAccount)
@@ -115,20 +125,17 @@ def _is_users_to_identify(
             plaid_account.iso_currency_code, plaid_account.unofficial_currency_code
         )
         return symbol is None or session.get_one(Asset, link.imported_asset_id).is_unknown
-    security_id = link.external_key.removeprefix(SECURITY_KEY_PREFIX)
     security = session.scalars(
-        select(PlaidSecurity)
-        .where(
-            PlaidSecurity.external_security_id.in_([security_id, security_id.rpartition(":")[0]])
+        select(PlaidSecurity).where(
+            PlaidSecurity.external_security_id
+            == link.external_key.removeprefix(SECURITY_KEY_PREFIX)
         )
-        .order_by(func.length(PlaidSecurity.external_security_id).desc())
-    ).first()
-    if security is None:
-        return False
+    ).one()
     if link.imported_asset_id == security.own_asset_id:
         return True
-    holding_symbol, _ = pick_currency_symbol(link.iso_currency_code, link.unofficial_currency_code)
-    return holding_symbol is None and is_unidentified_cash(security)
+    return is_unidentified_cash(security) and not holding_currency(
+        security, link.iso_currency_code, link.unofficial_currency_code
+    )
 
 
 def change_holding_asset(session: Session, holding: Holding, asset: Asset, *, now: str) -> None:
