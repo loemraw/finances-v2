@@ -1,4 +1,4 @@
-/** The one place that knows how the pages fit together, so that no page writes down an address. */
+/** The main sections, and the way one level up from any page. */
 
 /** The main sections, in the order the main navigation shows them. */
 export const MAIN_SECTIONS = [
