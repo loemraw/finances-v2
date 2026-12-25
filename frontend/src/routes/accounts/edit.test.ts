@@ -11,6 +11,7 @@ import {
 	findAlert,
 	findField,
 	linkAbove,
+	linksAbove,
 	noField,
 	open,
 	optionsOf,
@@ -87,6 +88,17 @@ describe('editing an account', () => {
 		});
 	});
 
+	it.each(['999', 'abc'])('only links to the list when account "%s" does not exist', async (id) => {
+		backend.addDollar();
+		await open(`/accounts/${id}/edit`);
+
+		await screen.findByRole('heading', { level: 1, name: 'Account not found' });
+		await settle();
+		expect(linksAbove()).toEqual([]);
+		const links = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
+		expect(links).toEqual(['/accounts']);
+	});
+
 	/** The edit page of an account at `bank`, when Ally and Chase have been used too. */
 	async function openAt(bank: string | null) {
 		backend.addDollar();
@@ -113,6 +125,18 @@ describe('editing an account', () => {
 
 		await waitFor(() => expect(account.name).toBe('Checking'));
 		expect(account.institution_name).toBe(bank);
+	});
+
+	it('offers a bank that only an archived account uses', async () => {
+		backend.addDollar();
+		backend.addAccount({ name: 'Old savings', institution_name: 'Ally', status: 'archived' });
+		const account = backend.addAccount({ name: 'Everyday' });
+		await open(`/accounts/${account.id}/edit`);
+		await waitFor(async () => expect(await findField('Name')).toHaveValue('Everyday'));
+
+		await waitFor(() => {
+			expect(optionsOf(field('Bank (optional)'))).toEqual(['No bank', 'Ally', 'Another bank…']);
+		});
 	});
 
 	it.each([

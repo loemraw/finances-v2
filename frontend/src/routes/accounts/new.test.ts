@@ -139,6 +139,16 @@ describe('adding an account', () => {
 		expect(noField('Bank name')).toBe(true);
 	});
 
+	it('offers a bank that only an archived account uses', async () => {
+		backend.addDollar();
+		backend.addAccount({ name: 'Old savings', institution_name: 'Ally', status: 'archived' });
+		await openForm();
+
+		await waitFor(() => {
+			expect(optionsOf(field('Bank (optional)'))).toEqual(['No bank', 'Ally', 'Another bank…']);
+		});
+	});
+
 	it.each([
 		['no bank, when none is chosen', null, null],
 		['no bank, when that is chosen', 'No bank', null],

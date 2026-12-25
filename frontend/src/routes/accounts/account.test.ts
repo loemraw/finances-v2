@@ -12,6 +12,7 @@ import {
 	findAlert,
 	findField,
 	linkAbove,
+	linksAbove,
 	noField,
 	NOT_QUANTITIES,
 	open,
@@ -238,6 +239,7 @@ describe("an account's page", () => {
 		expect(
 			await screen.findByRole('heading', { level: 1, name: 'Account not found' })
 		).toBeVisible();
+		expect(linksAbove()).toEqual([]);
 		const links = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
 		expect(links).toContain('/accounts');
 		expect(document.body).not.toHaveTextContent('Everyday');

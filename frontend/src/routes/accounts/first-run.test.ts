@@ -6,6 +6,7 @@ import {
 	field,
 	findAlert,
 	findField,
+	linksAbove,
 	open,
 	press,
 	settle,
@@ -29,6 +30,7 @@ describe('the first run', () => {
 		expect(field('Currency code')).toHaveValue('USD');
 		expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
 		await settle();
+		expect(linksAbove()).toEqual([]);
 		expect(backend.reads.filter((read) => read.includes('valuation'))).toEqual([]);
 
 		await press('Save currency');
