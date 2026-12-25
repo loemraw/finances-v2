@@ -11,6 +11,7 @@
 	let { children }: { children: Snippet } = $props();
 
 	const primaryNav: NavItem[] = [
+		{ label: 'Accounts', href: '/accounts' },
 		{ label: 'Transactions', href: '/transactions' },
 		{ label: 'Budgets', href: '/budgets' }
 	];

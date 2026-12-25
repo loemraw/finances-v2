@@ -1,0 +1,76 @@
+<script lang="ts">
+	import { api, reasonFor, unwrap } from '$lib/api/client';
+	import { Button, focusFirstInvalid, Notice, PageHeader, TextField } from '$lib/ui';
+	import { BASE_ASSET_KEY, saveAsset, type CreatedAsset } from './data';
+
+	let { onsaved }: { onsaved: () => void } = $props();
+
+	let name = $state('US Dollar');
+	let code = $state('USD');
+	let errors = $state<{ name?: string; code?: string }>({});
+	let error = $state<string | null>(null);
+	let saving = false;
+	let created: CreatedAsset | null = null;
+	let form: HTMLFormElement | undefined = $state();
+
+	async function save(event: SubmitEvent) {
+		event.preventDefault();
+		if (saving) {
+			return;
+		}
+		const currency = { name: name.trim(), code: code.trim().toUpperCase() };
+		errors = {
+			name: currency.name ? undefined : 'Enter a name',
+			code: currency.code ? undefined : 'Enter a currency code'
+		};
+		if (errors.name || errors.code) {
+			void focusFirstInvalid(form);
+			return;
+		}
+		saving = true;
+		error = null;
+		try {
+			const assets = await unwrap(api.GET('/api/assets'));
+			let id = assets.find((a) => a.symbol === currency.code && a.id !== created?.id)?.id;
+			if (id === undefined) {
+				created = await saveAsset(created, currency.name, currency.code);
+				id = created.id;
+			}
+			await unwrap(
+				api.PUT('/api/settings/{key}', {
+					params: { path: { key: BASE_ASSET_KEY } },
+					body: { value: String(id), reason: 'Choose main currency' }
+				})
+			);
+			onsaved();
+		} catch (err) {
+			error = reasonFor(err);
+		} finally {
+			saving = false;
+		}
+	}
+</script>
+
+<PageHeader
+	title="Choose your main currency"
+	lead="Net worth and the value of every account are shown in it."
+/>
+
+<form class="ui-form" novalidate onsubmit={save} bind:this={form}>
+	<div class="ui-form__row">
+		<TextField label="Currency name" class="ui-field--grow" bind:value={name} error={errors.name} />
+		<TextField
+			label="Currency code"
+			class="ui-field--short"
+			mono
+			bind:value={code}
+			error={errors.code}
+		/>
+	</div>
+	{#if error}
+		<Notice tone="error">{error}</Notice>
+	{/if}
+	<div class="ui-form__actions">
+		<Button type="submit" variant="primary">Save currency</Button>
+	</div>
+</form>
