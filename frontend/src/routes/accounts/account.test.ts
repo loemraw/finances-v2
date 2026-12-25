@@ -103,6 +103,61 @@ describe("an account's page", () => {
 		expect(document.body).not.toHaveTextContent('$0.00');
 	});
 
+	it('does not ask for the price of something it holds none of', async () => {
+		const dollar = backend.addDollar();
+		const bike = backend.addAsset('Sold bike');
+		const account = backend.addAccount({ name: 'Garage' }, [
+			[dollar, [DEC_15, '10']],
+			[bike, [NOV_15, '1'], [DEC_15, '0']]
+		]);
+
+		await open(`/accounts/${account.id}`);
+		await press('Show 1 empty holding');
+
+		const table = await holdingsTable();
+		await waitFor(() => expect(rowOf(table, 'Sold bike')).toBeVisible());
+		expect(textOf(document.body)).not.toMatch(/no price/i);
+	});
+
+	const NO_PRICE = /no price|without a price/i;
+	const NOT_KNOWN = /(isn['’]t|not) known/i;
+
+	it('leaves out an unknown currency because it is not known, not for want of a price', async () => {
+		const dollar = backend.addDollar();
+		const unknown = backend.addAsset('Unknown Currency', null, true);
+		const account = backend.addAccount({ name: 'Travel card' }, [
+			[dollar, [DEC_15, '50']],
+			[unknown, [DEC_15, '7']]
+		]);
+
+		await open(`/accounts/${account.id}`);
+
+		const table = await holdingsTable();
+		expect(rowOf(table, 'Unknown Currency')).toHaveTextContent('No price');
+		expectAmount(textOutsideTables(), '$50.00');
+		expect(textOutsideTables()).toContain('Unknown Currency');
+		expect(textOutsideTables()).toMatch(NOT_KNOWN);
+		expect(textOutsideTables()).not.toMatch(NO_PRICE);
+	});
+
+	it('gives each reason when it leaves out both kinds', async () => {
+		const dollar = backend.addDollar();
+		const painting = backend.addAsset('Painting');
+		const unknown = backend.addAsset('Unknown Currency', null, true);
+		const account = backend.addAccount({ name: 'Attic' }, [
+			[dollar, [DEC_15, '50']],
+			[painting, [DEC_15, '1']],
+			[unknown, [DEC_15, '7']]
+		]);
+
+		await open(`/accounts/${account.id}`);
+
+		await holdingsTable();
+		for (const words of [/Painting/, NO_PRICE, /Unknown Currency/, NOT_KNOWN]) {
+			expect(textOutsideTables()).toMatch(words);
+		}
+	});
+
 	it('shows a small price with the digits that matter', async () => {
 		backend.addDollar();
 		const coin = backend.addAsset('Dogcoin', 'DOG');
@@ -495,6 +550,38 @@ describe('updating a holding', () => {
 		expectAmount(row, '$300.00');
 	});
 
+	it('says that it was saved when the page cannot refresh afterwards', async () => {
+		const { account, etf, form } = await openVti();
+		await type(field('Quantity', form), '45');
+		backend.offlineAfterSave = true;
+		await press('Save', form);
+
+		await waitFor(() => expect(statusText()).toMatch(/couldn't refresh/i));
+		expect(statusText()).toContain('Saved');
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(backend.quantityOf(account, etf)).toBe('45');
+
+		backend.offline = false;
+		await press('Try again');
+
+		await waitFor(async () => {
+			expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), '45');
+		});
+		await waitFor(() => expect(statusText()).not.toMatch(/couldn't refresh/i));
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(backend.sent).toHaveLength(1);
+	});
+
+	it('stays open, with what was typed, when "Update" is pressed again', async () => {
+		const { form } = await openVti();
+		await type(field('Quantity', form), '45');
+
+		await press('Update VTI');
+		await settle();
+
+		expect(field('Quantity', screen.getByRole('form', { name: 'Update VTI' }))).toHaveValue('45');
+	});
+
 	it('allows nothing else while it is saving', async () => {
 		const dollar = backend.addDollar();
 		const etf = backend.addAsset('Total Market ETF', 'VTI');
@@ -649,6 +736,37 @@ describe('adding a holding', () => {
 });
 
 describe('adding a holding of an asset with a price', () => {
+	it('has to be told what is in it when the main currency is already held', async () => {
+		const dollar = backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		backend.addRate(etf, '295', DEC_15);
+		const account = backend.addAccount({ name: 'Brokerage' }, [[dollar, [DEC_15, '10']]]);
+		await open(`/accounts/${account.id}`);
+		await press('Add holding');
+		const form = await screen.findByRole('form', { name: 'Add holding' });
+		await waitFor(() => expect(field("What's in it?", form)).toHaveDisplayValue('Choose…'));
+
+		await press('Save holding', form);
+		await expectFieldError("What's in it?", "Choose what's in it", () => form);
+		await settle();
+		expect(backend.sent).toEqual([]);
+
+		await choose(field("What's in it?", form), 'Total Market ETF (VTI)');
+		await waitFor(() => {
+			expect(field('Price of one (USD, optional)', form)).toHaveValue('295');
+		});
+	});
+
+	it('says that the price is used in every account, but not for something new', async () => {
+		const { form } = await openVti();
+		expect(textOf(form)).toMatch(/every account/i);
+
+		await choose(field("What's in it?", form), 'Something new…');
+		await findField('What is it?', form);
+		expect(field('Price of one (USD, optional)', form)).toBeVisible();
+		expect(textOf(form)).not.toMatch(/every account/i);
+	});
+
 	/** The form, with VTI chosen and its current price of 295 filled in. */
 	async function openVti(source = 'manual') {
 		const dollar = backend.addDollar();
@@ -755,7 +873,7 @@ describe('history', () => {
 	/** Dates in a table, in the order they are shown. */
 	const dates = (table: HTMLElement) => textOf(table).match(/(Nov|Dec) \d+/g);
 
-	it('lists who recorded what, newest first, and follows the holding last updated', async () => {
+	it('lists who recorded what, newest first, and shows what was just recorded', async () => {
 		const dollar = backend.addDollar();
 		const etf = backend.addAsset('Total Market ETF', 'VTI');
 		const account = backend.addAccount({ name: 'Brokerage' }, [
@@ -789,6 +907,29 @@ describe('history', () => {
 	});
 
 	const isDollar = (option: HTMLElement) => /US Dollar|USD/.test(option.textContent ?? '');
+
+	it('follows the holding whose update form was opened', async () => {
+		const dollar = backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		const account = backend.addAccount({ name: 'Brokerage' }, [
+			[dollar, [DEC_15, '10', 'Statement']],
+			[etf, [DEC_15, '42.1', 'First buy']]
+		]);
+		await open(`/accounts/${account.id}`);
+		await findField('Holding');
+
+		// Both ways, so that neither can be where the page happens to start.
+		for (const [name, option, note] of [
+			['VTI', /VTI|Total Market ETF/, 'First buy'],
+			['USD', /USD|US Dollar/, 'Statement'],
+			['VTI', /VTI|Total Market ETF/, 'First buy']
+		] as const) {
+			await press(`Update ${name}`);
+			await screen.findByRole('form', { name: `Update ${name}` });
+			await waitFor(() => expect(field('Holding')).toHaveDisplayValue(option));
+			await waitFor(async () => expect(await historyTable()).toHaveTextContent(note));
+		}
+	});
 
 	it('names the bank for a connected account, without a picker for one holding', async () => {
 		const dollar = backend.addDollar();
@@ -867,6 +1008,21 @@ describe('history', () => {
 			expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), scenario.backTo);
 		});
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('names the quantity of the entry it asks about', async () => {
+		const dollar = backend.addDollar();
+		const account = backend.addAccount({ name: 'Everyday' }, [
+			[dollar, [NOV_15, '40.5'], [DEC_15, '42.1']]
+		]);
+		await open(`/accounts/${account.id}`);
+		await screen.findByRole('button', { name: 'Delete entry for Nov 15, 2026' });
+		const before = countAmount(textOf(document.body), '40.5');
+
+		await press('Delete entry for Nov 15, 2026');
+		await screen.findByRole('button', { name: 'Keep entry' });
+
+		expect(countAmount(textOf(document.body), '40.5')).toBeGreaterThan(before);
 	});
 
 	it('does not say the quantity changes when an older entry is deleted', async () => {
