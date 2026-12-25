@@ -54,7 +54,7 @@ fmt:
     uv run --project backend ruff format backend/app backend/migrations dev tests/unit tests/acceptance
     npm --prefix frontend run format
 
-# Run fast builder-owned unit tests only
+# Run fast unit tests only
 test-unit:
     npm --prefix frontend run test:unit
     PYTHONPATH="$PWD:$PWD/backend" uv run --project backend pytest -q tests/unit
