@@ -5,7 +5,9 @@ Kept free of the other services so both manual account edits and the Plaid sync 
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from collections.abc import Sequence
+
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..models import (
@@ -72,7 +74,7 @@ def security_symbol(
 
 
 def is_unidentified_cash(security: PlaidSecurity) -> bool:
-    """Whether Plaid's latest data for a cash position has neither a ticker nor a currency."""
+    """Whether Plaid's latest data for a cash security has neither a ticker nor a currency."""
     return security.plaid_type == "cash" and (
         security_symbol(
             security.ticker_symbol,
@@ -82,6 +84,18 @@ def is_unidentified_cash(security: PlaidSecurity) -> bool:
         )
         is None
     )
+
+
+def holding_currency(security: PlaidSecurity, iso: object, unofficial: object) -> str | None:
+    """The currency a holding gives its cash security, which Plaid never identified itself.
+
+    A security that lost its ticker or currency keeps its asset instead: units of a money market
+    fund must not turn into dollars.
+    """
+    if not is_unidentified_cash(security) or security.asset_id not in (None, security.own_asset_id):
+        return None
+    symbol, _ = pick_currency_symbol(iso, unofficial)
+    return symbol
 
 
 def _connected_plaid_account(session: Session, account_id: int) -> PlaidAccount | None:
@@ -117,15 +131,19 @@ def _is_users_to_identify(
             == link.external_key.removeprefix(SECURITY_KEY_PREFIX)
         )
     ).one()
-    return is_unidentified_cash(security)
+    if link.imported_asset_id == security.own_asset_id:
+        return True
+    return is_unidentified_cash(security) and not holding_currency(
+        security, link.iso_currency_code, link.unofficial_currency_code
+    )
 
 
 def change_holding_asset(session: Session, holding: Holding, asset: Asset, *, now: str) -> None:
     """Apply the user's asset choice inside the caller's ledger_commit.
 
-    On a connected account only a holding Plaid could not identify, or one the user already
-    chose, can change. If Plaid entries share the holding, that must be true of all of them,
-    because the change applies to every entry's quantity.
+    On a connected account only a holding Plaid could not identify when it got its asset, or one
+    the user already chose, can change. If Plaid entries share the holding, that must be true of
+    all of them, because the change applies to every entry's quantity.
     """
     session.refresh(holding)
     plaid_account = _connected_plaid_account(session, holding.account_id)
@@ -151,6 +169,48 @@ def change_holding_asset(session: Session, holding: Holding, asset: Asset, *, no
         )
 
 
+def split_children(session: Session, tx: Transaction) -> Sequence[Transaction]:
+    """The split children that share tx's fate: its active ones, or those deleted with it."""
+    if not tx.is_split_parent:
+        return []
+    session.flush()
+    return session.scalars(
+        select(Transaction)
+        .where(
+            Transaction.parent_transaction_id == tx.id,
+            or_(Transaction.deleted_at.is_(None), Transaction.deleted_with_parent.is_(True)),
+        )
+        .execution_options(populate_existing=True)
+    ).all()
+
+
+def give_asset(
+    session: Session,
+    mapping: PlaidTransaction,
+    tx: Transaction,
+    asset_id: int,
+    *,
+    now: str,
+    include_reconciled: bool,
+) -> bool:
+    """Set the asset of a Plaid transaction and its split children, unless it must stay.
+
+    Paired transfers and split parents with a paired child must keep matching their
+    counterparts, and only the user's own choice changes a reconciled transaction.
+    """
+    if tx.status == "reconciled" and not include_reconciled:
+        return False
+    rows = (tx, *split_children(session, tx))
+    if any(row.transfer_transaction_id is not None for row in rows):
+        return False
+    for row in rows:
+        row.asset_id = asset_id
+        row.updated_at = now
+    mapping.imported_asset_id = asset_id
+    mapping.updated_at = now
+    return True
+
+
 def move_currencyless_transactions(
     session: Session,
     plaid_account: PlaidAccount,
@@ -161,42 +221,27 @@ def move_currencyless_transactions(
 ) -> None:
     """Give the account's transactions that Plaid sent without a currency its balance's asset.
 
-    Skips transactions whose asset or account the user changed, paired transfers, and split
-    parents with a paired child, whose assets must keep matching their counterparts.
+    Skips transactions whose asset or account the user changed; Unknown Currency is never the
+    user's choice. Deleted ones move too, so that restoring them brings back the right asset.
     """
     session.flush()
-    stmt = (
+    rows = session.execute(
         select(PlaidTransaction, Transaction)
         .join(Transaction, Transaction.id == PlaidTransaction.transaction_id)
+        .join(Asset, Asset.id == Transaction.asset_id)
         .where(
             PlaidTransaction.plaid_item_id == plaid_account.plaid_item_id,
             PlaidTransaction.plaid_account_id == plaid_account.external_account_id,
             PlaidTransaction.iso_currency_code.is_(None),
             PlaidTransaction.unofficial_currency_code.is_(None),
-            PlaidTransaction.imported_asset_id == Transaction.asset_id,
+            or_(
+                PlaidTransaction.imported_asset_id == Transaction.asset_id,
+                Asset.is_unknown.is_(True),
+            ),
             Transaction.account_id == plaid_account.account_id,
             Transaction.asset_id != asset_id,
-            Transaction.deleted_at.is_(None),
-            Transaction.transfer_transaction_id.is_(None),
         )
         .execution_options(populate_existing=True)
-    )
-    if not include_reconciled:
-        stmt = stmt.where(Transaction.status != "reconciled")
-    for mapping, tx in session.execute(stmt).all():
-        children = (
-            session.scalars(
-                select(Transaction)
-                .where(Transaction.parent_transaction_id == tx.id, Transaction.deleted_at.is_(None))
-                .execution_options(populate_existing=True)
-            ).all()
-            if tx.is_split_parent
-            else []
-        )
-        if any(child.transfer_transaction_id is not None for child in children):
-            continue
-        for row in (tx, *children):
-            row.asset_id = asset_id
-            row.updated_at = now
-        mapping.imported_asset_id = asset_id
-        mapping.updated_at = now
+    ).all()
+    for mapping, tx in rows:
+        give_asset(session, mapping, tx, asset_id, now=now, include_reconciled=include_reconciled)

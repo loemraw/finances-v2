@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import httpx
 
 from .conftest import LiveStack
@@ -48,3 +51,28 @@ def test_api_mutation_records_immutable_ledger_commit_and_patch(
         == {"old": "America/Los_Angeles", "new": "America/New_York"}
         for p in latest["patches"]
     )
+
+
+def test_simultaneous_first_saves_of_a_setting_all_succeed(
+    live_stack: LiveStack,
+) -> None:
+    clients = 8
+    start = Barrier(clients)
+
+    def put(key: str, value: str) -> int:
+        start.wait(timeout=10)
+        url = f"{live_stack.app_url}/api/settings/{key}"
+        return httpx.put(url, json={"value": value}, timeout=15.0).status_code
+
+    # Several keys, because one round alone can miss the race.
+    keys = [f"race_{n}" for n in range(10)]
+    values = [str(n) for n in range(clients)]
+    with ThreadPoolExecutor(clients) as pool:
+        statuses = {key: list(pool.map(put, [key] * clients, values)) for key in keys}
+
+    assert statuses == {key: [200] * clients for key in keys}
+    stored = {
+        row["key"]: row["value"]
+        for row in httpx.get(f"{live_stack.app_url}/api/settings").json()
+    }
+    assert all(stored[key] in values for key in keys)

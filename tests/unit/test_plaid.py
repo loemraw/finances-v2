@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -765,6 +767,60 @@ def test_batch_sync_isolates_failing_items(harness: PlaidHarness) -> None:
     )
     batch = harness.api.post("/api/plaid/sync").json()
     assert [r["item_id"] for r in batch["results"]] == [first["id"]]
+
+
+def test_batch_sync_isolates_an_unexpected_error(
+    harness: PlaidHarness, tmp_path: Path
+) -> None:
+    def state(name: str, balance: float) -> dict[str, Any]:
+        added = [_txn(f"t-{name}", 5, account_id=f"acc-{name}")]
+        return {
+            "item": {"item_id": f"item-{name}", "products": ["transactions"]},
+            "accounts": [_depository(f"acc-{name}", balance)],
+            "sync_pages": _pages({"has_more": False}, {"added": added}),
+        }
+
+    names = ("broken", "healthy")
+    tokens = {
+        f"public-{n}": {"access_token": f"access-{n}", "item_id": f"item-{n}"}
+        for n in names
+    }
+
+    def set_balances(balance: float) -> None:
+        items = {f"access-{n}": state(n, balance) for n in names}
+        harness.fake("/_control/set-state", {"public_tokens": tokens, "items": items})
+
+    set_balances(10)
+    items = [harness.connect(public_token=f"public-{n}")["item"] for n in names]
+    account_ids = [item["accounts"][0]["account_id"] for item in items]
+
+    # Nothing in the app expects the database itself to refuse this one transaction.
+    with closing(sqlite3.connect(tmp_path / "plaid_unit.db")) as db:
+        db.execute(
+            """
+            CREATE TRIGGER refuse_one BEFORE INSERT ON plaid_transaction
+            WHEN NEW.external_transaction_id = 't-broken'
+            BEGIN SELECT RAISE(ABORT, 'refused'); END
+            """
+        )
+        db.commit()
+    set_balances(20)
+    response = harness.api.post("/api/plaid/sync")
+    assert response.status_code == 200, response.text
+    batch = response.json()
+    assert [(r["status"], r["error_code"]) for r in batch["results"]] == [
+        ("error", "SYNC_FAILED"),
+        ("ok", None),
+    ]
+    assert (batch["synced_count"], batch["failed_count"]) == (1, 1)
+
+    # The failed sync saved nothing, not even the balance it read first.
+    quantities = [
+        harness.account(account_id)["holdings"][0]["quantity"]
+        for account_id in account_ids
+    ]
+    assert quantities == ["10", "20"]
+    assert [len(harness.transactions(account_id=a)) for a in account_ids] == [0, 1]
 
 
 def test_exchange_failures(harness: PlaidHarness) -> None:
