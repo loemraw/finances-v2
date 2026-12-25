@@ -103,7 +103,7 @@ export function textOf(element: Element): string {
 	const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
 	while (walker.nextNode()) {
 		const parent = walker.currentNode.parentElement;
-		if (!parent?.closest('option, datalist, script, style')) {
+		if (!parent?.closest('option, script, style')) {
 			pieces.push(walker.currentNode.textContent ?? '');
 		}
 	}

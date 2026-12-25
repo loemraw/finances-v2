@@ -15,7 +15,9 @@ function routeOf(url: URL): { id: string; params: Record<string, string> } {
 class FakePage {
 	url = $state.raw<URL>(new SvelteURL('/accounts', ORIGIN));
 	params = $state.raw<Record<string, string>>({});
-	route = $state.raw<{ id: string }>({ id: '/accounts' });
+	route = $state.raw<{ id: string | null }>({ id: '/accounts' });
+	status = $state.raw(200);
+	error = $state.raw<{ message: string } | null>(null);
 }
 
 export const page = new FakePage();
@@ -28,6 +30,17 @@ export function visit(path: string): void {
 	const { id, params } = routeOf(page.url);
 	page.params = params;
 	page.route = { id };
+	page.status = 200;
+	page.error = null;
+}
+
+/** As when the address belongs to no page, and the error page is shown for it. */
+export function visitNowhere(path: string): void {
+	visit(path);
+	page.params = {};
+	page.route = { id: null };
+	page.status = 404;
+	page.error = { message: 'Not Found' };
 }
 
 /** Like the real one, a page never sees the address of another page: it is replaced first. */
