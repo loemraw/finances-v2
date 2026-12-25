@@ -147,6 +147,8 @@ export class FakeBackend {
 	/** Requests no page should make. Checked after every test. */
 	mistakes: string[] = [];
 	offline = false;
+	/** Goes offline as soon as the next write is carried out. */
+	offlineAfterSave = false;
 	/** How many requests are waiting for an answer. */
 	pending = 0;
 
@@ -290,7 +292,10 @@ export class FakeBackend {
 		if (this.offline) throw new TypeError('Failed to fetch');
 
 		const answer = this.answer(method, pathname, searchParams, body);
-		if (method !== 'GET' && answer.status < 300) this.saved.push(write);
+		if (method !== 'GET' && answer.status < 300) {
+			this.saved.push(write);
+			this.offline = this.offlineAfterSave;
+		}
 		if (answer.status === 204) return new Response(null, { status: 204 });
 		return new Response(JSON.stringify(answer.body), {
 			status: answer.status,

@@ -13,6 +13,7 @@ import {
 	pick,
 	press,
 	settle,
+	textOf,
 	type
 } from './testing/harness';
 
@@ -266,6 +267,22 @@ describe('adding an account', () => {
 		await expectOpened('Brokerage');
 		expect(backend.sent.map((write) => write.path)).toEqual(['/api/accounts']);
 		expect(backend.pricesOf(etf)).toEqual(['295']);
+	});
+
+	it('says that the price of an existing asset is used in every account', async () => {
+		backend.addDollar();
+		backend.addAsset('12 Elm St');
+		await openForm();
+		const shared = /every account/i;
+		expect(textOf(document.body)).not.toMatch(shared);
+
+		await choose(field("What's in it?"), '12 Elm St');
+		await waitFor(() => expect(textOf(document.body)).toMatch(shared));
+
+		await choose(field("What's in it?"), 'Something new…');
+		await findField('What is it?');
+		expect(field('Price of one (USD, optional)')).toBeVisible();
+		expect(textOf(document.body)).not.toMatch(shared);
 	});
 
 	it('says that the price was saved when the account was not', async () => {
