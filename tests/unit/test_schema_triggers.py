@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -10,13 +11,17 @@ from pathlib import Path
 
 import pytest
 from app import models
-from app.db import Base, build_engine
+from app.db import Base, build_engine, build_session_factory
 from app.ledger import (
+    REDACTED_COLUMNS,
     SYSTEM_TABLES,
     install_ledger_triggers_for_current_schema,
+    ledger_commit,
     verify_ledger_triggers,
 )
+from app.models import Account, PlaidAccount, PlaidItem
 from sqlalchemy import Engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 _ = models.__all__
 
@@ -239,7 +244,8 @@ def test_verify_catches_missing_trigger(engine: Engine) -> None:
 
 
 def test_verify_catches_redaction_mismatch(engine: Engine) -> None:
-    redacted = frozenset({("app_setting", "value")})
+    # Extends the real hook so only the newly redacted app_setting triggers are stale.
+    redacted = REDACTED_COLUMNS | {("app_setting", "value")}
     caught = _violations(engine, redacted)
     assert caught
     assert all("'app_setting'" in msg for msg in caught)
@@ -293,3 +299,70 @@ def test_system_tables_are_not_domain_tables() -> None:
         "ledger_patch",
         "_ledger_active_commit",
     }
+
+
+def test_alembic_head_guards_plaid_tables_and_redacts_access_tokens(
+    engine: Engine,
+) -> None:
+    now = "2026-01-01T00:00:00Z"
+    with pytest.raises(IntegrityError, match="ledger_commit"), engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO plaid_item (external_item_id, created_at, updated_at) "
+                f"VALUES ('item-x', '{now}', '{now}')"
+            )
+        )
+
+    with build_session_factory(engine)() as session:
+        stamps = {"created_at": now, "updated_at": now}
+        with ledger_commit(session, actor="test", reason="Link item"):
+            account = Account(name="Checking", **stamps)
+            item = PlaidItem(
+                external_item_id="item-1",
+                access_token_encrypted="ciphertext-1",
+                **stamps,
+            )
+            session.add_all([account, item])
+            session.flush()
+            session.add(
+                PlaidAccount(
+                    plaid_item_id=item.id,
+                    account_id=account.id,
+                    external_account_id="acc-1",
+                    plaid_name="Checking",
+                    plaid_type="depository",
+                    **stamps,
+                )
+            )
+        with ledger_commit(session, actor="test", reason="Rotate token"):
+            item.access_token_encrypted = "ciphertext-2"
+        with ledger_commit(session, actor="test", reason="Disconnect"):
+            item.access_token_encrypted = None
+            item.status = "disconnected"
+        with (
+            pytest.raises(IntegrityError, match="ck_plaid_item_status"),
+            ledger_commit(session, actor="test", reason="Bad status"),
+        ):
+            item.status = "bogus"
+
+    with engine.connect() as conn:
+        patches = conn.execute(
+            text(
+                "SELECT before_json, after_json FROM ledger_patch "
+                "WHERE table_name = 'plaid_item' ORDER BY id"
+            )
+        ).all()
+    assert len(patches) == 3
+    assert all("ciphertext" not in (b or "") + (a or "") for b, a in patches)
+    tokens = [
+        (
+            json.loads(b)["access_token_encrypted"] if b else None,
+            json.loads(a)["access_token_encrypted"],
+        )
+        for b, a in patches
+    ]
+    assert tokens == [
+        (None, "[REDACTED]"),
+        ("[REDACTED:prev]", "[REDACTED:next]"),
+        ("[REDACTED:prev]", None),
+    ]

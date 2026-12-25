@@ -17,3 +17,11 @@ class ConflictError(DomainError):
 
 class DomainValidationError(DomainError):
     """Input violates domain validation rules."""
+
+
+class ServiceUnavailableError(DomainError):
+    """A required local configuration (credentials, encryption key) is missing or invalid."""
+
+
+class UpstreamProviderError(DomainError):
+    """An external provider call failed (HTTP error, malformed response, or network failure)."""

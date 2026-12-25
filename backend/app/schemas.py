@@ -960,6 +960,207 @@ class FundGraphEvaluationOut(BaseModel):
     warnings: list[AllocationWarningOut]
 
 
+PlaidProduct = Literal["transactions", "investments", "liabilities", "auth"]
+PlaidItemStatus = Literal["active", "login_required", "error", "disconnected"]
+PlaidSyncStatus = Literal["ok", "login_required", "error", "skipped"]
+
+DEFAULT_PLAID_PRODUCTS: tuple[PlaidProduct, ...] = ("transactions",)
+
+
+def _dedupe_products(values: list[PlaidProduct]) -> list[PlaidProduct]:
+    return list(dict.fromkeys(values))
+
+
+def _validate_optional_redirect_uri(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("redirect_uri must not be blank")
+    if len(cleaned) > 2048:
+        raise ValueError("redirect_uri must be at most 2048 characters")
+    return cleaned
+
+
+def _validate_public_token(value: str) -> str:
+    return normalize_required_text(value, field="public_token", max_length=512)
+
+
+def _validate_optional_institution_id(value: str | None) -> str | None:
+    return normalize_optional_text(value, field="institution_id", max_length=128)
+
+
+OptionalRedirectUriStr = Annotated[
+    StrictStr | None, AfterValidator(_validate_optional_redirect_uri)
+]
+PublicTokenStr = Annotated[StrictStr, AfterValidator(_validate_public_token)]
+OptionalInstitutionIdStr = Annotated[
+    StrictStr | None, AfterValidator(_validate_optional_institution_id)
+]
+
+
+class PlaidStatusOut(BaseModel):
+    configured: bool
+    environment_url: str
+    redirect_uri_configured: bool
+    item_count: int
+    active_item_count: int
+    login_required_count: int
+    error_count: int
+    disconnected_count: int
+
+
+class PlaidLinkTokenCreateIn(BaseModel):
+    """Omit item_id to link a new Item; set it to open Link in update mode for that Item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: StrictInt | None = None
+    products: list[PlaidProduct] | None = Field(default=None, min_length=1)
+    optional_products: list[PlaidProduct] | None = None
+    redirect_uri: OptionalRedirectUriStr = None
+    account_selection_enabled: StrictBool = False
+
+    @model_validator(mode="after")
+    def _resolve_mode(self) -> PlaidLinkTokenCreateIn:
+        if self.item_id is not None:
+            if self.products is not None or self.optional_products is not None:
+                raise ValueError("products and optional_products are not allowed in update mode")
+            return self
+        if self.account_selection_enabled:
+            raise ValueError("account_selection_enabled is only allowed in update mode")
+        products = (
+            _dedupe_products(self.products)
+            if self.products is not None
+            else list(DEFAULT_PLAID_PRODUCTS)
+        )
+        if self.optional_products is None:
+            optional: list[PlaidProduct] = [] if "investments" in products else ["investments"]
+        else:
+            optional = _dedupe_products(self.optional_products)
+        overlap = set(products) & set(optional)
+        if overlap:
+            raise ValueError(
+                f"optional_products must not repeat products: {', '.join(sorted(overlap))}"
+            )
+        self.products = products
+        self.optional_products = optional
+        return self
+
+
+class PlaidLinkTokenOut(BaseModel):
+    link_token: str
+    expiration: str | None
+    request_id: str | None
+    mode: Literal["create", "update"]
+    item_id: int | None
+
+
+class PlaidExchangePublicTokenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    public_token: PublicTokenStr
+    institution_id: OptionalInstitutionIdStr = None
+    institution_name: OptionalInstitutionStr = None
+    initial_sync: StrictBool = True
+    reason: ReasonStr = "Connect Plaid item"
+
+
+class PlaidLinkedAccountOut(BaseModel):
+    account_id: int
+    external_account_id: str
+    plaid_name: str
+    official_name: str | None
+    plaid_type: str
+    plaid_subtype: str | None
+    account_name: str
+    account_status: AccountStatus
+
+
+class PlaidItemOut(BaseModel):
+    id: int
+    external_item_id: str
+    institution_id: str | None
+    institution_name: str | None
+    status: PlaidItemStatus
+    products: list[str]
+    available_products: list[str]
+    error_code: str | None
+    error_message: str | None
+    last_synced_at: str | None
+    last_sync_error_at: str | None
+    disconnected_at: str | None
+    created_at: str
+    updated_at: str
+    accounts: list[PlaidLinkedAccountOut]
+
+
+class PlaidSyncItemResultOut(BaseModel):
+    item_id: int
+    external_item_id: str
+    status: PlaidSyncStatus
+    synced_at: str | None
+    accounts_created: int = 0
+    accounts_updated: int = 0
+    holdings_updated: int = 0
+    snapshots_created: int = 0
+    rates_created: int = 0
+    transactions_added: int = 0
+    transactions_modified: int = 0
+    transactions_removed: int = 0
+    transactions_skipped_pending: int = 0
+    warnings: list[str] = Field(default_factory=list)
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class PlaidExchangeOut(BaseModel):
+    item: PlaidItemOut
+    sync: PlaidSyncItemResultOut | None
+
+
+class PlaidCompleteUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sync: StrictBool = True
+    refresh_balances: StrictBool = False
+    reason: ReasonStr = "Complete Plaid item update"
+
+
+class PlaidCompleteUpdateOut(BaseModel):
+    item: PlaidItemOut
+    sync: PlaidSyncItemResultOut | None
+
+
+class PlaidSyncIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_balances: StrictBool = False
+    reason: ReasonStr = "Sync Plaid item"
+
+
+class PlaidBatchSyncIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_balances: StrictBool = False
+    reason: ReasonStr = "Sync Plaid items"
+
+
+class PlaidBatchSyncOut(BaseModel):
+    synced_count: int
+    failed_count: int
+    skipped_count: int
+    results: list[PlaidSyncItemResultOut]
+
+
+class PlaidDisconnectIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    archive_accounts: StrictBool = False
+    force: StrictBool = False
+    reason: ReasonStr = "Disconnect Plaid item"
+
+
 class BudgetAccountSettingOut(BaseModel):
     account_id: int
     account_name: str
