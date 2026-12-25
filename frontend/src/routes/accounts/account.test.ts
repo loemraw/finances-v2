@@ -7,16 +7,19 @@ import {
 	expectAmount,
 	expectFieldError,
 	expectOthers,
+	expectSignDecides,
 	field,
 	findAlert,
 	findField,
+	linkAbove,
 	noField,
+	NOT_QUANTITIES,
 	open,
 	outline,
-	pick,
 	press,
 	rowOf,
 	settle,
+	SIGNED,
 	statusText,
 	textOf,
 	textOutsideTables,
@@ -95,7 +98,7 @@ describe("an account's page", () => {
 		expect(cashRow).not.toContain('No price');
 		expect(cashRow).not.toContain('$1.00');
 
-		expect(screen.getByRole('link', { name: 'All accounts' })).toHaveAttribute('href', '/accounts');
+		expect(linkAbove('All accounts')).toHaveAttribute('href', '/accounts');
 		expect(screen.getByRole('link', { name: 'Edit account' })).toHaveAttribute(
 			'href',
 			`/accounts/${account.id}/edit`
@@ -331,7 +334,6 @@ describe('updating a holding', () => {
 		expect(field('Price of one (USD)', form)).toHaveValue('295');
 		expect(field('As of', form)).toHaveValue('2026-12-24');
 		expect(field('Note (optional)', form)).toHaveValue('');
-		expect(within(form).getByRole('radio', { name: 'I own it' })).toBeChecked();
 	});
 
 	it('records only the quantity when only the quantity is edited', async () => {
@@ -374,10 +376,10 @@ describe('updating a holding', () => {
 		await saveAndExpect(form, [quantity({ quantity: '42.1' })]);
 	});
 
-	it('records the quantity too when the price and owing it are both changed', async () => {
+	it('records the quantity too when the price and only its sign are changed', async () => {
 		const { form, quantity, price } = await openVti();
 		await type(field('Price of one (USD)', form), '300');
-		await pick('I owe it', form);
+		await type(field('Quantity', form), '-42.1');
 
 		await saveAndExpect(form, [quantity({ quantity: '-42.1' }), price({ rate: '300' })]);
 	});
@@ -495,10 +497,11 @@ describe('updating a holding', () => {
 		['As of', '2026-12-25', "Choose a date that isn't in the future"],
 		['Price of one (USD)', '', 'Enter a price'],
 		['Price of one (USD)', '-5', 'Enter a number, like 1,850.75'],
+		['Price of one (USD)', '\u22125', 'Enter a number, like 1,850.75'],
 		['Quantity', '', 'Enter an amount'],
-		['Quantity', '-5', 'Leave out the minus sign and choose “I owe it” instead'],
-		['Quantity', '1,5', 'Enter a number, like 1,850.75']
-	])('refuses "%s" of "%s"', async (label, value, message) => {
+		['Quantity', '1,5', 'Enter a number, like 1,850.75'],
+		...NOT_QUANTITIES.map((typed) => ['Quantity', typed, 'Enter a number, like 1,850.75'])
+	] as [string, string, string][])('refuses "%s" of "%s"', async (label, value, message) => {
 		const { form } = await openVti();
 		await type(field(label, form), value);
 		await press('Save', form);
@@ -508,51 +511,92 @@ describe('updating a holding', () => {
 		expect(backend.sent).toEqual([]);
 	});
 
-	it.each<{ what: string; entries: Entry[]; shown: string; radio: string; sent: string }>([
-		{
-			what: 'a debt',
-			entries: [[DEC_15, '-450']],
-			shown: '450',
-			radio: 'I owe it',
-			sent: '-450'
-		},
-		{
-			what: 'a paid-off debt',
-			entries: [
-				['2026-10-15T12:00:00Z', '80'],
-				['2026-10-20T12:00:00Z', '-300'],
-				[NOV_15, '0'],
-				[DEC_15, '0']
-			],
-			shown: '0',
-			radio: 'I owe it',
-			sent: '-200'
-		},
-		{
-			what: 'something emptied that was owned last',
-			entries: [
-				['2026-10-15T12:00:00Z', '-300'],
-				[NOV_15, '500'],
-				[DEC_15, '0']
-			],
-			shown: '0',
-			radio: 'I own it',
-			sent: '200'
-		}
-	])('knows whether $what is owned or owed', async ({ entries, shown, radio, sent }) => {
+	/** The update form of an account that holds dollars, with these entries. */
+	async function openDollars(entries: Entry[]) {
 		const dollar = backend.addDollar();
 		const account = backend.addAccount({ name: 'Visa' }, [[dollar, ...entries]]);
 		await open(`/accounts/${account.id}`);
 		await press('Update USD');
-		const form = await screen.findByRole('form', { name: 'Update USD' });
+		return screen.findByRole('form', { name: 'Update USD' });
+	}
 
-		expect(field('Quantity', form)).toHaveValue(shown);
-		await waitFor(() => expect(within(form).getByRole('radio', { name: radio })).toBeChecked());
-		if (shown === '0') await type(field('Quantity', form), '200');
+	const quantitiesSent = () => backend.sent.map((write) => write.body.quantity);
+
+	it.each(SIGNED)('sends a quantity of "%s" as %s', async (typed, sent) => {
+		const form = await openDollars([[DEC_15, '10']]);
+		await type(field('Quantity', form), typed);
 		await press('Save', form);
 
-		await waitFor(() => expect(backend.saved.map((write) => write.body.quantity)).toEqual([sent]));
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+		expect(quantitiesSent()).toEqual([sent]);
 	});
+
+	it('lets the sign say what is owed, and says so for the main currency', async () => {
+		const dollar = backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		const account = backend.addAccount({ name: 'Brokerage' }, [
+			[dollar, [DEC_15, '10']],
+			[etf, [DEC_15, '1']]
+		]);
+		await open(`/accounts/${account.id}`);
+
+		await press('Update USD');
+		const dollars = await screen.findByRole('form', { name: 'Update USD' });
+		expectSignDecides(field('Quantity', dollars), 'with a hint');
+		await press('Cancel', dollars);
+
+		await press('Update VTI');
+		const shares = await screen.findByRole('form', { name: 'Update VTI' });
+		expectSignDecides(field('Quantity', shares), 'without');
+	});
+
+	const DEBT: Entry[] = [[DEC_15, '-450']];
+	const PAID_OFF: Entry[] = [
+		['2026-10-20T12:00:00Z', '-300'],
+		[DEC_15, '0']
+	];
+
+	it.each<{ what: string; entries: Entry[]; shown: string; typed?: string; sent: string }>([
+		{ what: 'a debt, not edited', entries: DEBT, shown: '-450', sent: '-450' },
+		{
+			what: 'a debt, with the sign taken away',
+			entries: DEBT,
+			shown: '-450',
+			typed: '450',
+			sent: '450'
+		},
+		{ what: 'a paid-off debt, not edited', entries: PAID_OFF, shown: '0', sent: '0' },
+		// The debt it once was says nothing about what is typed now.
+		{
+			what: 'a paid-off debt, now money',
+			entries: PAID_OFF,
+			shown: '0',
+			typed: '200',
+			sent: '200'
+		},
+		{
+			what: 'a paid-off debt, owed again',
+			entries: PAID_OFF,
+			shown: '0',
+			typed: '-200',
+			sent: '-200'
+		}
+	])(
+		'shows the recorded sign and saves the typed one: $what',
+		async ({ entries, shown, typed, sent }) => {
+			const form = await openDollars(entries);
+			expect(field('Quantity', form)).toHaveValue(shown);
+			if (typed !== undefined) await type(field('Quantity', form), typed);
+			await press('Save', form);
+
+			await waitFor(() => expect(backend.saved).toHaveLength(1));
+			expect(quantitiesSent()).toEqual([sent]);
+			await waitFor(async () => {
+				const row = textOf(rowOf(await holdingsTable(), 'USD'));
+				expectAmount(row, sent.replace('-', '\u2212'));
+			});
+		}
+	);
 
 	it('sends only the price again when the quantity was saved without it', async () => {
 		const { form, quantity, price } = await openVti();
@@ -831,8 +875,7 @@ describe('adding a holding', () => {
 		}
 
 		await choose(what, 'Loan (LOAN)');
-		await type(await findField('How many?', form), '3');
-		await pick('I owe it', form);
+		await type(await findField('How many?', form), '-3');
 		await press('Save holding', form);
 
 		await waitFor(() => expect(backend.quantityOf(account, loan)).toBe('-3'));
@@ -844,6 +887,36 @@ describe('adding a holding', () => {
 			}
 		]);
 		await waitFor(async () => expect(rowOf(await holdingsTable(), 'LOAN')).toBeVisible());
+	});
+
+	it('lets the sign say what is owed, and says so for the main currency', async () => {
+		backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		backend.addAsset('Loan', 'LOAN');
+		const account = backend.addAccount({ name: 'Brokerage' }, [[etf, [DEC_15, '1']]]);
+		const form = await openAddHolding(account.id);
+		expectSignDecides(await findField('Balance', form), 'with a hint');
+
+		await choose(field("What's in it?", form), 'Loan (LOAN)');
+		expectSignDecides(await findField('How many?', form), 'without');
+	});
+
+	it.each(SIGNED)('sends a balance of "%s" as %s', async (typed, sent) => {
+		const dollar = backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		backend.addAsset('Loan', 'LOAN');
+		const account = backend.addAccount({ name: 'Brokerage' }, [[etf, [DEC_15, '1']]]);
+		const form = await openAddHolding(account.id);
+		await waitFor(() => {
+			expect(field("What's in it?", form)).toHaveDisplayValue('US Dollar (USD)');
+		});
+		await type(field('Balance', form), typed);
+		await press('Save holding', form);
+
+		await waitFor(() => expect(account.holdings).toHaveLength(2));
+		expect(backend.sent.map((write) => write.body)).toEqual([
+			{ asset_id: dollar.id, quantity: sent }
+		]);
 	});
 
 	it('carries on from where it stopped with something new', async () => {
@@ -946,6 +1019,21 @@ describe('adding a holding of an asset with a price', () => {
 		await waitFor(() => expect(field('Price of one (USD, optional)', form)).not.toHaveValue(''));
 		return form;
 	}
+
+	it.each([
+		...NOT_QUANTITIES.map((typed) => ['How many?', typed]),
+		['Price of one (USD, optional)', '-5'],
+		['Price of one (USD, optional)', '\u22125']
+	] as [string, string][])('refuses "%s" of "%s"', async (label, typed) => {
+		const { form } = await openVti();
+		await type(field('How many?', form), '3');
+		await type(field(label, form), typed);
+		await press('Save holding', form);
+
+		await expectFieldError(label, 'Enter a number, like 1,850.75', () => form);
+		await settle();
+		expect(backend.sent).toEqual([]);
+	});
 
 	it('does not send the price when it was not edited', async () => {
 		const { account, etf, form } = await openVti();

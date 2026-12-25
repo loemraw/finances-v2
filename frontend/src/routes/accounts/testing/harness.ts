@@ -218,6 +218,58 @@ export async function canLeaveByCancel(): Promise<boolean> {
 	return !prevented;
 }
 
+/** The links above the page's heading. */
+export function linksAbove(): HTMLElement[] {
+	const heading = screen.getByRole('heading', { level: 1 });
+	return screen
+		.queryAllByRole('link')
+		.filter((link) => link.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
+/** The only link above the page's heading, which must have this name. */
+export function linkAbove(name: string): HTMLElement {
+	const [link, ...others] = linksAbove();
+	expect(others).toEqual([]);
+	expect(link).toHaveAccessibleName(name);
+	return link!;
+}
+
+/** The names in a select, which must be the browser's own, from top to bottom. */
+export function optionsOf(select: HTMLElement): string[] {
+	expect(select).toBeInstanceOf(HTMLSelectElement);
+	return within(select)
+		.getAllByRole('option')
+		.map((option) => option.textContent?.trim() ?? '');
+}
+
+const OWE_HINT = 'Use a minus sign for money you owe.';
+
+/** That the typed sign is all that says whether something is owned or owed. */
+export function expectSignDecides(quantity: HTMLElement, hint: 'with a hint' | 'without'): void {
+	expect(screen.queryAllByRole('radio')).toEqual([]);
+	expect(screen.queryByText(/own it or owe it/i)).toBeNull();
+	if (hint === 'with a hint') {
+		expect(quantity).toHaveAccessibleDescription(expect.stringContaining(OWE_HINT));
+	} else {
+		expect(textOf(document.body)).not.toContain(OWE_HINT);
+	}
+	// The iPhone's number pads have no minus sign.
+	expect(quantity).toHaveProperty('type', 'text');
+	expect(['', 'text']).toContain(quantity.getAttribute('inputmode') ?? '');
+}
+
+/** Quantities as they may be typed, and as they must be sent. */
+export const SIGNED = [
+	['450', '450'],
+	['-450', '-450'],
+	['\u2212450', '-450'], // a real minus sign, as the pages show it
+	['-1,850.75', '-1850.75'],
+	['-0', '0']
+] as const;
+
+/** Quantities that must be refused, all as not being a number. */
+export const NOT_QUANTITIES = ['-1,5', '--5', '-'];
+
 // Doing things
 
 export async function type(input: HTMLInputElement, value: string): Promise<void> {
@@ -238,8 +290,4 @@ export async function press(name: string, scope: Scope = document.body): Promise
 	// A page may still be catching up with a save that just failed.
 	await waitFor(() => expect(button).toBeEnabled());
 	await fireEvent.click(button);
-}
-
-export async function pick(radio: string, scope: Scope = document.body): Promise<void> {
-	await fireEvent.click(within(scope).getByRole('radio', { name: radio }));
 }
