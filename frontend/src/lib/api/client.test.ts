@@ -33,4 +33,38 @@ describe('API client unwrap helper', () => {
 		expect(message).toContain('mask must be at most 16 characters');
 		expect(message).not.toContain('[object Object]');
 	});
+
+	const UNREACHABLE = "Couldn't reach the app. Check that it's running, then try again.";
+
+	/** The message for an answer, given what the client makes of its body. */
+	function messageFor(status: number, error: unknown): Promise<string> {
+		const response = new Response(typeof error === 'string' ? error : JSON.stringify(error), {
+			status
+		});
+		return unwrap(Promise.resolve({ error, response })).then(
+			() => 'no error',
+			(reason: Error) => reason.message
+		);
+	}
+
+	it.each([
+		[502, '<html><body>Bad Gateway</body></html>'],
+		[503, 'Service Unavailable'],
+		[504, {}],
+		[502, ''],
+		[500, ''],
+		[500, undefined]
+	])('says the app is unreachable for a %i answered with %j', async (status, error) => {
+		expect(await messageFor(status, error)).toBe(UNREACHABLE);
+	});
+
+	it("keeps the backend's own reason for a 503", async () => {
+		const error = { detail: 'Plaid is not configured' };
+		expect(await messageFor(503, error)).toContain('Plaid is not configured');
+		expect(await messageFor(503, error)).not.toContain('reach the app');
+	});
+
+	it('does not blame the connection when the app itself failed', async () => {
+		expect(await messageFor(500, 'Internal Server Error')).not.toContain('reach the app');
+	});
 });

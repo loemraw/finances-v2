@@ -253,6 +253,14 @@ export class FakeBackend {
 		return holding && (newestFirst(holding.snapshots)[0]?.quantity ?? '0');
 	}
 
+	/** Everything ever recorded as this asset's price, oldest first. */
+	pricesOf(asset: Asset): string[] {
+		const rates = this.rates.filter((rate) => rate.asset_id === asset.id);
+		return newestFirst(rates)
+			.map((rate) => rate.rate)
+			.reverse();
+	}
+
 	// Answering
 
 	fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -362,14 +370,34 @@ export class FakeBackend {
 			/^\/api\/assets$/,
 			(_, __, body) => {
 				this.only(body, ['name', 'symbol', 'notes']);
-				const symbol = text(body, 'symbol')?.toUpperCase() ?? null;
-				if (symbol !== null && this.assets.some((a) => a.symbol === symbol)) {
-					throw new Refusal(409, `Asset with symbol '${symbol}' already exists`);
-				}
+				const symbol = this.freeSymbol(body);
 				return { status: 201, body: this.addAsset(requiredName(body), symbol) };
 			}
 		],
 		['GET', /^\/api\/assets\/([^/]+)$/, ([id]) => ({ status: 200, body: this.asset(id!) })],
+		[
+			'PATCH',
+			/^\/api\/assets\/([^/]+)$/,
+			([id], _, body) => {
+				this.only(body, ['name', 'symbol', 'notes']);
+				const asset = this.asset(id!);
+				if ('symbol' in body) asset.symbol = this.freeSymbol(body, asset);
+				if ('name' in body) asset.name = requiredName(body);
+				if ('notes' in body) asset.notes = text(body, 'notes');
+				return { status: 200, body: asset };
+			}
+		],
+		[
+			'DELETE',
+			/^\/api\/assets\/([^/]+)\/rates\/([^/]+)$/,
+			([id, rateId]) => {
+				const asset = this.asset(id!);
+				const rates = this.rates.filter((rate) => rate.asset_id === asset.id);
+				const rate = this.find(rates, rateId!, `Rate ${rateId} not found for asset ${id}`);
+				this.rates.splice(this.rates.indexOf(rate), 1);
+				return { status: 204 };
+			}
+		],
 		[
 			'GET',
 			/^\/api\/assets\/([^/]+)\/rates$/,
@@ -545,6 +573,14 @@ export class FakeBackend {
 			}
 		]
 	];
+
+	private freeSymbol(body: Body, owner?: Asset): string | null {
+		const symbol = text(body, 'symbol')?.toUpperCase() ?? null;
+		if (symbol !== null && this.assets.some((a) => a !== owner && a.symbol === symbol)) {
+			throw new Refusal(409, `Asset with symbol '${symbol}' already exists`);
+		}
+		return symbol;
+	}
 
 	private only(body: Body, known: string[]): void {
 		for (const key of Object.keys(body)) {

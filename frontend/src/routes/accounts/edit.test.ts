@@ -2,8 +2,10 @@ import { screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
+	canLeaveByCancel,
 	destinations,
 	expectFieldError,
+	expectOthers,
 	field,
 	findAlert,
 	findField,
@@ -70,6 +72,27 @@ describe('editing an account', () => {
 
 		await waitFor(() => expect(destinations).toEqual(['/accounts']));
 		expect(account.status).toBe('archived');
+	});
+
+	it.each([
+		['Save changes', 'Archive account'],
+		['Archive account', 'Save changes']
+	])('allows nothing else while "%s" is running', async (action, other) => {
+		await openEdit();
+		await type(field('Name'), 'Checking');
+		const release = backend.hold('PATCH', /accounts/);
+		backend.failNext('PATCH', /accounts/, 'The database is locked');
+		const button = screen.getByRole('button', { name: action });
+
+		await press(action);
+		await settle();
+		await expectOthers('disabled', button, [other]);
+		expect(await canLeaveByCancel()).toBe(false);
+
+		release();
+		await findAlert('The database is locked');
+		await expectOthers('enabled', button, [other]);
+		expect(await canLeaveByCancel()).toBe(true);
 	});
 
 	it("shows the backend's reason when it refuses to archive", async () => {

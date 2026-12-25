@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
+	canLeaveByCancel,
 	choose,
 	destinations,
 	expectFieldError,
@@ -180,6 +181,128 @@ describe('adding an account', () => {
 
 		await expectOpened('Marina');
 		expect(backend.saved).toEqual(boatSteps());
+	});
+
+	it.each([
+		['the price', '13,000', ['13000']],
+		['the price, by clearing it', '', []]
+	])('ends up with what was corrected after a failure: %s', async (_, price, saved) => {
+		backend.addDollar();
+		backend.failNext('POST', /accounts$/, 'The database is locked');
+		await fillInBoat();
+		await press('Add account');
+		await findAlert('The database is locked');
+
+		await type(field('Price of one (USD, optional)'), price);
+		await press('Add account');
+
+		await expectOpened('Marina');
+		const boats = backend.assets.filter((asset) => asset.name === 'Boat');
+		expect(boats).toHaveLength(1);
+		expect(backend.pricesOf(boats[0]!)).toEqual(saved);
+		expect(backend.accounts).toHaveLength(1);
+		expect(backend.quantityOf(backend.accounts[0]!, boats[0]!)).toBe('1');
+	});
+
+	it.each([
+		['price', /rates$/],
+		['account', /accounts$/]
+	])('ends up with the corrected name after the %s fails', async (_, path) => {
+		backend.addDollar();
+		backend.failNext('POST', path, 'The database is locked');
+		await fillInBoat();
+		await press('Add account');
+		await findAlert('The database is locked');
+
+		await type(field('What is it?'), 'Sailing boat');
+		await type(field('Ticker (optional)'), 'SAIL');
+		await press('Add account');
+
+		await expectOpened('Marina');
+		expect(backend.assets.map(({ name, symbol }) => [name, symbol])).toEqual([
+			['US Dollar', 'USD'],
+			['Sailing boat', 'SAIL']
+		]);
+		const boat = backend.assets[1]!;
+		expect(backend.pricesOf(boat)).toEqual(['12000']);
+		expect(backend.accounts).toHaveLength(1);
+		expect(backend.quantityOf(backend.accounts[0]!, boat)).toBe('1');
+	});
+
+	/** The form, holding VTI, with its current price of 295 filled in. */
+	async function fillInBrokerage() {
+		backend.addDollar();
+		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		backend.addRate(etf, '295', DEC_15);
+		await openForm();
+		await type(field('Name'), 'Brokerage');
+		await choose(field("What's in it?"), 'Total Market ETF (VTI)');
+		await waitFor(() => expect(field('Price of one (USD, optional)')).toHaveValue('295'));
+		await type(field('How many?'), '42.1');
+		return etf;
+	}
+
+	it.each(['310', '295'])('leaves no trace of a wrong price corrected to %s', async (price) => {
+		const etf = await fillInBrokerage();
+		backend.failNext('POST', /accounts$/, 'The database is locked');
+		await type(field('Price of one (USD, optional)'), '3000');
+		await press('Add account');
+		await findAlert('The database is locked');
+
+		await type(field('Price of one (USD, optional)'), price);
+		await press('Add account');
+
+		await expectOpened('Brokerage');
+		// Other accounts are valued with this price too.
+		expect(backend.pricesOf(etf).at(-1)).toBe(price);
+		expect(backend.pricesOf(etf)).not.toContain('3000');
+		expect(backend.accounts).toHaveLength(1);
+	});
+
+	it('does not send a price that was filled in and not edited', async () => {
+		const etf = await fillInBrokerage();
+		await press('Add account');
+
+		await expectOpened('Brokerage');
+		expect(backend.sent.map((write) => write.path)).toEqual(['/api/accounts']);
+		expect(backend.pricesOf(etf)).toEqual(['295']);
+	});
+
+	it('says that the price was saved when the account was not', async () => {
+		await fillInBrokerage();
+		await type(field('Price of one (USD, optional)'), '300');
+		backend.failNext('POST', /accounts$/, 'The database is locked');
+		await press('Add account');
+
+		await findAlert("The price was saved, but the account wasn't");
+		await findAlert('The database is locked');
+	});
+
+	it('does not claim that a price was saved when none was', async () => {
+		await fillInBrokerage();
+		backend.failNext('POST', /accounts$/, 'The database is locked');
+		await press('Add account');
+
+		await findAlert('The database is locked');
+		expect(screen.getByRole('alert')).not.toHaveTextContent('price was saved');
+	});
+
+	it('cannot be cancelled while it is saving', async () => {
+		backend.addDollar();
+		await openForm();
+		await type(field('Name'), 'Everyday');
+		await type(field('Balance'), '10');
+		const release = backend.hold('POST', /accounts$/);
+		backend.failNext('POST', /accounts$/, 'The database is locked');
+		expect(await canLeaveByCancel()).toBe(true);
+
+		await press('Add account');
+		await settle();
+		expect(await canLeaveByCancel()).toBe(false);
+
+		release();
+		await findAlert('The database is locked');
+		expect(await canLeaveByCancel()).toBe(true);
 	});
 
 	it('saves once when the button is pressed twice', async () => {

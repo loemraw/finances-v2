@@ -183,6 +183,41 @@ export async function expectFieldError(
 	});
 }
 
+/**
+ * Every button but the one that was pressed, by the names that must be among them. While a save
+ * is running they are all disabled, and after it fails they all work again.
+ */
+export async function expectOthers(
+	state: 'disabled' | 'enabled',
+	pressed: HTMLElement,
+	names: string[]
+): Promise<void> {
+	await waitFor(() => {
+		for (const name of names) expect(screen.getByRole('button', { name })).toBeInTheDocument();
+		for (const button of screen.getAllByRole('button')) {
+			if (button === pressed) continue;
+			if (state === 'disabled') expect(button).toBeDisabled();
+			else expect(button).toBeEnabled();
+		}
+	});
+}
+
+/** Whether pressing the "Cancel" link would leave the page. */
+export async function canLeaveByCancel(): Promise<boolean> {
+	const cancel = screen.getByText('Cancel');
+	const link = cancel.closest('a');
+	if (!link?.hasAttribute('href') || link.getAttribute('aria-disabled') === 'true') return false;
+	let prevented = false;
+	const watch = (event: Event) => {
+		prevented = event.defaultPrevented;
+		event.preventDefault(); // there is nowhere to go to here
+	};
+	window.addEventListener('click', watch, { once: true });
+	await fireEvent.click(cancel);
+	window.removeEventListener('click', watch);
+	return !prevented;
+}
+
 // Doing things
 
 export async function type(input: HTMLInputElement, value: string): Promise<void> {
@@ -199,7 +234,10 @@ export async function choose(select: HTMLElement, option: string): Promise<void>
 }
 
 export async function press(name: string, scope: Scope = document.body): Promise<void> {
-	await fireEvent.click(await within(scope).findByRole('button', { name }));
+	const button = await within(scope).findByRole('button', { name });
+	// A page may still be catching up with a save that just failed.
+	await waitFor(() => expect(button).toBeEnabled());
+	await fireEvent.click(button);
 }
 
 export async function pick(radio: string, scope: Scope = document.body): Promise<void> {
