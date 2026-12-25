@@ -476,6 +476,7 @@
 		display: inline-flex;
 		align-items: center;
 		min-height: var(--layout-touch-min);
+		padding-block: var(--space-2);
 	}
 
 	.ui-page-header__body {
@@ -483,6 +484,7 @@
 		flex-direction: column;
 		gap: var(--space-1);
 		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.ui-page-header__title {
@@ -1000,6 +1002,7 @@
 
 		.ui-page-back a {
 			min-height: auto;
+			padding-block: 0;
 		}
 
 		.ui-field__control {

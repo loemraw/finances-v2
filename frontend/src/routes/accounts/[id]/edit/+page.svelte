@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { onDestroy, untrack } from 'svelte';
 	import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
+	import { upFrom } from '$lib/navigation';
 	import { Button, focusFirstInvalid, LinkButton, Notice, PageHeader, TextField } from '$lib/ui';
 	import { AccountDraft } from '../../account-draft.svelte';
 	import AccountFields from '../../AccountFields.svelte';
@@ -107,7 +108,7 @@
 {#if notFound}
 	<AccountNotFound />
 {:else}
-	<PageHeader title="Edit account" back={{ label: 'All accounts', href: '/accounts' }} />
+	<PageHeader title="Edit account" upName={account?.name} />
 	{#if loadError}
 		<LoadProblem reason={loadError} onretry={load} />
 	{:else if !account || !draft}
@@ -131,7 +132,7 @@
 				<Button type="submit" variant="primary" disabled={running === 'archive'}
 					>Save changes</Button
 				>
-				<LinkButton href="/accounts/{account.id}" disabled={running !== null}>Cancel</LinkButton>
+				<LinkButton href={upFrom(page.url.pathname)} disabled={running !== null}>Cancel</LinkButton>
 				<SavingNote saving={running === 'save'} />
 			</div>
 			<div class="ui-form__apart">

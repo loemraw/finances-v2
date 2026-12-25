@@ -53,6 +53,7 @@
 </script>
 
 <PageHeader
+	standalone
 	title="Choose your main currency"
 	lead="Net worth and the value of every account are shown in it."
 />

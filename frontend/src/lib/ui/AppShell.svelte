@@ -1,17 +1,10 @@
-<script lang="ts" module>
-	export interface NavItem {
-		label: string;
-		href: string;
-	}
-</script>
-
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
+	import { MAIN_SECTIONS } from '$lib/navigation';
 	import ThemeToggle from './ThemeToggle.svelte';
 
 	interface Props {
 		currentPath: string;
-		navItems?: NavItem[];
 		brandLabel?: string;
 		brandHref?: string;
 		settingsLabel?: string;
@@ -20,15 +13,8 @@
 		children: Snippet;
 	}
 
-	const DEFAULT_NAV_ITEMS: NavItem[] = [
-		{ label: 'Accounts', href: '/accounts' },
-		{ label: 'Transactions', href: '/transactions' },
-		{ label: 'Budgets', href: '/budgets' }
-	];
-
 	let {
 		currentPath,
-		navItems = DEFAULT_NAV_ITEMS,
 		brandLabel = 'finances-v2',
 		brandHref = '/',
 		settingsLabel = 'Settings',
@@ -110,7 +96,7 @@
 				</a>
 
 				<nav aria-label="Primary" class="ui-topbar__nav" data-ui="primary-nav">
-					{#each navItems as item (item.href)}
+					{#each MAIN_SECTIONS as item (item.href)}
 						{@const active = isRouteActive(currentPath, item.href)}
 						<a
 							href={item.href}
@@ -160,7 +146,7 @@
 				data-state="open"
 			>
 				<nav aria-label="Mobile" class="ui-topbar__mobile-nav" data-ui="mobile-nav">
-					{#each navItems as item (item.href)}
+					{#each MAIN_SECTIONS as item (item.href)}
 						{@const active = isRouteActive(currentPath, item.href)}
 						<a
 							href={item.href}

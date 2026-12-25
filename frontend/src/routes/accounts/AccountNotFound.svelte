@@ -2,7 +2,7 @@
 	import { PageHeader } from '$lib/ui';
 </script>
 
-<PageHeader title="Account not found" />
+<PageHeader standalone title="Account not found" />
 
 <div class="ui-stack">
 	<p>There is no account at this address.</p>

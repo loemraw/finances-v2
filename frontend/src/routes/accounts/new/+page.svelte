@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
+	import { upFrom } from '$lib/navigation';
 	import { Button, focusFirstInvalid, LinkButton, Notice, PageHeader } from '$lib/ui';
 	import { AccountDraft } from '../account-draft.svelte';
 	import AccountFields from '../AccountFields.svelte';
@@ -83,7 +85,7 @@
 {#if needsCurrency && !loadError}
 	<CurrencySetup onsaved={load} />
 {:else}
-	<PageHeader title="Add account" back={{ label: 'All accounts', href: '/accounts' }} />
+	<PageHeader title="Add account" />
 	{#if loadError}
 		<LoadProblem reason={loadError} onretry={load} />
 	{:else if account && holding}
@@ -95,7 +97,7 @@
 			{/if}
 			<div class="ui-form__actions">
 				<Button type="submit" variant="primary">Add account</Button>
-				<LinkButton href="/accounts" disabled={saving}>Cancel</LinkButton>
+				<LinkButton href={upFrom(page.url.pathname)} disabled={saving}>Cancel</LinkButton>
 				<SavingNote {saving} />
 			</div>
 		</form>

@@ -6,7 +6,7 @@
 	const errorMessage = $derived(page.error?.message ?? 'The requested page could not be loaded.');
 </script>
 
-<PageHeader title={statusTitle} />
+<PageHeader standalone title={statusTitle} />
 
 <div class="ui-stack">
 	<Notice tone="error">{errorMessage}</Notice>

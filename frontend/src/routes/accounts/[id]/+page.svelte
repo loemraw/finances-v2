@@ -377,7 +377,7 @@
 	<CurrencySetup onsaved={start} />
 {:else if !loaded || !account}
 	{#if loadError}
-		<PageHeader title="Account" back={{ label: 'All accounts', href: '/accounts' }} />
+		<PageHeader title="Account" />
 		<LoadProblem reason={loadError} onretry={start} />
 	{:else}
 		<p class="ui-loading">Loading…</p>
@@ -389,7 +389,6 @@
 		<PageHeader
 			title={account.name}
 			lead={[account.institution_name, account.mask].filter(Boolean).join(' ')}
-			back={{ label: 'All accounts', href: '/accounts' }}
 		>
 			{#snippet actions()}
 				{#if !isArchived}
