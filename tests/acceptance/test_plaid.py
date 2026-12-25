@@ -5118,6 +5118,108 @@ def test_batch_omits_items_disconnected_after_it_started(
         assert _get_item(api, item_id)["accounts"] == []
 
 
+# --- Adding a bank again after a disconnect --------------------------------
+
+
+def test_bank_added_again_with_the_same_ids_leaves_the_old_copy_alone(
+    shared_plaid: PlaidEnv,
+) -> None:
+    api, fake = shared_plaid
+
+    def tx(name: str, amount: float) -> dict[str, Any]:
+        return _plaid_tx(
+            f"again-{name}", "again-chk", amount=amount, merchant_name=f"Again {name}"
+        )
+
+    def register(connection: str, balance: float) -> str:
+        """The same bank, account and transaction IDs under a new item and token."""
+        access_token = f"access-sandbox-again-{connection}"
+        fake.register_item(
+            public_token=f"pub-again-{connection}",
+            access_token=access_token,
+            external_item_id=f"item-again-{connection}",
+            accounts=[_plaid_account("again-chk", "Again Checking", current=balance)],
+            sync_pages={
+                "": _tx_page(
+                    "again-1",
+                    added=[tx("edited", 10.0), tx("kept", 20.0), tx("gone", 30.0)],
+                )
+            },
+        )
+        fake.apply()
+        return access_token
+
+    def copy_of(account_id: int) -> tuple[Any, ...]:
+        """Everything the app holds for one account."""
+        account = _get_account(api, account_id)
+        return (
+            account,
+            [_get_snapshots(api, account_id, h["id"]) for h in account["holdings"]],
+            _list_txs(api, account_id=account_id, include_deleted="true"),
+        )
+
+    def amounts(account_id: int) -> dict[str, str]:
+        return {t["payee"]: t["amount"] for t in _list_txs(api, account_id=account_id)}
+
+    register("old", 100.0)
+    old_item = _exchange(api, "pub-again-old")["item"]
+    old_account_id = _account_ids(old_item)["again-chk"]
+    edited_id = next(
+        t["id"]
+        for t in _list_txs(api, account_id=old_account_id)
+        if t["payee"] == "Again edited"
+    )
+    edit = api.patch(
+        f"/api/transactions/{edited_id}",
+        json={"payee": "My payee", "amount": "-11", "note": "My note"},
+    )
+    assert edit.status_code == 200, edit.text
+    old_item = _disconnect(api, old_item["id"])
+    old_copy = copy_of(old_account_id)
+    assert amounts(old_account_id) == {
+        "My payee": "-11",
+        "Again kept": "-20",
+        "Again gone": "-30",
+    }
+
+    new_token = register("new", 150.0)
+    result = _exchange(api, "pub-again-new")
+    assert result["sync"]["status"] == "ok", result["sync"]
+    assert result["sync"]["accounts_created"] == 1
+    assert result["sync"]["transactions_added"] == 3
+    new_id = result["item"]["id"]
+    new_account_id = _account_ids(result["item"])["again-chk"]
+    assert new_id != old_item["id"]
+    assert new_account_id != old_account_id
+    new_account = _get_account(api, new_account_id)
+    assert [h["quantity"] for h in new_account["holdings"]] == ["150"]
+    assert amounts(new_account_id) == {
+        "Again edited": "-10",
+        "Again kept": "-20",
+        "Again gone": "-30",
+    }
+    assert copy_of(old_account_id) == old_copy
+    assert _get_item(api, old_item["id"]) == old_item
+
+    # Later events for those same IDs reach the new copies only.
+    fake.items[new_token]["accounts"][0]["balances"]["current"] = 175.0
+    fake.items[new_token]["sync_pages"]["again-1"] = _tx_page(
+        "again-2",
+        modified=[tx("edited", 12.0)],
+        removed=[{"transaction_id": "again-gone", "account_id": "again-chk"}],
+    )
+    fake.apply()
+    sync = _sync_ok(api, new_id)
+    assert sync["warnings"] == []
+    assert sync["transactions_modified"] == 1
+    assert sync["transactions_removed"] == 1
+    new_account = _get_account(api, new_account_id)
+    assert [h["quantity"] for h in new_account["holdings"]] == ["175"]
+    assert amounts(new_account_id) == {"Again edited": "-12", "Again kept": "-20"}
+    assert copy_of(old_account_id) == old_copy
+    assert _get_item(api, old_item["id"]) == old_item
+
+
 # --- The access token is saved before anything else can go wrong -----------
 
 
@@ -5622,6 +5724,8 @@ def test_unknown_balance_and_its_earlier_transactions_change_together(
             tx("plain", 10.0),
             tx("custom", 11.0),
             tx("dated-eur", 12.0, iso="EUR"),
+            # An unusable code is not a missing one: this keeps its own asset.
+            tx("unusable-code", 17.0, iso="BAD CODE"),
             tx("reconciled", 13.0),
             tx("split", 14.0),
             tx("paired", 15.0),
