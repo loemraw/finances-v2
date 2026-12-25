@@ -119,7 +119,10 @@ describe("an account's page", () => {
 		expect(textOf(document.body)).not.toMatch(/no price/i);
 	});
 
-	it('does not describe an unknown currency as having no price', async () => {
+	const NO_PRICE = /no price|without a price/i;
+	const NOT_KNOWN = /(isn['’]t|not) known/i;
+
+	it('leaves out an unknown currency because it is not known, not for want of a price', async () => {
 		const dollar = backend.addDollar();
 		const unknown = backend.addAsset('Unknown Currency', null, true);
 		const account = backend.addAccount({ name: 'Travel card' }, [
@@ -130,11 +133,29 @@ describe("an account's page", () => {
 		await open(`/accounts/${account.id}`);
 
 		const table = await holdingsTable();
-		expect(rowOf(table, 'Unknown Currency')).toBeVisible();
-		expect(textOf(document.body)).not.toMatch(/no price|without a price/i);
-		// It is still left out of the total, by name.
+		expect(rowOf(table, 'Unknown Currency')).toHaveTextContent('No price');
 		expectAmount(textOutsideTables(), '$50.00');
 		expect(textOutsideTables()).toContain('Unknown Currency');
+		expect(textOutsideTables()).toMatch(NOT_KNOWN);
+		expect(textOutsideTables()).not.toMatch(NO_PRICE);
+	});
+
+	it('gives each reason when it leaves out both kinds', async () => {
+		const dollar = backend.addDollar();
+		const painting = backend.addAsset('Painting');
+		const unknown = backend.addAsset('Unknown Currency', null, true);
+		const account = backend.addAccount({ name: 'Attic' }, [
+			[dollar, [DEC_15, '50']],
+			[painting, [DEC_15, '1']],
+			[unknown, [DEC_15, '7']]
+		]);
+
+		await open(`/accounts/${account.id}`);
+
+		await holdingsTable();
+		for (const words of [/Painting/, NO_PRICE, /Unknown Currency/, NOT_KNOWN]) {
+			expect(textOutsideTables()).toMatch(words);
+		}
 	});
 
 	it('shows a small price with the digits that matter', async () => {
