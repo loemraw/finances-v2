@@ -58,8 +58,12 @@
 	let loadError = $state<string | null>(null);
 	let actionError = $state<string | null>(null);
 	let status = $state.raw<Status | null>(null);
-	/** The load after a save failed, so the page may still show the figures from before it. */
+	/**
+	 * The load after a save failed, so the page may still show the figures from before it. Nothing
+	 * new can start from those until a load works.
+	 */
 	let isStale = $state(false);
+	/** Loading because of a save, so a failure is reported with what was saved, not as an error. */
 	let isAfterSave = $state(false);
 	let openForm = $state.raw<
 		{ kind: 'update'; holdingId: number; startOnPrice: boolean } | { kind: 'add' } | null
@@ -88,8 +92,8 @@
 
 	const money = (amount: string) => formatMoney(amount, loaded?.currency.symbol ?? null);
 	const count = (n: number) => `${n} empty ${n === 1 ? 'holding' : 'holdings'}`;
-	const valuationOf = (holding: Holding, from = loaded): HoldingValuation | undefined =>
-		from?.valuation?.holdings.find((v) => v.holding_id === holding.id);
+	const valuationOf = (holding: Holding): HoldingValuation | undefined =>
+		loaded?.valuation?.holdings.find((v) => v.holding_id === holding.id);
 
 	function sideOf(holding: Holding): Side {
 		return holding.quantity.startsWith('-') || loaded?.pastDebts.has(holding.id) ? 'owe' : 'own';
@@ -152,6 +156,7 @@
 			}
 			if (err instanceof ApiError && err.status === 404) {
 				notFound = true;
+				isStale = false;
 			} else if (isAfterSave) {
 				isStale = true;
 			} else {
@@ -190,8 +195,8 @@
 	async function focusOn(...selectors: string[]) {
 		await tick();
 		selectors
-			.map((selector) => body?.querySelector<HTMLElement>(selector))
-			.find((element) => element)
+			.map((selector) => (body ?? document).querySelector<HTMLElement>(selector))
+			.find((element) => element && !element.matches(':disabled'))
 			?.focus();
 	}
 
@@ -215,7 +220,7 @@
 		await load();
 		if (!isStale) {
 			// The button that was pressed is gone.
-			await focusOn('[data-result]', 'form :is(input, select)');
+			await focusOn('[data-result]', 'form :is(input, select)', 'h1');
 		}
 	}
 
@@ -248,9 +253,24 @@
 		busy = false;
 		if (opener?.kind === 'update') {
 			// Emptying a holding can hide its button.
-			await focusOn(`[data-update="${opener.holdingId}"]`, '[data-toggle-empty]');
+			await focusOn(
+				`[data-update="${opener.holdingId}"]`,
+				'[data-result]',
+				'[data-toggle-empty]',
+				'h1'
+			);
 		} else {
-			await focusOn('[data-add-holding]');
+			await focusOn('[data-add-holding]', '[data-result]', 'h1');
+		}
+	}
+
+	/** The history could not reload after a save, which can be after the form has closed. */
+	async function historyIsStale() {
+		const focused = document.activeElement;
+		isStale = true;
+		if (focused?.matches('[data-update], [data-add-holding]')) {
+			// That button is disabled now.
+			await focusOn('[data-result]');
 		}
 	}
 
@@ -343,7 +363,7 @@
 				loaded = { ...loaded, account: active };
 			}
 			busy = false;
-			await focusOn('[data-add-holding]');
+			await focusOn('[data-add-holding]', '[data-result]', 'h1');
 		} catch (err) {
 			if (account?.id === id) {
 				actionError = reasonFor(err);
@@ -400,7 +420,7 @@
 				{#if !isArchived}
 					<Button
 						data-add-holding
-						disabled={busy}
+						disabled={busy || isStale}
 						aria-expanded={openForm?.kind === 'add' ? 'true' : undefined}
 						onclick={openAdd}
 					>
@@ -511,7 +531,7 @@
 										aria-label="Update {name}"
 										aria-expanded={updating?.id === holding.id ? 'true' : undefined}
 										data-update={holding.id}
-										disabled={busy}
+										disabled={busy || isStale}
 										onclick={() => openUpdate(holding)}
 									>
 										Update
@@ -568,8 +588,9 @@
 				bind:holdingId={historyHoldingId}
 				bind:busy
 				{isAfterSave}
+				{isStale}
 				onclearstatus={clearStatus}
-				onstale={() => (isStale = true)}
+				onstale={historyIsStale}
 				ondeleted={finishDelete}
 			>
 				{#snippet notice()}{@render result('history')}{/snippet}

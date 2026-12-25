@@ -42,13 +42,15 @@ export class HoldingDraft {
 
 	set choice(next: string) {
 		// A new thing starts at one of it, and that count means nothing for anything else.
-		if (next === NEW_ASSET) {
+		// Whatever was typed before anything was chosen was meant for what is chosen now.
+		const isFirst = this.#choice === '';
+		const keepsAmount = isFirst && this.amount.trim() !== '';
+		const keepsPrice = isFirst && this.price.trim() !== '';
+		if (next === NEW_ASSET && !keepsAmount) {
 			this.amount = '1';
 		} else if (this.#choice === NEW_ASSET) {
 			this.amount = '';
 		}
-		// A price typed before anything was chosen was meant for what is chosen now.
-		const keepsPrice = this.#choice === '' && this.price.trim() !== '';
 		this.#choice = next;
 		if (!keepsPrice) {
 			this.price = this.#currentPrice ?? '';

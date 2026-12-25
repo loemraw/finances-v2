@@ -16,6 +16,8 @@
 		notice: Snippet;
 		/** Reloading after a save, which must not look like the save failed. */
 		isAfterSave: boolean;
+		/** The page shows figures from before a save, so nothing can be deleted going by them. */
+		isStale: boolean;
 		/** Whether anything on the page is being saved. */
 		busy: boolean;
 		onclearstatus: () => void;
@@ -29,6 +31,7 @@
 		holdingId = $bindable(),
 		notice,
 		isAfterSave,
+		isStale,
 		busy = $bindable(),
 		onclearstatus,
 		onstale,
@@ -137,6 +140,12 @@
 	});
 
 	$effect(() => {
+		if (isStale) {
+			confirmingId = null;
+		}
+	});
+
+	$effect(() => {
 		void account;
 		void holdingId;
 		untrack(() => void load());
@@ -196,7 +205,7 @@
 									variant="text"
 									aria-label="Delete entry for {date}"
 									data-delete={snapshot.id}
-									disabled={busy}
+									disabled={busy || isStale}
 									onclick={() => confirm(snapshot)}
 								>
 									Delete

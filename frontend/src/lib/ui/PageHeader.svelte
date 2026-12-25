@@ -21,7 +21,7 @@
 {/if}
 <div class={classes} data-ui="page-header">
 	<div class="ui-page-header__body" data-ui="page-header-body">
-		<h1 class="ui-page-header__title" data-ui="page-header-title">{title}</h1>
+		<h1 class="ui-page-header__title" data-ui="page-header-title" tabindex="-1">{title}</h1>
 		{#if lead}
 			<p class="ui-page-header__lead" data-ui="page-header-lead">{lead}</p>
 		{/if}
