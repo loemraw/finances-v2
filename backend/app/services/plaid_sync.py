@@ -46,11 +46,13 @@ from .plaid_client import PlaidApiError, PlaidClient, decrypt_access_token, malf
 from .plaid_links import (
     BALANCE_KEY,
     SECURITY_KEY_PREFIX,
+    give_asset,
     is_currency_ticker,
     is_unidentified_cash,
     move_currencyless_transactions,
     pick_currency_symbol,
     security_symbol,
+    split_children,
     ticker_asset_symbol,
 )
 from .plaid_payloads import (
@@ -263,13 +265,17 @@ class _SyncApplier:
             self.warn(warning)
         self._assets_by_symbol: dict[str, Asset] = {}
         self._security_rows: dict[str, PlaidSecurity] = {}
-        self._security_assets: dict[str, Asset] = {}
         self._plaid_accounts: dict[str, PlaidAccount] = {}
         self._plaid_accounts_by_account: dict[int, PlaidAccount] = {}
         self._accounts: dict[int, Account] = {}
         self._plaid_holdings: dict[tuple[int, str], PlaidHolding] = {}
         self._holdings: dict[int, dict[int, Holding]] = {}
         self._holdings_by_id: dict[int, Holding] = {}
+        # Reported positions that can have a price, with the asset Plaid's data gives them.
+        self._priced: list[tuple[HoldingData, SecurityData | None, Asset]] = []
+        # Transactions that keep fields Plaid changed, for `_warn_kept_fields`: (transaction,
+        # label, amount lock, whether it was in Unknown Currency, fields).
+        self._kept_fields: list[tuple[Transaction, str, str | None, bool, list[str]]] = []
 
     def warn(self, message: str) -> None:
         if message not in self.warnings:
@@ -352,69 +358,96 @@ class _SyncApplier:
         symbol, _ = pick_currency_symbol(iso, unofficial)
         return self._symbol_asset(symbol) if symbol else None
 
-    def _resolve_security(self, data: SecurityData) -> Asset:
-        symbol = security_symbol(
-            data.ticker_symbol, data.type, data.iso_currency_code, data.unofficial_currency_code
-        )
-        security_name = clip(data.name, 120)
-        if symbol is None:
-            return self._create_asset(security_name or data.security_id[:120], None)
+    def _identified_asset(self, symbol: str, data: SecurityData) -> Asset:
+        """The asset for a security's symbol, named after the security unless it is a currency."""
         existing = self._existing_symbol_asset(symbol)
         if existing is not None:
             return existing
         is_currency = ticker_asset_symbol(data.ticker_symbol) is None or is_currency_ticker(
             data.ticker_symbol
         )
-        return self._create_asset(symbol if is_currency else security_name or symbol, symbol)
+        return self._create_asset(symbol if is_currency else clip(data.name, 120) or symbol, symbol)
 
-    def _security_asset(self, security_id: str, data: SecurityData | None) -> Asset:
-        cached = self._security_assets.get(security_id)
-        if cached is not None:
-            return cached
+    def _security_row(self, security_id: str, data: SecurityData | None) -> PlaidSecurity:
         row = self._security_rows.get(security_id)
         if row is not None and data is None:
-            asset = self.session.get_one(Asset, row.asset_id)
-            self._security_assets[security_id] = asset
-            return asset
+            return row
         sec = data or SecurityData(security_id=security_id)
-        metadata: dict[str, object] = {
+        is_new = row is None
+        if row is None:
+            row = PlaidSecurity(external_security_id=security_id, created_at=self.now)
+            self._security_rows[security_id] = row
+        needs_asset = is_new or is_unidentified_cash(row)
+        values: dict[str, object] = {
             "ticker_symbol": clip(sec.ticker_symbol, 32),
             "name": clip(sec.name, 200),
             "plaid_type": clip(sec.type, 64),
             "is_cash_equivalent": sec.is_cash_equivalent,
-            "iso_currency_code": clip(_text(sec.iso_currency_code), 16),
-            "unofficial_currency_code": clip(_text(sec.unofficial_currency_code), 32),
+            **_currency_codes(sec),
             "cusip": clip(sec.cusip, 32),
             "isin": clip(sec.isin, 32),
         }
-        if row is None:
-            asset = self._resolve_security(sec)
-            row = PlaidSecurity(
-                external_security_id=security_id,
-                asset_id=asset.id,
-                created_at=self.now,
-                updated_at=self.now,
-                **metadata,
-            )
+        symbol = security_symbol(
+            sec.ticker_symbol, sec.type, sec.iso_currency_code, sec.unofficial_currency_code
+        )
+        if needs_asset and symbol is not None:
+            values["asset_id"] = self._identified_asset(symbol, sec).id
+        if _assign(row, values) or is_new:
+            row.updated_at = self.now
+        if is_new:
             self.session.add(row)
             self.session.flush()
-            self._security_rows[security_id] = row
-        else:
-            was_unidentified = is_unidentified_cash(row)
-            changed = _assign(row, metadata)
-            if was_unidentified and security_symbol(
-                sec.ticker_symbol, sec.type, sec.iso_currency_code, sec.unofficial_currency_code
-            ):
-                changed |= _assign(row, {"asset_id": self._resolve_security(sec).id})
-            asset = self.session.get_one(Asset, row.asset_id)
-            if changed:
-                row.updated_at = self.now
-        self._security_assets[security_id] = asset
-        return asset
+        return row
 
-    def _is_unidentified(self, security_id: str, asset: Asset) -> bool:
-        """Whether a cash position still has its own placeholder asset, which has no price."""
-        return asset.symbol is None and is_unidentified_cash(self._security_rows[security_id])
+    def _holding_currency(self, entry: HoldingData) -> str | None:
+        """The currency that identifies this position because its cash security has none."""
+        row = self._security_rows.get(entry.security_id)
+        if row is None or not is_unidentified_cash(row):
+            return None
+        symbol, _ = pick_currency_symbol(entry.iso_currency_code, entry.unofficial_currency_code)
+        return symbol
+
+    def _position_asset(self, row: PlaidSecurity, ph: PlaidHolding | None) -> Asset:
+        """The asset for a position whose own currency does not identify it."""
+        if ph is not None and is_unidentified_cash(row):
+            return self.session.get_one(Asset, ph.imported_asset_id)
+        if row.asset_id is None:
+            own = self._create_asset(clip(row.name, 120) or row.external_security_id[:120], None)
+            row.asset_id = row.own_asset_id = own.id
+            row.updated_at = self.now
+            return own
+        return self.session.get_one(Asset, row.asset_id)
+
+    def _position_keys(
+        self, pa: PlaidAccount, entries: list[HoldingData]
+    ) -> dict[tuple[str, str | None], str]:
+        """The link key for each security and holding currency on one account.
+
+        Nearly always one per security. Cash held in several currencies gets a link for each, so
+        that each keeps its own holding and any asset the user chose.
+        """
+        currencies: dict[str, list[str | None]] = {}
+        for entry in entries:
+            seen = currencies.setdefault(entry.security_id, [])
+            currency = self._holding_currency(entry)
+            if currency not in seen:
+                seen.append(currency)
+        keys: dict[tuple[str, str | None], str] = {}
+        for security_id, symbols in currencies.items():
+            main_key = f"{SECURITY_KEY_PREFIX}{security_id}"
+            own_keys = {symbol: f"{main_key}:{symbol or ''}" for symbol in symbols}
+            link = self._plaid_holdings.get((pa.id, main_key))
+            unlinked = [s for s in symbols if (pa.id, own_keys[s]) not in self._plaid_holdings]
+            main: list[str | None] = []
+            if link is not None:
+                linked, _ = pick_currency_symbol(
+                    link.iso_currency_code, link.unofficial_currency_code
+                )
+                main = [s for s in unlinked if s == linked]
+            main = main or [s for s in unlinked if s is None] or unlinked[:1]
+            for symbol in symbols:
+                keys[security_id, symbol] = main_key if symbol in main else own_keys[symbol]
+        return keys
 
     # -- accounts ----------------------------------------------------------
 
@@ -426,8 +459,7 @@ class _SyncApplier:
             "official_name": clip(data.official_name, 200),
             "plaid_type": clip(data.type, 32) or "other",
             "plaid_subtype": clip(data.subtype, 64),
-            "iso_currency_code": clip(_text(data.iso_currency_code), 16),
-            "unofficial_currency_code": clip(_text(data.unofficial_currency_code), 32),
+            **_currency_codes(data),
         }
         pa = self._plaid_accounts.get(data.account_id)
         if pa is None:
@@ -556,32 +588,45 @@ class _SyncApplier:
         return resolved.id, resolved.id
 
     def _link(
-        self, pa: PlaidAccount, key: str, ph: PlaidHolding | None, holding: Holding, imported: int
+        self,
+        pa: PlaidAccount,
+        key: str,
+        holding: Holding,
+        imported: int,
+        source: AccountData | HoldingData,
     ) -> None:
+        values: dict[str, object] = {
+            "holding_id": holding.id,
+            "imported_asset_id": imported,
+            **_currency_codes(source),
+        }
+        ph = self._plaid_holdings.get((pa.id, key))
         if ph is None:
             ph = PlaidHolding(
                 plaid_account_id=pa.id,
                 external_key=key,
-                holding_id=holding.id,
-                imported_asset_id=imported,
                 created_at=self.now,
                 updated_at=self.now,
+                **values,
             )
             self.session.add(ph)
             self._plaid_holdings[(pa.id, key)] = ph
-            return
-        if _assign(ph, {"holding_id": holding.id, "imported_asset_id": imported}):
+        elif _assign(ph, values):
             ph.updated_at = self.now
 
     def _sync_balance(self, pa: PlaidAccount, account: Account, data: AccountData) -> None:
+        ph = self._plaid_holdings.get((pa.id, BALANCE_KEY))
         if data.current is None:
+            if ph is not None and _assign(ph, _currency_codes(data)):
+                ph.updated_at = self.now
+            outcome = "kept its last balance" if ph is not None else "no balance was recorded"
+            self.warn(f"Plaid sent no balance for account {pa.plaid_name!r}; {outcome}")
             return
         quantity = self.canonical(data.current, "quantity")
         if pa.plaid_type in NEGATED_BALANCE_TYPES:
             quantity = negate_amount(quantity)
         label = f"Plaid account {pa.plaid_name!r}"
         resolved = self._currency_asset(data.iso_currency_code, data.unofficial_currency_code)
-        ph = self._plaid_holdings.get((pa.id, BALANCE_KEY))
         previous = self._holdings_by_id[ph.holding_id] if ph is not None else None
         previous_asset_id = previous.asset_id if previous is not None else None
         current = (
@@ -602,7 +647,7 @@ class _SyncApplier:
         else:
             target_asset, imported = self._route(ph, resolved, in_place=current.is_unknown)
         target = self._upsert_holding(account.id, target_asset, quantity)
-        self._link(pa, BALANCE_KEY, ph, target, imported)
+        self._link(pa, BALANCE_KEY, target, imported, data)
         if (
             previous is not None
             and target.id != previous.id
@@ -623,44 +668,52 @@ class _SyncApplier:
         securities: dict[str, SecurityData],
     ) -> None:
         totals: dict[int, list[Decimal]] = {}
-        links: list[tuple[str, PlaidHolding | None, int, int]] = []
+        links: list[tuple[str, int, int, HoldingData]] = []
         # A null quantity is missing data, not a sale: its linked holding stays as it is.
         unreported: set[int] = set()
         for entry in holdings:
+            if entry.quantity is not None:
+                self._security_row(entry.security_id, securities.get(entry.security_id))
+        keys = self._position_keys(pa, holdings)
+        for entry in holdings:
+            currency = self._holding_currency(entry)
+            key = keys[entry.security_id, currency]
+            ph = self._plaid_holdings.get((pa.id, key))
             if entry.quantity is None:
-                skipped = self._plaid_holdings.get(
-                    (pa.id, f"{SECURITY_KEY_PREFIX}{entry.security_id}")
-                )
-                if skipped is not None:
-                    unreported.add(skipped.holding_id)
+                if ph is not None:
+                    unreported.add(ph.holding_id)
+                    if _assign(ph, _currency_codes(entry)):
+                        ph.updated_at = self.now
                 continue
             security = securities.get(entry.security_id)
-            asset = self._security_asset(entry.security_id, security)
+            row = self._security_rows[entry.security_id]
+            asset = self._symbol_asset(currency) if currency else self._position_asset(row, ph)
+            lacks_identity = currency is None and is_unidentified_cash(row)
+            is_placeholder = lacks_identity and asset.id == row.own_asset_id
+            if not is_placeholder:
+                self._priced.append((entry, security, asset))
             label = f"Plaid security {_security_label(entry.security_id, security)!r}"
-            key = f"{SECURITY_KEY_PREFIX}{entry.security_id}"
-            ph = self._plaid_holdings.get((pa.id, key))
-            if ph is None or not self._is_user_chosen(ph):
-                if self._is_unidentified(entry.security_id, asset):
+            if lacks_identity and (ph is None or not self._is_user_chosen(ph)):
+                if is_placeholder:
                     self.warn(
                         f"{label} has neither a ticker nor a currency; "
                         "recorded as its own holding without a price"
                     )
-                elif is_unidentified_cash(self._security_rows[entry.security_id]):
+                else:
                     self.warn(_kept_asset_warning(label, asset))
             if ph is None:
                 target_asset, imported = asset.id, asset.id
             else:
                 target_asset, imported = self._route(ph, asset, in_place=True)
             totals.setdefault(target_asset, []).append(entry.quantity)
-            links.append((key, ph, target_asset, imported))
+            links.append((key, target_asset, imported, entry))
 
         present: set[int] = set()
         for asset_id, quantities in totals.items():
             quantity = self.canonical(sum_decimals(quantities), "quantity")
             present.add(self._upsert_holding(account.id, asset_id, quantity).id)
-        for key, ph, target_asset, imported in links:
-            linked = ph or self._plaid_holdings.get((pa.id, key))
-            self._link(pa, key, linked, self._holdings[account.id][target_asset], imported)
+        for key, target_asset, imported, entry in links:
+            self._link(pa, key, self._holdings[account.id][target_asset], imported, entry)
 
         kept = present | unreported
         for holding in list(self._holdings.get(account.id, {}).values()):
@@ -673,13 +726,9 @@ class _SyncApplier:
             for plaid_account_id, key in self._plaid_holdings
         )
 
-    def _sync_rates(self, holdings: list[HoldingData], securities: dict[str, SecurityData]) -> None:
+    def _sync_rates(self) -> None:
         candidates: dict[tuple[int, int], tuple[str, str]] = {}
-        for entry in holdings:
-            security = securities.get(entry.security_id)
-            asset = self._security_asset(entry.security_id, security)
-            if self._is_unidentified(entry.security_id, asset):
-                continue
+        for entry, security, asset in self._priced:
             candidate = _price_candidate(entry, security, self.now)
             quote = self._currency_asset(entry.iso_currency_code, entry.unofficial_currency_code)
             if quote is None and security is not None:
@@ -728,6 +777,62 @@ class _SyncApplier:
 
     # -- transactions ------------------------------------------------------
 
+    def _balance_asset(self, pa: PlaidAccount) -> Asset | None:
+        """The real asset of the account's balance, if it has one."""
+        ph = self._plaid_holdings.get((pa.id, BALANCE_KEY))
+        if ph is None:
+            return None
+        asset = self.session.get_one(Asset, self._holdings_by_id[ph.holding_id].asset_id)
+        return None if asset.is_unknown else asset
+
+    def _known_asset(self, mapping: PlaidTransaction, tx: Transaction) -> Asset | None:
+        """The real asset for a transaction in Unknown Currency, once Plaid's data gives one."""
+        if mapping.iso_currency_code or mapping.unofficial_currency_code:
+            # Plaid's own code, which was resolved to this asset when it arrived.
+            asset = self.session.get_one(Asset, mapping.imported_asset_id)
+            return None if asset.is_unknown else asset
+        pa = self._plaid_accounts.get(mapping.plaid_account_id)
+        if pa is None or pa.account_id != tx.account_id:
+            return None
+        return self._balance_asset(pa) or self._currency_asset(
+            pa.iso_currency_code, pa.unofficial_currency_code
+        )
+
+    def _settle_unknown_transactions(self) -> None:
+        """Give every transaction still in Unknown Currency its real asset, if known by now."""
+        self.session.flush()
+        rows = self.session.execute(
+            select(PlaidTransaction, Transaction)
+            .join(Transaction, Transaction.id == PlaidTransaction.transaction_id)
+            .join(Asset, Asset.id == Transaction.asset_id)
+            .join(Account, Account.id == Transaction.account_id)
+            .where(
+                PlaidTransaction.plaid_item_id == self.item.id,
+                Asset.is_unknown.is_(True),
+                Account.status == "active",
+            )
+        ).all()
+        for mapping, tx in rows:
+            asset = self._known_asset(mapping, tx)
+            if asset is not None:
+                give_asset(
+                    self.session, mapping, tx, asset.id, now=self.now, include_reconciled=False
+                )
+
+    def _warn_kept_fields(self) -> None:
+        """Warn once the sync is done, since a transaction can still get its currency until then."""
+        for tx, label, lock, was_unknown, fields in self._kept_fields:
+            if was_unknown and not self.session.get_one(Asset, tx.asset_id).is_unknown:
+                fields = [field for field in fields if field != "currency"]
+            if not fields:
+                continue
+            # A split or paired row follows Plaid's date, so keeping only that is the user's edit.
+            is_locked = tx.status == "reconciled" or fields != ["date"]
+            reason = lock if lock and is_locked else "was edited"
+            self.warn(
+                f"{label} {reason}; kept its {' and '.join(fields)} although Plaid changed it"
+            )
+
     def _transaction_asset(
         self, data: TransactionData, pa: PlaidAccount | None
     ) -> tuple[Asset, str | None]:
@@ -742,11 +847,9 @@ class _SyncApplier:
             )
             if account_symbol is not None:
                 return self._symbol_asset(account_symbol), None
-            ph = self._plaid_holdings.get((pa.id, BALANCE_KEY))
-            if ph is not None:
-                asset = self.session.get_one(Asset, self._holdings_by_id[ph.holding_id].asset_id)
-                if not asset.is_unknown:
-                    return asset, None
+            balance_asset = self._balance_asset(pa)
+            if balance_asset is not None:
+                return balance_asset, None
         label = f"Plaid transaction {data.transaction_id!r}"
         return self._unknown_asset(), _unknown_currency_warning(label)
 
@@ -820,15 +923,14 @@ class _SyncApplier:
         if self.session.get_one(Account, tx.account_id).status != "active":
             return
         payee_customized = tx.payee != derive_payee(mapping.merchant_name, mapping.plaid_name)
-        asset_customized = tx.asset_id != mapping.imported_asset_id
+        in_unknown = self.session.get_one(Asset, tx.asset_id).is_unknown
+        asset_customized = tx.asset_id != mapping.imported_asset_id and not in_unknown
         plaid_amount = negate_amount(mapping.raw_amount)
         plaid_date = mapping.raw_date
         plaid_currency = (mapping.iso_currency_code, mapping.unofficial_currency_code)
         raw_amount = self.canonical(data.amount, "amount")
         if _assign(mapping, self._transaction_metadata(data, raw_amount)):
             mapping.updated_at = self.now
-        if tx.deleted_at is not None:
-            return
 
         label = f"Plaid transaction {data.transaction_id!r}"
         amount = negate_amount(raw_amount)
@@ -843,31 +945,42 @@ class _SyncApplier:
         reconciled = tx.status == "reconciled"
         lock = _amount_lock(tx)
         # Each field goes to `updates` (the row follows Plaid) or, when Plaid changed it but
-        # the row keeps another value, to `kept`.
+        # the row keeps another value, to `kept`. A deleted row follows the same rules silently,
+        # so that restoring it brings back Plaid's latest values.
         updates: dict[str, object] = {}
         kept: list[str] = []
+        warnings: list[str] = []
+        moved = False
 
         if lock is None and tx.amount == plaid_amount:
             updates["amount"] = amount
         elif amount not in (plaid_amount, tx.amount):
             kept.append("amount")
 
-        if asset.is_unknown:
-            if lock is None and not asset_customized:
-                if asset.id != tx.asset_id:
-                    self.warn(f"{label} no longer reports a usable currency; kept its asset")
-                elif unknown_warning:
-                    self.warn(unknown_warning)
-        elif lock is None and not asset_customized:
-            updates["asset_id"] = asset.id
-        elif currency_changed and not asset_customized and asset.id != tx.asset_id:
-            kept.append("currency")
+        if not in_unknown:
+            if asset.is_unknown:
+                if lock is None and not asset_customized:
+                    warnings.append(f"{label} no longer reports a usable currency; kept its asset")
+            elif lock is None and not asset_customized:
+                updates["asset_id"] = asset.id
+            elif currency_changed and not asset_customized and asset.id != tx.asset_id:
+                kept.append("currency")
         if (
             not asset.is_unknown
             and (currency_changed or "asset_id" in updates)
             and _assign(mapping, {"imported_asset_id": asset.id})
         ):
             mapping.updated_at = self.now
+        if in_unknown:
+            known = self._known_asset(mapping, tx)
+            if known is not None:
+                moved = give_asset(
+                    self.session, mapping, tx, known.id, now=self.now, include_reconciled=False
+                )
+                if not moved and currency_changed:
+                    kept.append("currency")
+            elif lock is None and unknown_warning:
+                warnings.append(unknown_warning)
 
         if not reconciled and tx.date == plaid_date:
             updates["date"] = data.date
@@ -877,18 +990,19 @@ class _SyncApplier:
         if not reconciled and not payee_customized:
             updates["payee"] = derive_payee(data.merchant_name, data.name)
 
-        if kept:
-            # A split or paired row follows Plaid's date, so keeping only that is the user's edit.
-            reason = lock if lock and (reconciled or kept != ["date"]) else "was edited"
-            self.warn(f"{label} {reason}; kept its {' and '.join(kept)} although Plaid changed it")
-        if tx.is_split_parent and updates.get("date", tx.date) != tx.date:
-            self.session.flush()
-            for child in load_active_children(self.session, tx.id):
+        if updates.get("date", tx.date) != tx.date:
+            for child in split_children(self.session, tx):
                 child.date = data.date
                 child.updated_at = self.now
         if _assign(tx, updates):
             tx.updated_at = self.now
-            self.counts.transactions_modified += 1
+            moved = True
+        if tx.deleted_at is None:
+            if kept:
+                self._kept_fields.append((tx, label, lock, in_unknown, kept))
+            self.counts.transactions_modified += moved
+            for warning in warnings:
+                self.warn(warning)
 
     def _remove_transaction(self, mapping: PlaidTransaction) -> None:
         tx = self.session.get_one(Transaction, mapping.transaction_id)
@@ -958,7 +1072,6 @@ class _SyncApplier:
         holdings_by_account: dict[str, list[HoldingData]] = {}
         for entry in fetched.holdings or []:
             holdings_by_account.setdefault(entry.account_id, []).append(entry)
-        priced: list[HoldingData] = []
         for data in fetched.accounts:
             pa = self._plaid_accounts[data.account_id]
             account = self._accounts[pa.account_id]
@@ -967,7 +1080,6 @@ class _SyncApplier:
             if data.type == "investment" and fetched.holdings is not None:
                 positions = holdings_by_account.get(data.account_id, [])
                 self._sync_positions(pa, account, positions, fetched.securities)
-                priced.extend(p for p in positions if p.quantity is not None)
             elif data.type == "investment" and self._has_synced_positions(pa):
                 # Recording the balance on top of the positions would count the account twice.
                 if fetched.investments_refused:
@@ -975,17 +1087,23 @@ class _SyncApplier:
                         f"Plaid account {pa.plaid_name!r} kept its previously synced positions"
                     )
             else:
-                if data.type == "investment" and fetched.investments_refused:
+                if (
+                    data.type == "investment"
+                    and fetched.investments_refused
+                    and data.current is not None
+                ):
                     self.warn(
                         f"Plaid account {pa.plaid_name!r} recorded its reported balance "
                         "instead of positions"
                     )
                 self._sync_balance(pa, account, data)
-        self._sync_rates(priced, fetched.securities)
+        self._sync_rates()
 
         if fetched.next_cursor is not None:
             self._apply_transactions(fetched)
             self.item.transactions_cursor = fetched.next_cursor
+        self._settle_unknown_transactions()
+        self._warn_kept_fields()
 
         self.item.status = "active"
         self.item.error_code = None
@@ -1005,6 +1123,13 @@ def _amount_lock(tx: Transaction) -> str | None:
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _currency_codes(source: AccountData | SecurityData | HoldingData) -> dict[str, object]:
+    return {
+        "iso_currency_code": clip(_text(source.iso_currency_code), 16),
+        "unofficial_currency_code": clip(_text(source.unofficial_currency_code), 32),
+    }
 
 
 def _code_text(value: object, max_length: int) -> str | None:

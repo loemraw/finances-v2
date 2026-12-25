@@ -464,20 +464,37 @@ def disconnect_item(
         reason=payload.reason,
         metadata={"entity": "plaid_item", "plaid_item_id": item.id},
     ):
-        # A sync may have written to the item and its accounts while Plaid was being called.
+        # A sync may have written to the item and its accounts, or the user may have added an
+        # allocation rule, while Plaid was being called.
         session.expire_all()
         now = utc_now_iso()
-        if item.status != "disconnected":
+        was_connected = item.status != "disconnected"
+        if was_connected:
             item.access_token_encrypted = None
             item.status = "disconnected"
             item.disconnected_at = now
             item.error_code = None
             item.error_message = None
             item.updated_at = now
+        not_archived: ConflictError | None = None
         if payload.archive_accounts:
-            for _, account in _linked_accounts(session, item):
-                if account.status == "active":
+            active = [a for _, a in _linked_accounts(session, item) if a.status == "active"]
+            try:
+                for account in active:
+                    require_no_allocations(session, account.id)
+            except ConflictError as exc:
+                if not was_connected:
+                    raise
+                # Plaid has already ended the connection, so that part must still be saved.
+                not_archived = exc
+            else:
+                for account in active:
                     account.status = "archived"
                     account.archived_at = now
                     account.updated_at = now
+    if not_archived is not None:
+        raise ConflictError(
+            f"Plaid item {item.id} was disconnected, but none of its accounts were archived. "
+            f"{not_archived}, then disconnect with archive_accounts again."
+        ) from not_archived
     return _item_out(session, item)
