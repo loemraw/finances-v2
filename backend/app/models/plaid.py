@@ -153,7 +153,11 @@ class PlaidHolding(Base):
 
 
 class PlaidTransaction(Base):
-    """1:1 mapping from a Plaid transaction_id to a universal transaction plus Plaid metadata."""
+    """1:1 mapping from a Plaid transaction_id to a universal transaction plus Plaid metadata.
+
+    Always holds Plaid's latest values, so comparing `raw_amount`, `raw_date`, and
+    `imported_asset_id` with the transaction shows which fields the user changed.
+    """
 
     __tablename__ = "plaid_transaction"
     __table_args__ = (
@@ -183,6 +187,9 @@ class PlaidTransaction(Base):
         nullable=False,
         index=True,
     )
+    raw_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    iso_currency_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    unofficial_currency_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     authorized_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
     plaid_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     merchant_name: Mapped[str | None] = mapped_column(String(160), nullable=True)

@@ -32,6 +32,7 @@ from ..validation import (
     utc_now_iso,
 )
 from .errors import ConflictError, DomainValidationError, NotFoundError
+from .plaid_links import change_holding_asset, require_not_plaid_owned
 
 UNKNOWN_ASSET_NAME = "Unknown Currency"
 
@@ -497,6 +498,7 @@ def add_holding(
     if account is None:
         raise NotFoundError(f"Account {account_id} not found")
     _require_active_account(account)
+    require_not_plaid_owned(session, account_id)
     load_asset(session, payload.asset_id)
 
     dup = session.scalar(
@@ -571,8 +573,9 @@ def update_holding(
     )
     next_notes = payload.notes if "notes" in payload.model_fields_set else holding.notes
 
+    next_asset: Asset | None = None
     if next_asset_id != holding.asset_id:
-        load_asset(session, next_asset_id)
+        next_asset = load_asset(session, next_asset_id)
         dup = session.scalar(
             select(Holding.id)
             .where(
@@ -585,7 +588,7 @@ def update_holding(
         if dup is not None:
             raise ConflictError(f"Account {account_id} already holds asset {next_asset_id}")
 
-    if next_asset_id == holding.asset_id and next_notes == holding.notes:
+    if next_asset is None and next_notes == holding.notes:
         return _to_holding_out(holding)
 
     try:
@@ -595,9 +598,11 @@ def update_holding(
             reason=payload.reason,
             metadata={"entity": "holding", "account_id": account_id, "holding_id": holding_id},
         ):
-            holding.asset_id = next_asset_id
+            now = utc_now_iso()
+            if next_asset is not None:
+                change_holding_asset(session, holding, next_asset, now=now)
             holding.notes = next_notes
-            holding.updated_at = utc_now_iso()
+            holding.updated_at = now
     except IntegrityError as exc:
         if _is_unique_violation(exc, _UNIQUE_HOLDING_ACCOUNT_ASSET_ERR):
             raise ConflictError(
@@ -658,6 +663,7 @@ def create_holding_snapshot(
 ) -> HoldingSnapshotOut:
     account, holding = _load_holding(session, account_id, holding_id)
     _require_active_account(account)
+    require_not_plaid_owned(session, account_id)
 
     now = utc_now_iso()
     as_of = payload.as_of if payload.as_of is not None else now
@@ -712,6 +718,7 @@ def delete_holding_snapshot(
     if snapshot is None:
         raise NotFoundError(f"Snapshot {snapshot_id} not found for holding {holding_id}")
     _require_active_account(account)
+    require_not_plaid_owned(session, account_id)
 
     now = utc_now_iso()
     with ledger_commit(

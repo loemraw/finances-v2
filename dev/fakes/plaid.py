@@ -15,6 +15,9 @@ Plaid endpoints: /link/token/create, /item/public_token/exchange, /item/get,
 
 Requests carrying an `access_token` registered under `items` use that item's state; any
 other request falls back to the legacy top-level single-item keys.
+
+An item's `endpoint_delays` ({path: seconds}) holds back an answer that is already decided:
+the request is recorded first, and other requests are answered meanwhile.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -148,6 +152,11 @@ def _legacy_fail(state: dict[str, Any]) -> _Reply | None:
             int(fail), "API_ERROR", f"SIMULATED_{fail}", f"Simulated Plaid HTTP {fail}"
         )
     return None
+
+
+def _answer_delay(state: dict[str, Any], path: str, body: dict[str, Any]) -> float:
+    item_state = state["items"].get(str(body.get("access_token"))) or {}
+    return float((item_state.get("endpoint_delays") or {}).get(path, 0))
 
 
 def _handle_plaid(state: dict[str, Any], path: str, body: dict[str, Any]) -> _Reply:
@@ -346,6 +355,7 @@ def build_handler(state_path: Path) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
             body = self._read_json()
+            delay = 0.0
 
             with lock:
                 if path == "/_control/reset":
@@ -373,8 +383,12 @@ def build_handler(state_path: Path) -> type[BaseHTTPRequestHandler]:
                     state["requests"].append(
                         {"method": "POST", "path": path, "body": body}
                     )
+                    delay = _answer_delay(state, path, body)
                     reply = _handle_plaid(state, path, body)
                     save_state(state_path, state)
+
+            if delay > 0:
+                time.sleep(delay)
 
             self._send_reply(reply)
 
