@@ -19,10 +19,21 @@ export class ApiError extends Error {
 	}
 }
 
+const UNREACHABLE = "Couldn't reach the app. Check that it's running, then try again.";
+
+/** Whether a proxy answered because the backend couldn't, rather than the backend itself. */
+function isUnreachable(error: unknown, detail: unknown, status: number): boolean {
+	const isEmpty = error === undefined || (typeof error === 'string' && error.trim() === '');
+	return (status >= 500 && isEmpty) || (status >= 502 && status <= 504 && !detail);
+}
+
 /** The reason in an error body: a string, or for validation errors a list of `{ msg }`. */
 function describeError(error: unknown, status: number): string {
 	const detail =
 		typeof error === 'object' && error !== null && 'detail' in error ? error.detail : undefined;
+	if (isUnreachable(error, detail, status)) {
+		return UNREACHABLE;
+	}
 	if (typeof detail === 'string' && detail) {
 		return detail;
 	}
@@ -47,7 +58,7 @@ export async function unwrap<T>(
 	try {
 		result = await promise;
 	} catch (cause) {
-		throw new Error("Couldn't reach the app. Check that it's running, then try again.", { cause });
+		throw new Error(UNREACHABLE, { cause });
 	}
 	const { data, error, response } = result;
 	// A 204 has no body, so its missing data is not a failure.
