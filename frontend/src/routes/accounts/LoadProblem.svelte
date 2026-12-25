@@ -4,15 +4,28 @@
 	interface Props {
 		reason: string;
 		disabled?: boolean;
-		onretry: () => void;
+		onretry: () => Promise<void>;
 	}
 
 	let { reason, disabled = false, onretry }: Props = $props();
+
+	let attempts = $state(0);
+	let trying = $state(false);
+
+	async function retry() {
+		trying = true;
+		await onretry();
+		trying = false;
+		attempts += 1;
+	}
 </script>
 
-<Notice tone="error">
-	<div class="ui-stack ui-stack--sm">
-		<p>{reason}</p>
-		<div><Button {disabled} onclick={onretry}>Try again</Button></div>
-	</div>
-</Notice>
+<!-- Replaced after each attempt, so that a screen reader announces a problem that remains. -->
+{#key attempts}
+	<Notice tone="error">
+		<div class="ui-stack ui-stack--sm">
+			<p>{reason}</p>
+			<div><Button disabled={disabled || trying} onclick={retry}>Try again</Button></div>
+		</div>
+	</Notice>
+{/key}

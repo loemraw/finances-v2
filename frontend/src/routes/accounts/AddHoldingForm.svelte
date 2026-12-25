@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { api, unwrap } from '$lib/api/client';
-	import { Button, focusFirstInvalid, Notice } from '$lib/ui';
+	import { Button, focusFirstInvalid, Notice, startOn } from '$lib/ui';
 	import type { Holding } from './data';
 	import type { HoldingDraft } from './holding-draft.svelte';
 	import HoldingFields from './HoldingFields.svelte';
@@ -54,7 +54,7 @@
 				await onpartlysaved();
 			}
 			if (!isGone) {
-				error = draft.explain(err, 'holding');
+				error = draft.explain(err);
 				busy = saving = false;
 			}
 		}
@@ -65,7 +65,7 @@
 	});
 
 	onMount(() => {
-		form?.querySelector('select')?.focus();
+		startOn(form?.querySelector('select'));
 	});
 </script>
 

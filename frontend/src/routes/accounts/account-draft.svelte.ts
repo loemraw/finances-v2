@@ -46,7 +46,8 @@ export class AccountDraft {
 		return {
 			name: this.name.trim(),
 			institution_name: (this.bank === NEW_BANK ? this.newBank.trim() : this.bank) || null,
-			mask: this.mask.trim() || null
+			mask: this.mask.trim() || null,
+			notes: this.notes.trim() || null
 		};
 	}
 }

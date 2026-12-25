@@ -70,11 +70,11 @@ export class HoldingDraft {
 		return this.#createdAsset !== null || this.#createdPrice !== null;
 	}
 
-	/** Why saving failed. A price is shared, so say so if it was saved although `what` wasn't. */
-	explain(err: unknown, what: 'account' | 'holding'): string {
+	/** Why saving failed. A price is shared, so say so if it was saved although the holding wasn't. */
+	explain(err: unknown): string {
 		return this.#createdPrice === null
 			? reasonFor(err)
-			: `The price was saved, but the ${what} wasn't: ${reasonFor(err)}`;
+			: `The price was saved, but the holding wasn't: ${reasonFor(err)}`;
 	}
 
 	get #currentPrice(): string | undefined {

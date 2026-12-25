@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
@@ -8,90 +8,68 @@
 	import { AccountDraft } from '../account-draft.svelte';
 	import AccountFields from '../AccountFields.svelte';
 	import CurrencySetup from '../CurrencySetup.svelte';
-	import { banksOf, loadAccounts, loadAssets, loadPrices } from '../data';
-	import { HoldingDraft } from '../holding-draft.svelte';
-	import HoldingFields from '../HoldingFields.svelte';
 	import LoadProblem from '../LoadProblem.svelte';
+	import { loadNewPage } from '../pages';
 	import SavingNote from '../SavingNote.svelte';
+	import type { PageProps } from './$types';
 
-	let account = $state.raw<AccountDraft | null>(null);
-	let holding = $state<HoldingDraft | null>(null);
-	let needsCurrency = $state(false);
-	let loadError = $state<string | null>(null);
+	let { data }: PageProps = $props();
+
+	let shown = $derived(data);
+	const draft = $derived(shown.state === 'ready' ? new AccountDraft(shown.banks) : null);
 	let error = $state<string | null>(null);
 	let form: HTMLFormElement | undefined = $state();
 	let saving = $state(false);
 	let isGone = false;
-	let createdId: number | null = null;
 
-	async function load() {
-		loadError = null;
-		try {
-			const { assets, currency } = await loadAssets();
-			needsCurrency = currency === null;
-			if (currency === null) {
-				return;
-			}
-			const [accounts, prices] = await Promise.all([loadAccounts(), loadPrices()]);
-			account = new AccountDraft(banksOf(accounts));
-			holding = new HoldingDraft(currency, assets, prices);
-		} catch (err) {
-			loadError = reasonFor(err);
-		}
+	async function reload() {
+		shown = await loadNewPage();
 	}
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
-		if (saving || account === null || holding === null) {
+		if (saving || draft === null) {
 			return;
 		}
-		const accountIsValid = account.validate();
-		if (!holding.validate() || !accountIsValid) {
+		if (!draft.validate()) {
 			void focusFirstInvalid(form);
 			return;
 		}
 		saving = true;
 		error = null;
+		let id: number;
 		try {
-			if (createdId === null) {
-				const values = account.values();
-				const initial = await holding.save();
-				const created = await unwrap(
-					api.POST('/api/accounts', {
-						body: { ...values, initial_holdings: [initial], reason: 'Create manual account' }
-					})
-				);
-				createdId = created.id;
-			}
-			// Still saving until the next page opens, so another click cannot add it again.
-			if (!isGone) {
-				await goto(`/accounts/${createdId}`);
-			}
+			const created = await unwrap(
+				api.POST('/api/accounts', {
+					body: { ...draft.values(), reason: 'Create manual account' }
+				})
+			);
+			id = created.id;
 		} catch (err) {
-			error = holding.explain(err, 'account');
+			error = reasonFor(err);
 			saving = false;
+			return;
+		}
+		// Still saving until the next page opens, so another click cannot add it again.
+		if (!isGone) {
+			await goto(`/accounts/${id}`, { invalidateAll: true });
 		}
 	}
 
 	onDestroy(() => {
 		isGone = true;
 	});
-
-	onMount(() => {
-		void load();
-	});
 </script>
 
-{#if needsCurrency && !loadError}
-	<CurrencySetup onsaved={load} />
+{#if shown.state === 'needs-currency'}
+	<CurrencySetup onsaved={reload} />
 {:else}
 	<PageHeader title="Add account" />
-	{#if loadError}
-		<LoadProblem reason={loadError} onretry={load} />
-	{:else if account && holding}
+	{#if shown.state === 'failed'}
+		<LoadProblem reason={shown.reason} onretry={reload} />
+	{:else if draft}
 		<form class="ui-form" novalidate onsubmit={save} bind:this={form}>
-			<AccountFields draft={account} />
-			<HoldingFields draft={holding} hint="You can add more holdings after saving." />
+			<AccountFields {draft} />
 			{#if error}
 				<Notice tone="error">{error}</Notice>
 			{/if}
@@ -101,7 +79,5 @@
 				<SavingNote {saving} />
 			</div>
 		</form>
-	{:else}
-		<p class="ui-loading">Loading…</p>
 	{/if}
 {/if}

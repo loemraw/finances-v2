@@ -1,6 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { reasonFor } from '$lib/api/client';
 	import { formatList, formatMoney, formatRecentDate } from '$lib/format';
 	import { Button, Figure, LinkButton, PageHeader, Table } from '$lib/ui';
 	import CurrencySetup from './CurrencySetup.svelte';
@@ -8,29 +6,27 @@
 		hasNoPrice,
 		isZero,
 		leftOut,
-		loadAccounts,
-		loadAssets,
-		loadValuation,
 		type Account,
 		type AccountValuation,
-		type Asset,
-		type Total,
-		type Valuation
+		type Total
 	} from './data';
 	import LoadProblem from './LoadProblem.svelte';
+	import { loadListPage } from './pages';
+	import type { PageProps } from './$types';
 
 	interface Row {
 		account: Account;
 		valuation: AccountValuation | undefined;
 	}
 
-	let currency = $state.raw<Asset | null>(null);
-	let accounts = $state.raw<Account[]>([]);
-	let valuation = $state.raw<Valuation | null>(null);
-	let needsCurrency = $state(false);
-	let loadError = $state<string | null>(null);
+	let { data }: PageProps = $props();
+
+	let shown = $derived(data);
 	let showArchived = $state(false);
 
+	const currency = $derived(shown.state === 'ready' ? shown.currency : null);
+	const accounts = $derived(shown.state === 'ready' ? shown.accounts : []);
+	const valuation = $derived(shown.state === 'ready' ? shown.valuation : null);
 	const rows = $derived<Row[]>(
 		accounts.map((account) => ({
 			account,
@@ -66,24 +62,9 @@
 	const money = (amount: string) => formatMoney(amount, currency?.symbol ?? null);
 	const count = (n: number) => `${n} archived ${n === 1 ? 'account' : 'accounts'}`;
 
-	async function load() {
-		loadError = null;
-		try {
-			const loaded = await loadAssets();
-			needsCurrency = loaded.currency === null;
-			if (loaded.currency === null) {
-				return;
-			}
-			[accounts, valuation] = await Promise.all([loadAccounts(), loadValuation()]);
-			currency = loaded.currency;
-		} catch (err) {
-			loadError = reasonFor(err);
-		}
+	async function reload() {
+		shown = await loadListPage();
 	}
-
-	onMount(() => {
-		void load();
-	});
 </script>
 
 {#snippet head()}
@@ -131,36 +112,38 @@
 			{valuation?.as_of ? formatRecentDate(valuation.as_of) : 'Never'}
 		</td>
 		<td data-fold="figure">
-			{#if valuation}{@render value(valuation, [{ account, valuation }])}{/if}
+			{#if account.holdings.length === 0}
+				<span class="ui-table__empty">Empty</span>
+			{:else if valuation}
+				{@render value(valuation, [{ account, valuation }])}
+			{/if}
 		</td>
 	</tr>
 {/snippet}
 
-{#if needsCurrency && !loadError}
-	<CurrencySetup onsaved={load} />
+{#if shown.state === 'needs-currency'}
+	<CurrencySetup onsaved={reload} />
 {:else}
 	<PageHeader title="Accounts">
 		{#snippet actions()}
-			{#if valuation && accounts.length > 0}
+			{#if accounts.length > 0}
 				<LinkButton href="/accounts/new" variant="primary">Add account</LinkButton>
 			{/if}
 		{/snippet}
 	</PageHeader>
 
-	{#if loadError}
-		<LoadProblem reason={loadError} onretry={load} />
-	{:else if !valuation}
-		<p class="ui-loading">Loading…</p>
+	{#if shown.state === 'failed'}
+		<LoadProblem reason={shown.reason} onretry={reload} />
 	{:else if accounts.length === 0}
 		<div class="ui-stack">
 			<p>No accounts yet</p>
 			<div><LinkButton href="/accounts/new" variant="primary">Add account</LinkButton></div>
 		</div>
 	{:else}
-		{@const noPrice = hasNoPrice(valuation, active)}
+		{@const noPrice = hasNoPrice(shown.valuation, active)}
 		<Figure
 			label="Net worth"
-			value={noPrice ? 'No price' : money(valuation.valued_total)}
+			value={noPrice ? 'No price' : money(shown.valuation.valued_total)}
 			tone={noPrice ? 'warning' : 'neutral'}
 		>
 			{#each gaps as { asset, holdings, first } (asset.id)}

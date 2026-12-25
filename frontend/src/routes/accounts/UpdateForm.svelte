@@ -11,7 +11,7 @@
 		parseQuantity,
 		quantityProblem
 	} from '$lib/input';
-	import { Button, focusFirstInvalid, Notice, TextField } from '$lib/ui';
+	import { Button, focusFirstInvalid, Notice, startOn, TextField } from '$lib/ui';
 	import {
 		MAX_LENGTH,
 		shortName,
@@ -173,7 +173,7 @@
 
 	onMount(() => {
 		const inputs = form?.querySelectorAll<HTMLInputElement>('input');
-		inputs?.[startOnPrice && isPriced ? 1 : 0]?.focus();
+		startOn(inputs?.[startOnPrice && isPriced ? 1 : 0]);
 	});
 </script>
 

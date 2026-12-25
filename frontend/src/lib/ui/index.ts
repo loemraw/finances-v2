@@ -13,4 +13,4 @@ export { default as SelectField, type SelectOption } from './SelectField.svelte'
 export { default as Table } from './Table.svelte';
 export { default as TextField } from './TextField.svelte';
 export { default as ThemeToggle } from './ThemeToggle.svelte';
-export { focusFirstInvalid } from './focus';
+export { focusFirstInvalid, startOn } from './focus';

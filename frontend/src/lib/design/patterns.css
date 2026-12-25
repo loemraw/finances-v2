@@ -800,6 +800,11 @@
 		color: var(--table-warning-ink);
 	}
 
+	.ui-table__empty {
+		font-family: var(--font-sans);
+		color: var(--table-aside-ink);
+	}
+
 	/* =========================================================================
 	 * Figure
 	 * ========================================================================= */
@@ -1269,8 +1274,17 @@
 		white-space: pre-line;
 	}
 
+	/* Over the page that is still open, wherever it is scrolled to, without moving it. */
 	.ui-loading {
-		color: var(--color-ink-muted);
+		position: fixed;
+		z-index: 2;
+		top: var(--space-2);
+		left: 50%;
+		translate: -50%;
+		padding: var(--space-1) var(--space-3);
+		background-color: var(--notice-bg);
+		color: var(--notice-ink);
+		border: var(--border-thin) solid var(--color-ink);
 	}
 
 	.ui-inline-link {

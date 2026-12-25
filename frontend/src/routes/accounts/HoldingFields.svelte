@@ -3,7 +3,7 @@
 	import { NEW_ASSET, type HoldingDraft } from './holding-draft.svelte';
 	import { MAX_LENGTH, shortName, SIGN_HINT } from './data';
 
-	let { draft, hint }: { draft: HoldingDraft; hint?: string } = $props();
+	let { draft }: { draft: HoldingDraft } = $props();
 
 	const options = $derived([
 		...(draft.mustChoose ? [{ value: '', label: 'Choose…' }] : []),
@@ -20,7 +20,6 @@
 <SelectField
 	label="What's in it?"
 	{options}
-	{hint}
 	error={draft.errors.choice}
 	bind:value={draft.choice}
 />

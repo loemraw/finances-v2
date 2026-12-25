@@ -1,56 +1,50 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { formatDate, formatQuantity } from '$lib/format';
 	import { Button, Notice, SelectField, Table } from '$lib/ui';
-	import { loadSnapshots, shortName, type Account, type Snapshot } from './data';
+	import { HISTORY_LIMIT, shortName, type Account, type Snapshot } from './data';
 	import LoadProblem from './LoadProblem.svelte';
-
-	const LIMIT = 100;
+	import type { HoldingHistory } from './pages';
 
 	interface Props {
-		/** Reloaded by the page after every change, which reloads the history too. */
 		account: Account;
+		/** The chosen holding. */
 		holdingId: number;
+		/** The chosen holding's history, or the last one's until that arrives. */
+		history: HoldingHistory;
 		/** The result of a delete. */
 		notice: Snippet;
-		/** Reloading after a save, which must not look like the save failed. */
-		isAfterSave: boolean;
 		/** The page shows figures from before a save, so nothing can be deleted going by them. */
 		isStale: boolean;
 		/** Whether anything on the page is being saved. */
 		busy: boolean;
-		onclearstatus: () => void;
-		/** The reload after a save failed, which the page reports with the save. */
-		onstale: () => void;
+		onchoose: (holdingId: number) => Promise<void>;
+		onconfirm: () => void;
 		ondeleted: (snapshot: Snapshot) => Promise<void>;
 	}
 
 	let {
 		account,
-		holdingId = $bindable(),
+		holdingId,
+		history,
 		notice,
-		isAfterSave,
 		isStale,
 		busy = $bindable(),
-		onclearstatus,
-		onstale,
+		onchoose,
+		onconfirm,
 		ondeleted
 	}: Props = $props();
 
-	let snapshots = $state.raw<Snapshot[] | null>(null);
-	let loadError = $state<string | null>(null);
-	let isMissing = $state(false);
 	let confirmingId = $state<number | null>(null);
 	let deleteError = $state<string | null>(null);
 	let section: HTMLElement | undefined = $state();
 	let deleting = $state(false);
 	let isGone = false;
-	let shownHoldingId: number | null = null;
-	let latestLoad = 0;
 
+	const snapshots = $derived(history.snapshots);
 	const isArchived = $derived(account.status === 'archived');
-	const unit = $derived(account.holdings.find((h) => h.id === holdingId)?.asset.symbol);
+	const unit = $derived(account.holdings.find((h) => h.id === history.holdingId)?.asset.symbol);
 	const options = $derived(
 		account.holdings.map((holding) => ({
 			value: String(holding.id),
@@ -58,39 +52,10 @@
 		}))
 	);
 
-	async function load() {
-		const thisLoad = ++latestLoad;
-		if (shownHoldingId !== holdingId) {
-			// Another holding's quantities must not stand under this one's name.
-			snapshots = null;
-			confirmingId = null;
-		}
-		shownHoldingId = holdingId;
-		loadError = null;
-		isMissing = false;
-		try {
-			const loaded = await loadSnapshots(account.id, holdingId, LIMIT);
-			if (thisLoad === latestLoad) {
-				snapshots = loaded;
-			}
-		} catch (err) {
-			if (thisLoad !== latestLoad) {
-				return;
-			}
-			if (isAfterSave) {
-				isMissing = snapshots === null;
-				onstale();
-			} else {
-				snapshots = null;
-				loadError = reasonFor(err);
-			}
-		}
-	}
-
 	async function confirm(snapshot: Snapshot) {
 		confirmingId = snapshot.id;
 		deleteError = null;
-		onclearstatus();
+		onconfirm();
 		await tick();
 		section?.querySelector<HTMLElement>('[data-confirm]')?.focus();
 	}
@@ -122,7 +87,6 @@
 			if (isGone) {
 				return;
 			}
-			snapshots = snapshots?.filter((s) => s.id !== snapshot.id) ?? null;
 			confirmingId = null;
 			await ondeleted(snapshot);
 			section?.querySelector<HTMLElement>('h2')?.focus();
@@ -140,15 +104,9 @@
 	});
 
 	$effect(() => {
-		if (isStale) {
-			confirmingId = null;
-		}
-	});
-
-	$effect(() => {
-		void account;
 		void holdingId;
-		untrack(() => void load());
+		void isStale;
+		confirmingId = null;
 	});
 </script>
 
@@ -161,23 +119,15 @@
 				class="ui-field--inline"
 				{options}
 				disabled={busy}
-				bind:value={
-					() => String(holdingId),
-					(value) => {
-						holdingId = Number(value);
-						onclearstatus();
-					}
-				}
+				bind:value={() => String(holdingId), (value) => void onchoose(Number(value))}
 			/>
 		{/if}
 	</div>
 	{@render notice()}
-	{#if loadError}
-		<LoadProblem reason={loadError} disabled={busy} onretry={load} />
-	{:else if isMissing}
-		<p>The history couldn't be loaded.</p>
+	{#if history.problem !== null}
+		<LoadProblem reason={history.problem} disabled={busy} onretry={() => onchoose(holdingId)} />
 	{:else if snapshots === null}
-		<p class="ui-loading">Loading…</p>
+		<p>The history couldn't be loaded.</p>
 	{:else if snapshots.length === 0}
 		<p>Nothing recorded yet.</p>
 	{:else}
@@ -205,7 +155,7 @@
 									variant="text"
 									aria-label="Delete entry for {date}"
 									data-delete={snapshot.id}
-									disabled={busy || isStale}
+									disabled={busy || isStale || history.holdingId !== holdingId}
 									onclick={() => confirm(snapshot)}
 								>
 									Delete
@@ -248,8 +198,10 @@
 				{/each}
 			</tbody>
 		</Table>
-		{#if snapshots.length >= LIMIT}
-			<p class="ui-table-footer">Showing the newest {LIMIT} entries. There may be older ones.</p>
+		{#if snapshots.length >= HISTORY_LIMIT}
+			<p class="ui-table-footer">
+				Showing the newest {HISTORY_LIMIT} entries. There may be older ones.
+			</p>
 		{/if}
 	{/if}
 </section>

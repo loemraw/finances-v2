@@ -1,4 +1,4 @@
-import { api, unwrap, type Schemas } from '$lib/api/client';
+import { api, ApiError, unwrap, type Schemas } from '$lib/api/client';
 
 export type Account = Schemas['AccountOut'];
 export type Asset = Schemas['AssetOut'];
@@ -14,24 +14,43 @@ export type Total = Pick<
 >;
 export type HoldingValuation = Schemas['HoldingValuationOut'];
 
+/** The `fetch` of a `load` function. Without one, the API client's own is used. */
+export type Fetch = typeof globalThis.fetch;
+
 export const BASE_ASSET_KEY = 'base_asset_id';
 
 /** Every asset, and the one money is shown in, or null until one has been chosen. */
-export async function loadAssets(): Promise<{ assets: Asset[]; currency: Asset | null }> {
+export async function loadAssets(
+	fetch?: Fetch
+): Promise<{ assets: Asset[]; currency: Asset | null }> {
 	const [settings, assets] = await Promise.all([
-		unwrap(api.GET('/api/settings')),
-		unwrap(api.GET('/api/assets'))
+		unwrap(api.GET('/api/settings', { fetch })),
+		unwrap(api.GET('/api/assets', { fetch }))
 	]);
 	const id = settings.find((setting) => setting.key === BASE_ASSET_KEY)?.value;
 	return { assets, currency: assets.find((asset) => String(asset.id) === id) ?? null };
 }
 
 /** Accounts including archived ones, in name order. */
-export async function loadAccounts(): Promise<Account[]> {
+export async function loadAccounts(fetch?: Fetch): Promise<Account[]> {
 	const accounts = await unwrap(
-		api.GET('/api/accounts', { params: { query: { include_archived: true } } })
+		api.GET('/api/accounts', { params: { query: { include_archived: true } }, fetch })
 	);
 	return accounts.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+}
+
+/** An account, or null if there isn't one with this id. */
+export async function loadAccount(id: number, fetch?: Fetch): Promise<Account | null> {
+	try {
+		return await unwrap(
+			api.GET('/api/accounts/{account_id}', { params: { path: { account_id: id } }, fetch })
+		);
+	} catch (err) {
+		if (err instanceof ApiError && err.status === 404) {
+			return null;
+		}
+		throw err;
+	}
 }
 
 /** The banks the accounts are at, in alphabetical order. */
@@ -40,15 +59,15 @@ export function banksOf(accounts: Account[]): string[] {
 	return [...names].sort((a, b) => a.localeCompare(b));
 }
 
-export function loadValuation(): Promise<Valuation> {
+export function loadValuation(fetch?: Fetch): Promise<Valuation> {
 	return unwrap(
-		api.GET('/api/accounts/valuation', { params: { query: { include_archived: true } } })
+		api.GET('/api/accounts/valuation', { params: { query: { include_archived: true } }, fetch })
 	);
 }
 
 /** The latest price of each asset that has one. */
-export async function loadPrices(): Promise<Map<number, string>> {
-	const rates = await unwrap(api.GET('/api/asset-rates/latest'));
+export async function loadPrices(fetch?: Fetch): Promise<Map<number, string>> {
+	const rates = await unwrap(api.GET('/api/asset-rates/latest', { fetch }));
 	return new Map(rates.flatMap((r) => (r.rate === null ? [] : [[r.asset_id, r.rate] as const])));
 }
 
@@ -131,20 +150,27 @@ export function namesOf(assetIds: number[], accounts: Account[]): string[] {
 }
 
 /** The id in an address, or null if it cannot be one. */
-export function parseId(text: string | undefined): number | null {
+export function parseId(text: string | null | undefined): number | null {
 	const id = /^[1-9]\d*$/.test(text ?? '') ? Number(text) : NaN;
 	return Number.isSafeInteger(id) ? id : null;
 }
+
+/** The most entries that a holding's history shows. */
+export const HISTORY_LIMIT = 100;
 
 /** A holding's recorded quantities, newest first. */
 export function loadSnapshots(
 	accountId: number,
 	holdingId: number,
-	limit: number
+	fetch?: Fetch
 ): Promise<Snapshot[]> {
 	return unwrap(
 		api.GET('/api/accounts/{account_id}/holdings/{holding_id}/snapshots', {
-			params: { path: { account_id: accountId, holding_id: holdingId }, query: { limit } }
+			params: {
+				path: { account_id: accountId, holding_id: holdingId },
+				query: { limit: HISTORY_LIMIT }
+			},
+			fetch
 		})
 	);
 }

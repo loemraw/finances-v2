@@ -56,3 +56,10 @@
 		error={draft.errors.mask}
 	/>
 </div>
+<TextField
+	label="Notes"
+	qualifier="optional"
+	multiline
+	maxlength={MAX_LENGTH.notes}
+	bind:value={draft.notes}
+/>
