@@ -1,0 +1,282 @@
+import { fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import { underlinedIn } from '$lib/ui/testing/editor';
+import {
+	backend,
+	choose,
+	findAlert,
+	press,
+	settle,
+	textOf,
+	transactions
+} from '../accounts/testing/harness';
+import { NO_DATE, UNBALANCED, type Reading } from './testing/fake-transactions';
+import {
+	addBooks,
+	editor,
+	labels,
+	openList,
+	openText,
+	picker,
+	rewrite,
+	WHOLE_FOODS,
+	write,
+	written
+} from './testing/helpers';
+
+const READ = /\/entries\/read$/;
+const STORE = 'Big Store, Dec 5';
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const description = () => {
+	const ids = (editor().getAttribute('aria-describedby') ?? '').split(' ');
+	return ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
+};
+
+/** Opens a purchase with a card, whose line has no amount, once it has its labels. */
+async function openStore(mark = '! '): Promise<string> {
+	addBooks();
+	backend.addAccount({ name: 'Sapphire', bank: 'Chase', kind: 'credit_card' });
+	const { id: card } = backend.accountCalled('Sapphire')!;
+	const id = transactions.add(
+		`2026-12-05 ${mark}Big Store\n    Expenses:Food:Groceries  62.10 USD\n    ${card}`
+	);
+	await openList();
+	await openText(STORE, id);
+	await waitFor(() => expect(labels()[2]).toBe('Food: Groceries, a category'));
+	return id;
+}
+
+describe('the labels in a text', () => {
+	it('say what hledger understood, also to a screen reader', async () => {
+		const id = await openStore();
+
+		const said = labels();
+		expect(said).toMatchObject({ 1: 'To review', 2: 'Food: Groceries, a category' });
+		expect(said[3]).toMatch(/^Sapphire at Chase, a credit card\b.*takes the rest, .?62\.10 USD$/);
+		for (const [line, label] of Object.entries(said)) {
+			expect(description()).toContain(`Line ${line}: ${label}`);
+		}
+		expect(written(), 'they are no part of the text').toBe(transactions.textOf(id));
+		expect(backend.sent).toEqual([]);
+	});
+
+	it.each(['* ', ''])('do not say "To review" for the mark "%s"', async (mark) => {
+		await openStore(mark);
+		expect(labels()[1] ?? '').not.toMatch(/to review/i);
+	});
+
+	it('go by what hledger answers, and by nothing else', async () => {
+		const usd = (quantity: string) => [{ asset: 'USD', quantity }];
+		const answer: Reading = {
+			review: null,
+			parts: [
+				{ line: 2, account: 'Expenses:Rent', amounts: usd('1'), is_rest: false, is_new: false },
+				{ line: 3, account: 'Expenses:Fun', amounts: usd('-7.25'), is_rest: true, is_new: true }
+			],
+			problem: null
+		};
+		const { wholeFoods } = addBooks();
+		backend.serve([['POST', READ, () => ({ status: 200, body: answer })]]);
+		await openList();
+		await openText(WHOLE_FOODS, wholeFoods);
+
+		await waitFor(() => expect(labels()[2]).toBe('Rent, a category'));
+		expect(labels()[1]).toBeUndefined();
+		expect(labels()[3]).toMatch(/^Fun\b.*takes the rest, .?7\.25 USD$/);
+		// The spec has no words for a name that isn't in the books.
+		expect(labels()[3]).toMatch(/n't in|\bnew\b/i);
+	});
+
+	it('are gone as soon as they may be wrong, until hledger has read the text again', async () => {
+		await openStore();
+		const { length } = backend.reads;
+		const release = backend.hold('POST', READ);
+		await rewrite('Food:Groceries', 'Household');
+
+		// The first line is as it was. The rest depends on every line.
+		expect(labels()).toEqual({ 1: 'To review' });
+		expect(description()).toContain('To review');
+		expect(description(), 'a screen reader hears nothing wrong either').not.toMatch(
+			/Groceries|takes the rest/
+		);
+		await waitFor(() => expect(backend.reads.length).toBeGreaterThan(length));
+		await settle();
+		expect(labels()).toEqual({ 1: 'To review' });
+		release();
+
+		await waitFor(() => expect(labels()[2]).toBe('Household, a category'));
+		expect(labels()[3]).toMatch(/takes the rest, .?62\.10 USD$/);
+		expect(description()).toContain('Household, a category');
+	});
+
+	it('say the new rest after an amount has changed', async () => {
+		await openStore();
+		await rewrite('62.10', '70.35');
+		expect(labels()[3] ?? '').not.toMatch(/62\.10|70\.35/);
+		await waitFor(() => expect(labels()[3]).toMatch(/takes the rest, .?70\.35 USD$/));
+	});
+
+	it('are asked for with the transaction that the text would replace', async () => {
+		// Without it, hledger can't tell what an account holds or which shares are left.
+		const id = await openStore();
+		await rewrite('62.10', '70.35');
+		await waitFor(() => expect(transactions.asked.at(-1)).toBe(written()));
+		expect(transactions.askedFor.at(-1)).toBe(id);
+	});
+
+	it('wait until someone pauses, and ask once for what is typed at a stretch', async () => {
+		await openStore();
+		const { length } = transactions.asked;
+		const typed = ['Big Store', 'Bi', 'Bik', 'Bike', 'Bike shop'];
+		for (const [index, word] of typed.slice(1).entries()) {
+			await rewrite(typed[index]!, word);
+			await wait(40);
+		}
+		await waitFor(() => expect(transactions.asked.at(-1)).toBe(written()));
+		await wait(500);
+		expect(transactions.asked).toHaveLength(length + 1);
+	});
+
+	it.each([
+		{ what: 'before the newer one is answered', isFirst: true },
+		{ what: 'after the newer one is answered', isFirst: false }
+	])('ignore an answer to an older text that comes $what', async ({ isFirst }) => {
+		await openStore();
+		const asksFor = (word: string) =>
+			waitFor(() => expect(transactions.asked.at(-1)).toContain(word));
+		const older = backend.hold('POST', READ);
+		await rewrite('Food:Groceries', 'Household');
+		await wait(450);
+		backend.holdNoMore();
+		const newer = backend.hold('POST', READ);
+		await rewrite('Household', 'Rent');
+		await wait(450);
+
+		if (isFirst) {
+			older();
+			await settle();
+			expect(labels()[2]).toBeUndefined();
+			newer();
+			await asksFor('Rent');
+		} else {
+			newer();
+			await waitFor(() => expect(labels()[2]).toBe('Rent, a category'));
+			older();
+		}
+		await waitFor(() => expect(labels()[2]).toBe('Rent, a category'));
+		await settle();
+		expect(labels()[2]).toBe('Rent, a category');
+	});
+
+	it('do not stand in the way when hledger cannot be asked', async () => {
+		const id = await openStore();
+		backend.failAll('POST', READ, 'The disk is full');
+		await rewrite('Food:Groceries', 'Household');
+		await wait(1500);
+
+		expect(labels()[2]).toBeUndefined();
+		expect(description()).not.toContain('Groceries');
+		expect(screen.queryByRole('alert')).toBeNull();
+		await press('Save');
+		await waitFor(() => expect(transactions.textOf(id)).toContain('Expenses:Household'));
+	});
+});
+
+describe('a text that hledger cannot read', () => {
+	const complaints = (why: string) => textOf(document.body).split(why).length - 1;
+
+	it('is no error while someone is typing, and says why a second after the last key', async () => {
+		await openStore();
+		await rewrite('2026-12-05', '2026-1');
+		for (let count = 0; count < 4; count++) {
+			await wait(450);
+			expect(complaints(NO_DATE)).toBe(0);
+			await rewrite(count % 2 ? '2026-13' : '2026-1 ', count % 2 ? '2026-1' : '2026-13 ');
+		}
+		await rewrite('2026-1 ', '2026-13-05 ');
+		const typedAt = performance.now();
+		expect(underlinedIn(editor())).toBe('');
+
+		await waitFor(() => expect(complaints(NO_DATE)).toBe(1), { timeout: 3000, interval: 20 });
+		const waited = performance.now() - typedAt;
+		expect(waited).toBeGreaterThan(950);
+		expect(waited).toBeLessThan(2500);
+		expect(underlinedIn(editor()), 'the line it is about').toBe(written().split('\n')[0]);
+		expect(labels(), 'nothing is known about it').toEqual({});
+
+		await rewrite('2026-13-05', '2026-12-05');
+		expect(complaints(NO_DATE), 'someone is typing again').toBe(0);
+		expect(underlinedIn(editor())).toBe('');
+		await waitFor(() => expect(labels()[1]).toBe('To review'));
+		await wait(900);
+		expect(complaints(NO_DATE)).toBe(0);
+	});
+
+	it('is told once when saving was refused for the same reason', async () => {
+		const id = await openStore();
+		const before = transactions.textOf(id);
+		await write(before.replace('Sapphire', 'Sapphire  -1.00 USD'));
+		await press('Save');
+		await findAlert(UNBALANCED);
+		await wait(1300);
+
+		expect(complaints(UNBALANCED)).toBe(1);
+		expect(transactions.textOf(id)).toBe(before);
+	});
+});
+
+describe('the keyboard in a text', () => {
+	it.each([
+		{ what: 'Ctrl+Enter', keys: { ctrlKey: true } },
+		{ what: 'Cmd+Enter', keys: { metaKey: true } }
+	])('saves with $what', async ({ keys }) => {
+		const id = await openStore();
+		await rewrite('62.10', '70.35');
+		const typed = written();
+		await fireEvent.keyDown(editor(), { key: 'Enter', ...keys });
+
+		await waitFor(() => expect(transactions.textOf(id)).toBe(typed));
+		expect(backend.sent).toHaveLength(1);
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it.each([
+		{ what: 'Tab', shiftKey: false },
+		{ what: 'Shift+Tab', shiftKey: true }
+	])('leaves it with $what, as any other field', async ({ shiftKey }) => {
+		await openStore();
+		await rewrite('62.10', '70.35');
+		const typed = written();
+		const isLeft = await fireEvent.keyDown(editor(), { key: 'Tab', shiftKey });
+
+		expect(isLeft, 'the browser moves the focus').toBe(true);
+		expect(written()).toBe(typed);
+	});
+
+	it('takes back what was typed, and nothing that was there before', async () => {
+		const id = await openStore();
+		await rewrite('62.10', '70.35');
+		for (let count = 0; count < 3; count++) {
+			await fireEvent.keyDown(editor(), { key: 'z', ctrlKey: true });
+			expect(written()).toBe(transactions.textOf(id));
+		}
+	});
+
+	it('does not bring back a text that another change has replaced', async () => {
+		const id = await openStore();
+		await choose(picker(STORE), 'Household');
+		await waitFor(() => expect(transactions.textOf(id)).toContain('Expenses:Household'));
+		await waitFor(() => expect(written()).toBe(transactions.textOf(id)));
+
+		await fireEvent.keyDown(editor(), { key: 'z', ctrlKey: true });
+		expect(written()).toBe(transactions.textOf(id));
+	});
+
+	it('neither corrects nor capitalizes on a phone', async () => {
+		await openStore();
+		expect(editor()).toHaveAttribute('autocorrect', 'off');
+		expect(editor()).toHaveAttribute('autocapitalize', 'off');
+		expect(editor()).toHaveAttribute('spellcheck', 'false');
+	});
+});

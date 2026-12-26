@@ -65,6 +65,8 @@ export const BAD_EXPRESSION = [
 	'unexpected end of input',
 	`expecting "and", "or", or ')'`
 ].join('\n');
+/** What hledger says about a month that there isn't. */
+export const NO_DATE = 'This is not a valid date, please fix it.';
 /** What hledger says about a text that doesn't add up. */
 export const UNBALANCED = 'This transaction is unbalanced.';
 /** What is said when something else needs a look than what the list showed. */
@@ -76,8 +78,18 @@ const isPosting = (line: string) => /^\s+[^\s;]/.test(line);
 const isCalled = (name: string) => (account: { id: string }) => account.id === name;
 const unique = (names: string[]) => [...new Set(names)];
 
-function refuse(why: string): never {
-	throw new Refusal(422, `hledger: Error: -:1-3:\n1 | the text\n\n${why}`);
+/** hledger's refusal, and the line it is about if it is a single one. */
+class Unreadable extends Refusal {
+	constructor(
+		why: string,
+		readonly line: number | null
+	) {
+		super(422, `hledger: Error: -:1-3:\n1 | the text\n\n${why}`);
+	}
+}
+
+function refuse(why: string, line: number | null = null): never {
+	throw new Unreadable(why, line);
 }
 
 function readAmount(typed: string): { amount: Amount; cost: Amount | null } {
@@ -135,7 +147,8 @@ function kindOf(postings: Posting[], change: Amount[]): Transaction['kind'] {
 function read({ id, text: whole }: Stored): Transaction {
 	const [first = '', ...lines] = whole.split('\n');
 	const header = /^(\d{4}-\d\d-\d\d) (?:([!*]) )?([^;]*)/.exec(first);
-	if (!header) refuse(`unexpected '${first.slice(0, 1)}'`);
+	if (!header) refuse(`unexpected '${first.slice(0, 1)}'`, 1);
+	if (Number(header[1]!.slice(5, 7)) > 12) refuse(NO_DATE, 1);
 	const [, date = '', mark, description = ''] = header;
 	const [payee = '', ...note] = description.split('|').map((part) => part.trim());
 	const postings = readPostings(lines.filter(isPosting));
@@ -170,6 +183,8 @@ export interface Reading {
 export class FakeTransactions {
 	/** Every text that hledger was asked about without saving it. */
 	readonly asked: string[] = [];
+	/** Which transactions those texts would replace. */
+	readonly askedFor: unknown[] = [];
 	/** In the order of the books. */
 	private stored: Stored[] = [];
 	/** Every category in `accounts.journal`. */
@@ -411,6 +426,7 @@ export class FakeTransactions {
 		only(body, ['text', 'id']);
 		if (typeof body.text !== 'string') throw new Refusal(422, 'text must be given');
 		this.asked.push(body.text);
+		this.askedFor.push(body.id);
 		return { status: 200, body: this.readingOf(body.text) };
 	}
 
@@ -419,8 +435,8 @@ export class FakeTransactions {
 		try {
 			found = read({ id: '', text: whole });
 		} catch (refusal) {
-			if (!(refusal instanceof Refusal)) throw refusal;
-			const problem = { message: String(refusal.detail), line: null };
+			if (!(refusal instanceof Unreadable)) throw refusal;
+			const problem = { message: String(refusal.detail), line: refusal.line };
 			return { review: null, parts: [], problem };
 		}
 		const lines = whole.split('\n').flatMap((line, index) => {

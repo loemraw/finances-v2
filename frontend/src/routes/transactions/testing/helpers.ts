@@ -3,7 +3,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { expect } from 'vitest';
-import { textIn, typeOver } from '$lib/ui/testing/editor';
+import { labelsIn, retype, textIn, typeOver } from '$lib/ui/testing/editor';
 import {
 	address,
 	backend,
@@ -184,6 +184,15 @@ export async function write(text: string): Promise<void> {
 	typeOver(editor(), text);
 	await tick();
 }
+
+/** Types something else over some words, as someone who changes only those. */
+export async function rewrite(words: string, others: string): Promise<void> {
+	retype(editor(), words, others);
+	await tick();
+}
+
+/** What is said at the ends of its lines. */
+export const labels = () => labelsIn(editor());
 
 /** Opens a transaction, and returns its text once it is there. */
 export async function openText(who: string, id: string): Promise<string> {

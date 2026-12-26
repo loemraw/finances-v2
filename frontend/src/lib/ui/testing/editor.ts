@@ -14,13 +14,45 @@ export function textIn(element: HTMLElement): string {
 	return viewOf(element).state.doc.toString();
 }
 
-/** Types over all that is in an editor. */
-export function typeOver(element: HTMLElement, text: string): void {
+/** Types something in place of a part of the text, and leaves the cursor behind it. */
+function typeInstead(element: HTMLElement, from: number, to: number, text: string): void {
 	element.focus();
-	const view = viewOf(element);
-	view.dispatch({
-		changes: { from: 0, to: view.state.doc.length, insert: text },
-		selection: { anchor: text.length },
+	if (element instanceof HTMLTextAreaElement) {
+		element.setRangeText(text, from, to, 'end');
+		element.dispatchEvent(new InputEvent('input', { bubbles: true }));
+		return;
+	}
+	viewOf(element).dispatch({
+		changes: { from, to, insert: text },
+		selection: { anchor: from + text.length },
 		userEvent: 'input.type'
 	});
+}
+
+/** Types over all of the text. */
+export function typeOver(element: HTMLElement, text: string): void {
+	typeInstead(element, 0, textIn(element).length, text);
+}
+
+/** Types over some words, which are in the text once, and changes nothing else. */
+export function retype(element: HTMLElement, words: string, others: string): void {
+	const [before = '', ...after] = textIn(element).split(words);
+	if (after.length !== 1) throw new Error(`"${words}" isn't in the text once`);
+	typeInstead(element, before.length, before.length + words.length, others);
+}
+
+/** What is said at the ends of the lines, by their number from 1, without what is hidden. */
+export function labelsIn(element: HTMLElement): Record<number, string> {
+	const said = [...element.children].map((line, index) => {
+		const labels = line.querySelectorAll('[data-ui="editor-label"]:not([data-hidden])');
+		return [index + 1, [...labels].map((label) => label.textContent).join(' ')];
+	});
+	return Object.fromEntries(said.filter(([, label]) => label));
+}
+
+/** The words that are underlined because hledger can't read them. */
+export function underlinedIn(element: HTMLElement): string {
+	return [...element.querySelectorAll('.ui-editor__wrong')]
+		.map((part) => part.textContent)
+		.join('');
 }
