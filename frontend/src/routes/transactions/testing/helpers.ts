@@ -1,0 +1,203 @@
+/** The books most tests start from, and how to find and do things on the transactions pages. */
+
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import { expect } from 'vitest';
+import {
+	address,
+	backend,
+	choose,
+	destinations,
+	field,
+	findField,
+	noField,
+	open,
+	pick,
+	press,
+	settle,
+	textOf,
+	transactions,
+	type
+} from '../../accounts/testing/harness';
+
+// The names of the transactions in `addBooks`, as buttons and pickers call them.
+export const RENT = 'Rent, Dec 20';
+export const HARDWARE = 'Corner Hardware, Dec 10';
+export const WHOLE_FOODS = 'Whole Foods, Dec 1';
+export const MARKET = 'Whole Market, Nov 15';
+
+/** An everyday account and savings at one bank. */
+export function addAccounts(): void {
+	backend.addDollar();
+	backend.addAccount({ name: 'Checking', bank: 'Ally Bank' });
+	backend.addAccount({ name: 'Savings', bank: 'Ally Bank', kind: 'savings' });
+}
+
+/** The groups of categories in a picker. */
+export type Direction = 'Money out' | 'Money in';
+
+/** The categories in a picker, in their groups. */
+export function groupsOf(select: HTMLSelectElement): Record<string, string[]> {
+	return Object.fromEntries(
+		[...select.querySelectorAll('optgroup')].map((group) => [
+			group.label,
+			[...group.querySelectorAll('option')].map((option) => option.text.trim())
+		])
+	);
+}
+
+/** Picks a category from one of the groups, for one that is in both. */
+export async function chooseIn(select: HTMLElement, group: Direction, name: string): Promise<void> {
+	await choose(within(select).getByRole('group', { name: group }), name);
+}
+
+/** Four transactions, all but the newest to review. Two are found by "whole". */
+export function addBooks() {
+	addAccounts();
+	return {
+		market: transactions.add(
+			'2026-11-15 ! Whole Market\n    Expenses:Food:Groceries  31.75 USD\n    Assets:Ally Bank:Checking'
+		),
+		wholeFoods: transactions.add(
+			[
+				'2026-12-01 ! Whole Foods | weekly shop',
+				'    Expenses:Food:Groceries  84.20 USD  ; with the coupon',
+				'    Assets:Ally Bank:Checking',
+				'    ; receipt in the drawer'
+			].join('\n')
+		),
+		hardware: transactions.add(
+			'2026-12-10 ! Corner Hardware\n    Expenses:Household  19.90 USD\n    Assets:Ally Bank:Checking'
+		),
+		rent: transactions.add(
+			'2026-12-20 * Rent\n    Expenses:Rent  1,500.00 USD\n    Assets:Ally Bank:Checking'
+		)
+	};
+}
+
+export async function openList(path = '/transactions'): Promise<HTMLElement> {
+	await open(path);
+	return screen.findByRole('table', { name: 'Transactions' });
+}
+
+export const detailsOf = (who: string) => screen.getByRole('button', { name: `Details of ${who}` });
+
+/** The row of a transaction, which has the button for its details. */
+export function row(who: string): HTMLElement {
+	const found = detailsOf(who).closest<HTMLElement>('tr, [role="row"]');
+	expect(found, `the row of ${who}`).not.toBeNull();
+	return found!;
+}
+
+export const words = (who: string) => textOf(row(who));
+
+/** The transactions that are listed, from top to bottom. */
+export const listed = () =>
+	screen
+		.queryAllByRole('button', { name: /^Details of / })
+		.map((button) => (button.getAttribute('aria-label') ?? textOf(button)).slice(11));
+
+export const picker = (who: string) =>
+	screen.getByRole<HTMLSelectElement>('combobox', { name: `Category for ${who}` });
+
+/** That the page and the books agree on a category, and on whether it needs a look. */
+export async function expectCategory(
+	{ who, id }: { who: string; id: string },
+	{ account, name, toReview }: { account: string; name: string; toReview: boolean }
+): Promise<void> {
+	expect(transactions.get(id)).toMatchObject({
+		categories: [account],
+		review: toReview ? 'to_review' : 'reviewed'
+	});
+	await waitFor(() => {
+		expect(picker(who)).toHaveDisplayValue(name);
+		if (toReview) expect(words(who)).toContain('To review');
+		else expect(words(who)).not.toContain('To review');
+	});
+}
+
+/**
+ * An amount in dollars, as money or as the quantity it is, with a minus sign only if `amount`
+ * has one, and never with a plus sign.
+ */
+export function expectMoney(text: string, amount: string): void {
+	const digits = amount.replace('−', '').replaceAll('.', '\\.');
+	const found = [...text.matchAll(new RegExp(`([−+-]?)\\s?\\$?(?<![\\d.,])${digits}(?!\\d)`, 'g'))];
+	expect(found, `"${amount}" in "${text}"`).not.toHaveLength(0);
+	for (const [, sign] of found) expect(sign, text).toBe(amount.startsWith('−') ? '−' : '');
+}
+
+/** What is searched for according to the address. */
+export const searched = () => new URL(address(), window.location.href).searchParams.get('q') ?? '';
+
+export const searchBox = () => field('Search transactions');
+
+/** Types a search and sends it, whether the page waits for that or searches as one types. */
+export async function startSearch(q: string): Promise<void> {
+	const box = await findField('Search transactions');
+	await type(box, q);
+	const isUnhandled = await fireEvent.keyDown(box, { key: 'Enter' });
+	if (box.form && isUnhandled && (await fireEvent.submit(box.form))) {
+		// Nobody took it, so SvelteKit goes where a plain form leads.
+		const data = [...new FormData(box.form)].map(([name, value]) => [name, String(value)]);
+		void open(`/transactions?${new URLSearchParams(data)}`);
+	}
+}
+
+/** The same, and waits until the address says so. */
+export async function search(q: string): Promise<void> {
+	await startSearch(q);
+	await waitFor(() => expect(searched()).toBe(q));
+}
+
+/** The form for a new category, once "Something new…" is chosen, filled in. */
+export async function fillInCategory(name: string, direction: Direction) {
+	await type(await findField('Name'), name);
+	const radio = screen.queryByRole('radio', { name: direction });
+	if (radio) await fireEvent.click(radio);
+	else await choose(screen.getByRole('option', { name: direction }).closest('select')!, direction);
+	const form = field('Name').closest('form');
+	expect(form, 'the form with the name').not.toBeNull();
+	return form!;
+}
+
+/** Opens a transaction, and returns the field with its text once it is there. */
+export async function openText(who: string, id: string): Promise<HTMLInputElement> {
+	await fireEvent.click(detailsOf(who));
+	await waitFor(() => expect(field('hledger text')).toHaveValue(transactions.textOf(id)));
+	return field('hledger text');
+}
+
+/** Goes to the form for a new transaction, and fills in what is given. */
+export async function openAdding(values: Record<string, string>): Promise<void> {
+	await openList();
+	await pick('Add transaction');
+	await findField('Payee');
+	await waitFor(() => within(field('Account')).getAllByRole('option', { name: /Checking/ }));
+	await fill(values);
+}
+
+export async function fill(values: Record<string, string>): Promise<void> {
+	for (const [label, value] of Object.entries(values)) {
+		const control = field(label);
+		if (control.tagName === 'SELECT') await choose(control, value);
+		else await type(control, value);
+	}
+}
+
+/** Follows where a save led, if it led somewhere, and waits for the list. */
+export async function backInList(): Promise<void> {
+	await waitFor(() => {
+		const isDone = destinations.length > 0 || noField('Payee');
+		expect(isDone, 'the form is closed').toBe(true);
+	});
+	await settle();
+	const target = destinations.at(-1);
+	if (target) await openList(target);
+}
+
+/** Asks to delete the open transaction, up to the question. */
+export async function askToDelete(): Promise<void> {
+	await press('Delete transaction');
+	await screen.findByRole('button', { name: 'Keep it' });
+	await settle();
+}

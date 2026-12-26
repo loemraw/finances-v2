@@ -41,7 +41,7 @@ export interface Account {
 	holdings: Holding[];
 }
 
-type Body = Record<string, unknown>;
+export type Body = Record<string, unknown>;
 
 interface StoredAsset {
 	symbol: string;
@@ -118,10 +118,17 @@ export interface Write {
 	body: Body;
 }
 
-interface Answer {
+export interface Answer {
 	status: number;
 	body?: unknown;
 }
+
+/** What answers a request. Null leaves it to the next route that fits. */
+export type Route = [
+	method: string,
+	path: RegExp,
+	handle: (query: URLSearchParams, body: Body, id: string) => Answer | null
+];
 
 interface Failure {
 	method: string;
@@ -134,7 +141,7 @@ const ONE = 10n ** 18n;
 const KINDS: Kind[] = ['checking', 'savings', 'credit_card', 'loan', 'investments', 'other'];
 export const STALE = 'This changed since you opened it.';
 
-class Refusal extends Error {
+export class Refusal extends Error {
 	constructor(
 		readonly status: number,
 		readonly detail: string
@@ -147,13 +154,13 @@ function isEveryday(kind: Kind): boolean {
 	return kind === 'checking' || kind === 'savings' || kind === 'credit_card';
 }
 
-function parseDecimal(text: string): bigint {
+export function parseDecimal(text: string): bigint {
 	const [whole = '0', fraction = ''] = text.replace('-', '').split('.');
 	const size = BigInt(whole) * ONE + BigInt(fraction.padEnd(18, '0'));
 	return text.startsWith('-') ? -size : size;
 }
 
-function printDecimal(value: bigint): string {
+export function printDecimal(value: bigint): string {
 	const size = value < 0n ? -value : value;
 	const fraction = (size % ONE).toString().padStart(18, '0').replace(/0+$/, '');
 	const sign = value < 0n ? '-' : '';
@@ -167,7 +174,7 @@ function multiply(left: bigint, right: bigint): bigint {
 	return product < 0n ? -rounded : rounded;
 }
 
-function decimal(body: Body, field: string): string {
+export function decimal(body: Body, field: string): string {
 	const raw = body[field];
 	if (typeof raw !== 'string' || !/^-?\d+(\.\d{1,18})?$/.test(raw)) {
 		throw new Refusal(422, `${field} must be an exact decimal string`);
@@ -175,14 +182,14 @@ function decimal(body: Body, field: string): string {
 	return printDecimal(parseDecimal(raw));
 }
 
-function text(body: Body, field: string): string | null {
+export function text(body: Body, field: string): string | null {
 	const raw = body[field];
 	if (raw === undefined || raw === null) return null;
 	if (typeof raw !== 'string') throw new Refusal(422, `${field} must be a string`);
 	return raw.trim() || null;
 }
 
-function required(body: Body, field: string): string {
+export function required(body: Body, field: string): string {
 	const value = text(body, field);
 	if (value === null) throw new Refusal(422, `${field} must not be blank`);
 	return value;
@@ -197,7 +204,7 @@ function storable(value: string | null, field: string): string | null {
 	return value;
 }
 
-function day(body: Body, field: string): string {
+export function day(body: Body, field: string): string {
 	const raw = body[field];
 	if (typeof raw !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(raw)) {
 		throw new Refusal(422, `${field} must be a date`);
@@ -205,7 +212,7 @@ function day(body: Body, field: string): string {
 	return raw;
 }
 
-function only(body: Body, known: string[]): void {
+export function only(body: Body, known: string[]): void {
 	for (const key of Object.keys(body)) {
 		if (!known.includes(key)) throw new Refusal(422, `${key} is not known here`);
 	}
@@ -255,7 +262,7 @@ function readable({ pathname, searchParams }: URL): string {
 	return decodeURIComponent(pathname) + (query.length > 0 ? `?${query.join('&')}` : '');
 }
 
-function compare(a: string, b: string): number {
+export function compare(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
 }
 
@@ -419,6 +426,11 @@ export class FakeBackend {
 		return this.entry(id).text;
 	}
 
+	/** Answers more requests, before the routes that are there already get to see them. */
+	serve(routes: Route[]): void {
+		this.routes.unshift(...routes);
+	}
+
 	// Answering
 
 	fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -494,7 +506,9 @@ export class FakeBackend {
 		try {
 			for (const [verb, pattern, handle] of this.routes) {
 				const match = method === verb && pattern.exec(url.pathname);
-				if (match) return handle(url.searchParams, body, decodeURIComponent(match[1] ?? ''));
+				if (!match) continue;
+				const answer = handle(url.searchParams, body, decodeURIComponent(match[1] ?? ''));
+				if (answer) return answer;
 			}
 		} catch (refusal) {
 			if (!(refusal instanceof Refusal)) throw refusal;
@@ -504,7 +518,7 @@ export class FakeBackend {
 		return { status: 404, body: { detail: 'Not Found' } };
 	}
 
-	private routes: [string, RegExp, (query: URLSearchParams, body: Body, id: string) => Answer][] = [
+	private routes: Route[] = [
 		[
 			'GET',
 			/^\/api\/health$/,
@@ -654,7 +668,7 @@ export class FakeBackend {
 	];
 
 	/** Changes the books, as one entry in the history, unless they have a problem already. */
-	private write(message: string, change: () => Answer): Answer {
+	write(message: string, change: () => Answer): Answer {
 		if (this.problem !== null) throw new Refusal(409, this.problem);
 		const before = {
 			main: this.main,
@@ -668,7 +682,8 @@ export class FakeBackend {
 		return answer;
 	}
 
-	private page<T extends { id: string }>(items: T[], query: URLSearchParams, size: number) {
+	/** The part of a list that was asked for, and where the next one starts. */
+	page<T extends { id: string }>(items: T[], query: URLSearchParams, size: number) {
 		const before = query.get('before');
 		const start =
 			before === null ? 0 : items.findIndex((item) => `after-${item.id}` === before) + 1;

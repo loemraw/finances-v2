@@ -32,6 +32,7 @@
 		if (isGone) {
 			return;
 		}
+		undoing = null;
 		isStale = next.state === 'failed';
 		if (!isStale) {
 			page = next;

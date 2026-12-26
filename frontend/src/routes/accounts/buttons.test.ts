@@ -13,6 +13,16 @@ import {
 	settle,
 	type
 } from './testing/harness';
+import {
+	addBooks,
+	askToDelete,
+	MARKET,
+	openAdding,
+	openList,
+	openText,
+	picker,
+	WHOLE_FOODS
+} from '../transactions/testing/helpers';
 import { diffOf } from './testing/fake-backend';
 
 /**
@@ -117,6 +127,21 @@ describe('every button has a box', () => {
 		addEverything();
 		await open('/history');
 		await settle();
+		expectBoxes();
+	});
+
+	it('in the transactions, their details and the form for a new one', async () => {
+		const { wholeFoods } = addBooks();
+		await openList('/transactions?q=whole');
+		await screen.findByRole('button', { name: 'Mark all 2 as reviewed' });
+		await openText(WHOLE_FOODS, wholeFoods);
+		expectBoxes();
+		await askToDelete();
+		await choose(picker(MARKET), 'Something new…');
+		await screen.findByLabelText('Name');
+		expectBoxes();
+
+		await openAdding({});
 		expectBoxes();
 	});
 
