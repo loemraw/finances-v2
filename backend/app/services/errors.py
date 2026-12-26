@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 
 class DomainError(Exception):
     """Base exception for domain rule violations."""
@@ -25,3 +27,11 @@ class ServiceUnavailableError(DomainError):
 
 class UpstreamProviderError(DomainError):
     """An external provider call failed (HTTP error, malformed response, or network failure)."""
+
+
+class TooManyRequestsError(DomainError):
+    """A provider allows no more requests for now."""
+
+    def __init__(self, message: str, *, works_again: datetime) -> None:
+        super().__init__(message)
+        self.works_again = works_again

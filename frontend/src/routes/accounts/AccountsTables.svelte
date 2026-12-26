@@ -1,6 +1,12 @@
 <script lang="ts">
 	import type { Book } from '$lib/books/book';
-	import { formatList, formatMoney, formatQuantity, formatRecentDate } from '$lib/format';
+	import {
+		formatChange,
+		formatList,
+		formatMoney,
+		formatQuantity,
+		formatRecentDate
+	} from '$lib/format';
 	import { accountAddress } from '$lib/navigation';
 	import { Button, Table } from '$lib/ui';
 	import { assetName, isZero, type Account, type Accounts, type Total } from './data';
@@ -75,6 +81,12 @@
 				{@render quantities(account)}
 			{:else}
 				{@render value(account.total)}
+			{/if}
+			{#if account.bank_says?.differs && account.closed === null}
+				{@const { quantity, asset } = account.bank_says.balance}
+				<span class="ui-table__note ui-table__note--line">
+					The bank has {formatChange(quantity, asset)}
+				</span>
 			{/if}
 		</td>
 	</tr>

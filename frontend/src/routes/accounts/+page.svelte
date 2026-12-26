@@ -35,6 +35,7 @@
 
 <PageHeader title="Accounts">
 	{#snippet actions()}
+		<LinkButton href="/banks">Banks</LinkButton>
 		{#if accounts.length > 0}
 			<LinkButton href="/accounts/new" variant="primary">Add account</LinkButton>
 		{/if}

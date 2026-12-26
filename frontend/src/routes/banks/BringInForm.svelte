@@ -1,0 +1,165 @@
+<script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
+	import { reasonFor, type Schemas } from '$lib/api/client';
+	import { dayOf, isPastOrToday, today } from '$lib/input';
+	import { Button, focusFirstInvalid, Notice, SelectField, TextField } from '$lib/ui';
+	import AccountFields from '../accounts/AccountFields.svelte';
+	import type { Account } from '../accounts/data';
+	import { AccountChoice } from './account-choice.svelte';
+	import BankBalance from './BankBalance.svelte';
+	import { canBeHere, tellApart, type BankAccount } from './data';
+	import ProblemNotice from './ProblemNotice.svelte';
+
+	interface Props {
+		/** The accounts at the bank that are left out. */
+		left: BankAccount[];
+		/** All accounts at the bank, also those that are here. */
+		listed: BankAccount[];
+		/** The accounts in the books that no bank keeps. */
+		free: Account[];
+		banks: string[];
+		busy: boolean;
+		/** Raises if it's refused, and then everything stays as it was chosen. */
+		onbring: (body: Schemas['BankAccountsIn']) => Promise<void>;
+	}
+
+	let { left, listed, free, banks, busy, onbring }: Props = $props();
+
+	const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
+
+	// The page makes a new form when other accounts are left out.
+	const choices = untrack(() => left.map((account) => new AccountChoice(account, banks, listed)));
+	let since = $state(dayOf(new Date(Date.now() - NINETY_DAYS)));
+	let sinceError = $state<string | undefined>();
+	let error = $state<string | null>(null);
+	let form: HTMLFormElement | undefined = $state();
+	let bringing = $state(false);
+	let isGone = false;
+
+	$effect.pre(() => {
+		for (const at of left) {
+			const choice = choices.find((choice) => choice.at.id === at.id);
+			if (choice) {
+				choice.at = at;
+				if (!canBeHere(at)) {
+					choice.way = ''; // it has no picker any more
+				}
+			}
+		}
+	});
+
+	const id = $props.id();
+	const names = $derived(tellApart(choices.map(({ at }) => at)));
+	const freeNames = $derived(tellApart(free));
+	const chosen = $derived(choices.filter((choice) => choice.way !== ''));
+
+	async function bring(event: SubmitEvent) {
+		event.preventDefault();
+		if (busy || bringing || chosen.length === 0) {
+			return;
+		}
+		error = null;
+		sinceError = isPastOrToday(since) ? undefined : "Choose a date that isn't in the future";
+		const areRight = chosen.map((choice) => choice.validate(free)).every(Boolean);
+		if (!areRight || sinceError) {
+			void focusFirstInvalid(form);
+			return;
+		}
+		bringing = true;
+		try {
+			await onbring({ since, accounts: chosen.map((choice) => choice.chosen(free)) });
+		} catch (err) {
+			if (!isGone) {
+				error = reasonFor(err);
+			}
+		}
+		bringing = false;
+	}
+
+	onDestroy(() => {
+		isGone = true;
+	});
+</script>
+
+<form class="ui-panel" aria-labelledby="{id}-title" novalidate onsubmit={bring} bind:this={form}>
+	<div class="ui-form">
+		<h3 id="{id}-title" class="ui-panel__title">Accounts to bring in</h3>
+		<ul class="ui-rows">
+			{#each choices as choice (choice.at.id)}
+				{@const { at, draft } = choice}
+				{@const name = names.get(at) ?? at.name}
+				<li class="ui-rows__item">
+					<div class="ui-stack" role="group" aria-label={name}>
+						<div class="ui-rows__line">
+							{#if !canBeHere(at)}
+								<span>{name}</span>
+							{:else}
+								<SelectField
+									label={name}
+									options={[
+										{ value: '', label: 'Leave it out' },
+										{ value: 'new', label: 'Add it' },
+										{ value: 'here', label: "It's already here" }
+									]}
+									disabled={bringing}
+									bind:value={choice.way}
+								/>
+							{/if}
+							<BankBalance {at} />
+						</div>
+						{#if at.problem}
+							<ProblemNotice problem={at.problem} />
+						{/if}
+						{#if choice.way === 'new'}
+							<AccountFields {draft} />
+						{:else if choice.way === 'here'}
+							<SelectField
+								label="Which account?"
+								options={[
+									{ value: '', label: 'Choose…' },
+									...free.map((account) => ({
+										value: account.id,
+										label: freeNames.get(account) ?? account.name
+									}))
+								]}
+								bind:value={choice.account}
+								error={choice.errors.account}
+							/>
+						{/if}
+						{#if choice.asksOwed(free)}
+							<SelectField
+								label="Is this what you owe?"
+								hint="Some banks give what you owe as a positive number, and others what they owe you."
+								options={[
+									{ value: '', label: 'Choose…' },
+									{ value: 'yes', label: 'Yes' },
+									{ value: 'no', label: 'No' }
+								]}
+								bind:value={choice.owed}
+								error={choice.errors.owed}
+							/>
+						{/if}
+					</div>
+				</li>
+			{/each}
+		</ul>
+		{#if choices.some(({ at }) => canBeHere(at))}
+			<TextField
+				label="Bring in transactions since"
+				type="date"
+				max={today()}
+				bind:value={since}
+				error={sinceError}
+			/>
+			{#if error}
+				<Notice tone="error">{error}</Notice>
+			{/if}
+			<div class="ui-form__actions">
+				<Button type="submit" variant="primary" disabled={busy || bringing || chosen.length === 0}>
+					Bring in
+				</Button>
+				<span class="ui-form__saving" aria-live="polite">{bringing ? 'Bringing in…' : ''}</span>
+			</div>
+		{/if}
+	</div>
+</form>
