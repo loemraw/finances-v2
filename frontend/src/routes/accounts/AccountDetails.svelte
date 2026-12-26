@@ -3,7 +3,7 @@
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { formatDate, formatList, formatMoney, formatPrice, formatQuantity } from '$lib/format';
-	import { accountAddress, accountSearch, searchAddress } from '$lib/navigation';
+	import { accountAddress, searchAddress } from '$lib/navigation';
 	import { Button, Figure, LinkButton, Notice, PageHeader, Reason, Table } from '$lib/ui';
 	import AddHoldingForm from './AddHoldingForm.svelte';
 	import { assetName, isZero, loadRegister, type Holding, type RegisterEntry } from './data';
@@ -324,7 +324,7 @@
 <div bind:this={body}>
 	<PageHeader title={account.name} lead={[account.bank, account.last4].filter(Boolean).join(' ')}>
 		{#snippet actions()}
-			<LinkButton href={searchAddress(accountSearch(account.id))}>All activity</LinkButton>
+			<LinkButton href={searchAddress(loaded.search)}>All activity</LinkButton>
 			{#if !isArchived}
 				<Button
 					data-add-holding

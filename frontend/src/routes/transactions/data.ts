@@ -1,9 +1,11 @@
 import { api, ApiError, isUnanswered, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import { loadProblem, type Book, type Fetch } from '$lib/books/book';
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
+import { parseQuantity } from '$lib/input';
 import type { KeyValueItem, SelectGroup } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
 import { withBook, type Failed, type Ready } from '../accounts/pages';
+import type { Outcome } from './shown';
 
 export type Transaction = Schemas['TransactionOut'];
 export type Transactions = Schemas['TransactionsOut'];
@@ -53,6 +55,14 @@ export async function loadRows(q: string, count: number): Promise<Transactions> 
 		list.next = older.next;
 	}
 	return list;
+}
+
+/** The search for an amount, if that's what was typed, such as "48.59", "$500" or ">500". */
+export function amountSearch(typed: string): string | null {
+	const [, comparison = '', sign = '', number = ''] =
+		/^([<>]=?)?\s*([-\u2212]?)\s*\p{Sc}?\s*(\S+)$/u.exec(typed.trim()) ?? [];
+	const amount = parseQuantity(sign + number);
+	return amount === null ? null : `amt:${comparison}${amount}`;
 }
 
 export async function loadCategories(fetch?: Fetch): Promise<string[]> {
@@ -213,9 +223,8 @@ const write = ({ quantity, asset }: Amount) => `${formatQuantity(quantity, asset
 export function describeParts({ postings }: Transaction, names: Names): KeyValueItem[] {
 	return postings.map(({ account, amount, cost, note }) => ({
 		term: nameOf(account, names),
-		value: [write(amount), cost && `for ${write(cost)}`, note && `(${note})`]
-			.filter(Boolean)
-			.join(' '),
+		figure: write(amount),
+		value: [cost && `for ${write(cost)}`, note && `(${note})`].filter(Boolean).join(' '),
 		mono: true
 	}));
 }
@@ -235,6 +244,7 @@ export function readFailure(err: unknown): Failure {
 }
 
 /** What a failed save leaves behind, for when the page can't load again to show it. */
-export function describeOutcome({ isUnclear }: Failure): string {
-	return isUnclear ? "It isn't clear whether that was saved." : 'Nothing was saved.';
+export function outcomeOf({ isUnclear }: Failure): Outcome {
+	const text = isUnclear ? "It isn't clear whether that was saved" : 'Nothing was saved';
+	return { text, isSaved: false };
 }
