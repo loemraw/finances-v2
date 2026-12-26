@@ -183,13 +183,13 @@
 				<div class="ui-form__actions">
 					<Button type="submit" variant="primary" {disabled}>Save</Button>
 					<Button disabled={busy !== null} onclick={onclose}>Cancel</Button>
+					<SavingNote saving={busy === 'saving'} />
 					<Button
 						class="ui-form__last"
 						data-delete
 						disabled={disabled || busy !== null}
 						onclick={() => ask(true)}>Delete transaction</Button
 					>
-					<SavingNote saving={busy === 'saving'} />
 				</div>
 			{/if}
 		</form>

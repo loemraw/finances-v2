@@ -186,6 +186,7 @@
 		{#if transaction.note}
 			<span class="ui-table__comment">{transaction.note}</span>
 		{/if}
+		<SavingNote {saving} />
 	</td>
 	<td class="ui-table__category" data-fold="category">
 		{#if category !== null && id}
@@ -208,10 +209,13 @@
 			<div>{amount}</div>
 		{/each}
 	</td>
-	<td class="ui-table__action" data-fold="action">
+	<td
+		class="ui-table__action"
+		data-fold="action"
+		data-wide={transaction.review === 'to_review' ? 'true' : undefined}
+	>
 		{#if id}
 			<div class="ui-table__buttons">
-				<SavingNote {saving} />
 				{#if transaction.review === 'to_review'}
 					<Button aria-describedby="{uid}-payee" {disabled} onclick={markReviewed}
 						>Mark as reviewed</Button

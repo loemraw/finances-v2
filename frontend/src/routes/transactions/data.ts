@@ -1,7 +1,7 @@
 import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import type { Book, Fetch } from '$lib/books/book';
 import { formatAmount, formatChange, formatList, formatRecentDate } from '$lib/format';
-import type { SelectGroup } from '$lib/ui';
+import type { KeyValueItem, SelectGroup } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
 import { withBook, type Failed, type Ready } from '../accounts/pages';
 
@@ -189,15 +189,13 @@ export function describeChange({ kind, change, postings }: Transaction): string[
 const write = ({ quantity, asset }: Amount) => formatAmount(quantity, asset);
 
 /** Every part with its exact amount, and what was paid for it. */
-export function describeParts(
-	{ postings }: Transaction,
-	names: Names
-): { term: string; value: string }[] {
+export function describeParts({ postings }: Transaction, names: Names): KeyValueItem[] {
 	return postings.map(({ account, amount, cost, note }) => ({
 		term: nameOf(account, names),
 		value: [write(amount), cost && `for ${write(cost)}`, note && `(${note})`]
 			.filter(Boolean)
-			.join(' ')
+			.join(' '),
+		mono: true
 	}));
 }
 

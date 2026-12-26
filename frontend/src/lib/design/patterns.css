@@ -934,7 +934,7 @@
 			margin-left: auto;
 		}
 
-		/* Four lines: the payee, when and where, the category, and the buttons. */
+		/* More lines than elsewhere: the payee, when and where, the category, and the buttons. */
 		.ui-table--transactions [data-fold='detail'] {
 			grid-area: 2 / 1 / 3 / 2;
 		}
@@ -950,7 +950,7 @@
 		}
 
 		.ui-table--transactions [data-fold='category'] {
-			grid-area: 3 / 1 / 4 / 5;
+			grid-area: 3 / 1 / 4 / 4;
 			margin-top: var(--space-2);
 		}
 
@@ -959,8 +959,13 @@
 		}
 
 		.ui-table--transactions [data-fold='action'] {
-			grid-area: 4 / 1 / 5 / 5;
+			grid-area: 3 / 4 / 4 / 5;
 			margin-top: var(--space-2);
+		}
+
+		/* Two buttons don't fit next to the category. */
+		.ui-table--transactions [data-wide] {
+			grid-area: 4 / 1 / 5 / 5;
 		}
 
 		.ui-page-back {
@@ -1187,16 +1192,36 @@
 		}
 
 		.ui-table--transactions thead th:nth-child(3) {
-			width: 16rem;
+			width: 15rem;
 		}
 
-		.ui-table--transactions thead th:nth-child(4),
-		.ui-table--transactions thead th:nth-child(5) {
-			width: 11rem;
+		.ui-table--transactions thead th:nth-child(n + 4) {
+			width: 10rem;
 		}
 
 		.ui-table--transactions thead td {
-			width: 11rem;
+			width: 16rem;
+		}
+
+		/* As low as its controls allow, because it's long. */
+		.ui-table--transactions tr[data-transaction] > * {
+			padding-block: var(--space-1);
+			vertical-align: middle;
+		}
+
+		.ui-table--transactions tr.ui-table__more > * {
+			padding-block: var(--space-2) var(--space-4);
+		}
+
+		.ui-table__category .ui-field__control,
+		.ui-table__buttons .ui-button {
+			min-height: 2rem;
+			padding-block: var(--space-1);
+			font-size: var(--text-base);
+		}
+
+		.ui-table__buttons .ui-button {
+			font-size: var(--text-sm);
 		}
 
 		.ui-table--history thead th:nth-child(1) {
@@ -1528,6 +1553,10 @@
 
 		.ui-search__field {
 			flex: 0 1 28rem;
+		}
+
+		.ui-search .ui-inline-link {
+			min-height: 2.5rem;
 		}
 
 		.ui-compare {
