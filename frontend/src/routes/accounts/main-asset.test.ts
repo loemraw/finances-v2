@@ -60,7 +60,7 @@ describe('without a main asset', () => {
 		for (const amount of ['1,850.75', '42.1']) {
 			expectAmount(textOf(rowOf(table, 'Brokerage')), amount);
 		}
-		expectAmount(textOf(rowOf(table, 'Visa')), '−450');
+		expectAmount(textOf(rowOf(table, 'Visa')), '−450.00');
 		expectNoValues();
 	});
 
@@ -117,7 +117,7 @@ describe('without a main asset', () => {
 		await press('Save holding', form);
 
 		await waitFor(async () => {
-			expectAmount(textOf(rowOf(await holdingsTable(), 'USD')), '100');
+			expectAmount(textOf(rowOf(await holdingsTable(), 'USD')), '100.00');
 		});
 		expect(backend.sent.map((write) => write.body)).toEqual([
 			{ asset: 'USD', asset_name: 'US Dollar', quantity: '100', date: '2026-12-24' }
