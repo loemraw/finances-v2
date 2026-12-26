@@ -34,7 +34,7 @@ function addAccounts(): void {
 	const dollar = backend.addDollar();
 	const add = (name: string, bank: string, quantity: string) =>
 		pathTo(backend.addAccount({ name, bank }, [[dollar, [DEC_15, quantity]]]));
-	const paths = [add('Brokerage', 'Vanguard', '1850.75'), add('Roth', 'Fidelity', '12.5')];
+	const paths = [add('Brokerage', 'Vanguard', '1850.75'), add('Roth', 'Fidelity', '12.25')];
 	expect(paths).toEqual([BROKERAGE, ROTH]);
 }
 
@@ -55,7 +55,7 @@ const SHOWS: Record<string, () => void> = {
 		heading('Roth');
 		linkAbove('All accounts');
 		const holdings = screen.getByRole('table', { name: 'Holdings' });
-		expectAmount(textOf(rowOf(holdings, 'USD')), '12.5');
+		expectAmount(textOf(rowOf(holdings, 'USD')), '12.25');
 		expect(document.body).not.toHaveTextContent(/Brokerage|Vanguard|1,850\.75|1234/);
 	},
 	[`${ROTH}/edit`]: () => {
