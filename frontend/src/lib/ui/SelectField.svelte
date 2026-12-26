@@ -3,6 +3,12 @@
 		value: string;
 		label: string;
 	}
+
+	/** Options under a heading of their own. */
+	export interface SelectGroup {
+		label: string;
+		options: SelectOption[];
+	}
 </script>
 
 <script lang="ts">
@@ -12,6 +18,8 @@
 		qualifier?: string;
 		value: string;
 		options: SelectOption[];
+		/** Shown after the options. One without any is left out. */
+		groups?: SelectGroup[];
 		error?: string;
 		hint?: string;
 		disabled?: boolean;
@@ -23,6 +31,7 @@
 		qualifier,
 		value = $bindable(),
 		options,
+		groups = [],
 		error,
 		hint,
 		disabled = false,
@@ -48,6 +57,13 @@
 	>
 		{#each options as option (option.value)}
 			<option value={option.value}>{option.label}</option>
+		{/each}
+		{#each groups.filter((group) => group.options.length > 0) as group (group.label)}
+			<optgroup label={group.label}>
+				{#each group.options as option (option.value)}
+					<option value={option.value}>{option.label}</option>
+				{/each}
+			</optgroup>
 		{/each}
 	</select>
 	{#if error}
