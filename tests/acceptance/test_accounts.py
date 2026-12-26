@@ -339,6 +339,140 @@ def test_a_rename_never_merges_two_accounts(app: App, books: Folder) -> None:
     }
 
 
+def test_a_name_that_mixes_accounts_with_and_without_a_bank_is_refused(
+    app: App, books: Folder
+) -> None:
+    """hledger would take the bank's accounts for parts of the one with its name."""
+    books.fill(
+        accounts=f"{ASSETS}account {CHECKING}  ; bank:Ally Bank\n"
+        "account Assets:Wallet\naccount Assets:Chase:Main  ; bank:Chase\n"
+    )
+    new = {"name": "New", "kind": "other"}
+
+    for name in ("Ally Bank", "ally bank"):
+        app.refused("POST", "/api/accounts", {**new, "name": name})
+        app.refused("PATCH", "/api/account", {"name": name}, id="Assets:Wallet")
+    for bank in ("Wallet", "wallet"):
+        app.refused("POST", "/api/accounts", {**new, "bank": bank})
+        app.refused("PATCH", "/api/account", {"bank": bank}, id="Assets:Chase:Main")
+
+
+def test_an_account_and_a_bank_with_the_same_name(app: App, books: Folder) -> None:
+    """Someone who writes them by hand can have both."""
+    books.fill(
+        accounts=f"{ASSETS}account Assets:Ally Bank\naccount Assets:Ally Bank:Box\n"
+        f"account {CHECKING}  ; bank:Ally Bank\naccount {CHECKING}:Holiday\n"
+        "account Equity:Start\n",
+        entries=f"""\
+{books.day(-9)} Start
+    Assets:Ally Bank  1 USD
+    Assets:Ally Bank:Box  2 USD
+    {CHECKING}  3 USD
+    {CHECKING}:Holiday  4 USD
+    Equity:Start
+""",
+    )
+    bank = app.account(CHECKING)
+
+    account = app.send("PATCH", "/api/account", {"name": "Cash"}, id="Assets:Ally Bank")
+
+    assert (account["id"], account["bank"]) == ("Assets:Cash", None)
+    assert app.account(CHECKING) == bank
+    assert books.balances("^Assets") == {
+        "Assets:Cash": {"USD": Decimal(1)},
+        "Assets:Cash:Box": {"USD": Decimal(2)},
+        CHECKING: {"USD": Decimal(3)},
+        f"{CHECKING}:Holiday": {"USD": Decimal(4)},
+    }
+
+
+def test_an_account_declared_on_two_lines_is_renamed_on_both(
+    app: App, books: Folder
+) -> None:
+    books.fill(
+        accounts=f"{ASSETS}account {SAVINGS}  ; kind:savings, bank:Ally Bank\n"
+        f"account Equity:Start\naccount {SAVINGS}  ; bank:Ally Bank, last4:1234\n",
+        entries=f"{books.day(-9)} Start\n    {SAVINGS}  10 USD\n    Equity:Start",
+    )
+    before = app.account(SAVINGS)
+
+    body = {"name": "Pot", "bank": "Chase"}
+    account = app.send("PATCH", "/api/account", body, id=SAVINGS)
+
+    assert account == {**before, **body, "id": "Assets:Chase:Pot"}
+    assert app.accounts() == {"Assets:Chase:Pot": account}
+    assert app.get("/api/book")["banks"] == ["Chase"]
+    assert books.declared("tag:^bank$=^Chase$") == ["Assets:Chase:Pot"]
+    assert "Ally Bank" not in books.text("accounts.journal")
+
+
+@pytest.mark.parametrize(
+    "alias", ["alias Assets:Ally Bank:Pot = {JOINT}", "alias Pocket = {SAVINGS}"]
+)
+def test_a_rename_with_an_alias_in_the_way_is_refused(
+    app: App, books: Folder, alias: str
+) -> None:
+    """The money would land in the account that the alias names, or stay in the old one."""
+    books.fill(
+        accounts=f"{ASSETS}account {SAVINGS}  ; bank:Ally Bank\n"
+        f"account {JOINT}  ; bank:Ally Bank\naccount Equity:Start\n"
+    )
+    alias = alias.format(JOINT=JOINT, SAVINGS=SAVINGS)
+    books.append(
+        f"transactions/{books.day()[:4]}.journal",
+        f"""\
+{alias}
+
+{books.day()} Start
+    {SAVINGS}  10 USD
+    {JOINT}  20 USD
+    {"Pocket" if "Pocket" in alias else SAVINGS}  5 USD
+    Equity:Start
+""",
+    )
+    books.append("budget.journal", f"account {SAVINGS}\n")  # by hand, a second time
+    balances = books.balances("^Assets")
+    assert balances == {SAVINGS: {"USD": Decimal(15)}, JOINT: {"USD": Decimal(20)}}
+
+    app.refused("PATCH", "/api/account", {"name": "Pot"}, id=SAVINGS)
+
+    assert books.balances("^Assets") == balances
+
+
+def test_adding_an_account_with_an_alias_in_the_way_is_refused(
+    app: App, books: Folder
+) -> None:
+    """hledger would take the new account for the one that the alias names."""
+    books.fill(accounts=f"{ASSETS}account {CHECKING}  ; bank:Ally Bank\n")
+    books.append("accounts.journal", f"alias {SAVINGS} = {CHECKING}\n")
+    body = {"name": "Savings", "bank": "Ally Bank", "kind": "savings"}
+
+    app.refused("POST", "/api/accounts", body)
+
+    app.send("POST", "/api/accounts", {**body, "name": "Pot"})
+    assert set(app.accounts()) == {CHECKING, "Assets:Ally Bank:Pot"}
+
+
+def test_what_an_account_above_decides_is_not_changed_below(
+    app: App, books: Folder
+) -> None:
+    """hledger gives an account the tags of the ones above it."""
+    below = f"{SAVINGS}:Goals"
+    books.fill(
+        accounts=f"{ASSETS}account {below}\n"
+        f"account {SAVINGS}  ; bank:Ally Bank, everyday:, closed:2024-03-01, last4:12\n"
+    )
+    before = app.account(below)
+    assert (before["everyday"], before["closed"]) == (True, "2024-03-01")
+
+    for body in ({"everyday": False}, {"closed": None}, {"last4": None}):
+        app.refused("PATCH", "/api/account", body, id=below)
+
+    # What it can say for itself still works.
+    account = app.send("PATCH", "/api/account", {"last4": "34"}, id=below)
+    assert account == {**before, "last4": "34"}
+
+
 # Each would end the line, start a comment, end the name, or make another level.
 BREAKS_A_NAME = ["", "  ", "a\nb", "a\r\nb", "a\rb", "a;b", "a ; b", "a  b", "a:b"]
 BREAKS_A_BANK = ["a\nb", "a\rb", "a;b", "a  b", "a:b", "a,b", "Ally, everyday"]

@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 
-from ..books import Books
+from ..books import Books, Draft
 from ..config import Settings
 from ..money import plain
 from ..schemas import (
@@ -122,9 +122,13 @@ class Banks:
             connection.kept.problem = exc.problem
         else:
             accounts = {f"{prefix}{key}": account for key, account in answer.accounts.items()}
-            with books.write("Sync SimpleFIN") as draft:
+
+            def work(draft: Draft) -> tuple[Counts, TagsOf]:
                 counts = bring_in(draft, prefix, accounts, starts, since, choices)
-                tags_of = draft.accounts()
+                return counts, draft.accounts()
+
+            # Nobody's own save has to wait for all of a sync.
+            counts, tags_of = books.prepare_and_write("Sync SimpleFIN", work)
             _remember(connection, answer)
             if answer.problem is None or answer.problem.url is None:
                 connection.kept.synced = datetime.now(UTC)

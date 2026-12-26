@@ -18,6 +18,7 @@ from .journal import (
     declared,
     decode,
     new_id,
+    shown_decimals,
     single_transaction,
     transaction_id,
     with_id,
@@ -82,6 +83,7 @@ class Draft:
         self._declared: dict[str, set[str]] | None = _declared(start.names)
         self._threads = ThreadPoolExecutor()
         self._confirmations: list[Callable[[], None]] = []
+        self._foreseen: list[Callable[[], None]] = []
 
     def close(self) -> None:
         self._threads.shutdown()
@@ -106,6 +108,10 @@ class Draft:
         self._workspace.show(files)
         return self._workspace.names()
 
+    def symbols(self) -> list[str]:
+        """The assets of the books, and those that the draft declares. This doesn't ask hledger."""
+        return list(dict.fromkeys([*self._start.names.assets, *self.assets()]))
+
     def confirm(
         self, *commands: Sequence[str], judge: Callable[[list[str]], None], also: str = ""
     ) -> None:
@@ -116,6 +122,18 @@ class Draft:
         """
         answers = self._ask(commands, also)
         self._confirmations.append(lambda: judge(answers.result()))
+
+    def foresee(
+        self, *commands: Sequence[str], read: Callable[[list[str]], None], also: str = ""
+    ) -> None:
+        """Have `read` look at what hledger will say once the draft, as it is now, is saved.
+
+        It's for what comes after a save, such as the answer to it. This way nothing has to be read
+        when the save counts already, and if `read` raises, nothing is saved. It's called once
+        the draft is accepted, and hledger answers in the meantime.
+        """
+        answers = self._ask(commands, also)
+        self._foreseen.append(lambda: read(answers.result()))
 
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents, entry_id)[2]
@@ -184,6 +202,10 @@ class Draft:
     def assets(self) -> dict[str, dict[str, str]]:
         """The assets declared in accounts.journal, with their tags."""
         return declared(self._documents, "commodity")
+
+    def decimals(self) -> dict[str, int]:
+        """How many decimals accounts.journal shows of each asset."""
+        return shown_decimals(self._documents)
 
     def tag_account(self, name: str, tags: Mapping[str, str | None]) -> None:
         """Set or (with None) remove tags of an account. All else on its line stays."""
@@ -266,6 +288,7 @@ class Draft:
         files = self._current_files()
         if files == self._start.files:
             self._confirm()
+            self._foresee()
             return self._start
         try:
             accepted = accept(files, self._workspace, self._start)
@@ -275,11 +298,16 @@ class Draft:
         if unread := sorted(self._changed - accepted.views.keys()):
             raise DomainValidationError(f"main.journal doesn't include {', '.join(unread)}.")
         self._confirm()
+        self._foresee()
         return accepted
 
     def _confirm(self) -> None:
         for confirm in self._confirmations:
             confirm()
+
+    def _foresee(self) -> None:
+        for foresee in self._foreseen:
+            foresee()
 
     def _ask(self, commands: Sequence[Sequence[str]], also: str = "") -> Future[list[str]]:
         """hledger's answers about the draft as it is now, while the draft goes on."""

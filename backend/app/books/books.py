@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
-from datetime import date
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 from sys import getsizeof
 from threading import Lock
@@ -16,6 +16,7 @@ from ..services.errors import (
     ConflictError,
     DomainValidationError,
     NotFoundError,
+    ServiceUnavailableError,
 )
 from .accept import Accepted, Workspace, accept
 from .draft import Draft, days_of, find_entry
@@ -25,7 +26,7 @@ from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
 from .records import Change, Entry, Snapshot
 from .store import Store
-from .undo import added_declarations, undo
+from .undo import added_declarations, has_newer_account_under, standings, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -39,6 +40,17 @@ _PROCESSES = 4
 # In bytes. A list of every transaction can take 2 kB for each.
 _MOST_KEPT = 16 * 2**20
 _MOST_KEPT_OF_ONE = 2 * 2**20
+
+# The old name would come back for what was there before, and the rest would stay behind.
+_SPLIT = (
+    "The account was used again under its new name, so this can't be undone any more. "
+    "Change the name or the bank back on the account's page instead."
+)
+# An account passes its tags on to those below it, so the newer one would get those of the old one.
+_IN_THE_WAY = (
+    "There's a newer account under the old name now, so this can't be undone any more. Give that "
+    "one another name or bank first."
+)
 
 type _Question = tuple[str | tuple[str, ...], ...]
 
@@ -182,57 +194,106 @@ class Books:
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""
         self._notice_changes(also_commits=True)
-        ids = self._store.git.history()
+        history = self._store.git.history()
+        ids = list(history)
         start = 0 if before is None else self._position(ids, before) + 1
-        return self._changes(ids[start : start + max(limit, 0)])
+        standing = standings(history)
+        changes = self._changes(ids[start : start + max(limit, 0)])
+        return [replace(change, undone=standing[change.id].undone) for change in changes]
 
     # Writing
 
     @contextmanager
     def write(self, message: str) -> Iterator[Draft]:
-        """Change the books: all that's done to the draft is applied when the block ends."""
+        """Change the books: all that's done to the draft is applied when the block ends.
+
+        Nobody else can write until then. For what takes longer than a usual save, there's
+        `prepare_and_write`.
+        """
         with self._store.writing():
             start = self._accepted()
-            with (
-                self._store.scratch() as scratch,
-                closing(Draft(start, Workspace(scratch, self._hledger), message)) as draft,
-            ):
+            with self._store.scratch() as scratch, self._draft(start, scratch, message) as draft:
                 yield draft
+                self._apply(start, draft.finish(), draft.message)
+
+    def prepare_and_write[T](self, message: str, work: Callable[[Draft], T]) -> T:
+        """Like `write`, but others can write as well while `work` changes the draft.
+
+        If someone does, `work` is called again with a new draft. The last time, they wait.
+        """
+        for _ in range(_ATTEMPTS):
+            with ExitStack() as stack:
+                with self._store.writing():
+                    start = self._accepted()
+                    scratch = stack.enter_context(self._store.scratch())
+                draft = stack.enter_context(self._draft(start, scratch, message))
+                answer = work(draft)
                 result = draft.finish()
-                if result.files != start.files:
-                    self._store.apply(start.files, result.files, draft.message)
-                    self._remember(_Seen(result.files, result, ""))
+                if result.files == start.files:
+                    return answer
+                with self._store.writing():
+                    if self._accepted().files == start.files:
+                        self._apply(start, result, draft.message)
+                        return answer
+        with self.write(message) as draft:
+            return work(draft)
+
+    def _draft(self, start: Accepted, scratch: Path, message: str) -> closing[Draft]:
+        return closing(Draft(start, Workspace(scratch, self._hledger), message))
+
+    def _apply(self, start: Accepted, result: Accepted, message: str) -> None:
+        if result.files != start.files:
+            self._store.apply(start.files, result.files, message)
+            self._remember(_Seen(result.files, result, ""))
 
     def undo(self, change_id: str) -> Change:
-        """Put back what one change touched, as a new change."""
+        """Put back what one change touched, as a new change. Undoing that one redoes it."""
         with self._store.writing():
             start = self._accepted()
             git = self._store.git
-            ids = git.history()
-            [commit] = git.commits([ids[self._position(ids, change_id)]])
+            history = git.history()
+            self._position(list(history), change_id)
+            standing = standings(history)[change_id]
+            [commit, original] = git.commits([change_id, standing.original])
             if commit.parent is None:
                 raise ConflictError(
                     "The first change is where the books begin. It can't be undone."
                 )
+            if standing.undone:
+                raise ConflictError("This change is undone already.")
             before, after = git.files(commit.parent), git.files(commit.id)
             files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
                 workspace = Workspace(scratch, self._hledger)
                 try:
                     added = added_declarations(before, after)
+                    # Where accounts lost their declaration, those that got one have a new name.
+                    renamed = _accounts(added_declarations(after, before))
+                    names = _accounts(added) if renamed else set()
+                    if names and has_newer_account_under(names, after, start.files):
+                        raise ConflictError(_SPLIT)
+                    if has_newer_account_under(renamed, after, start.files):
+                        raise ConflictError(_IN_THE_WAY)
                     if added and start.files != after:
                         # What a later change uses as well has to stay declared.
                         workspace.show(files)
                         if keep := added & workspace.undeclared():
+                            if names and _accounts(keep):
+                                raise ConflictError(_SPLIT)
                             files = undo(before, after, start.files, start.documents, keep)
                     result = accept(files, workspace, start)
                 except DomainValidationError as exc:
                     raise ConflictError(
-                        f"The books wouldn't be right any more without this change: {exc}"
+                        f"The books wouldn't be right any more without this change:\n{exc}"
                     ) from exc
-            undone = self._store.apply(start.files, result.files, f"Undo: {commit.message}")
+            message = f"{'Redo' if standing.takes_back else 'Undo'}: {original.message}"
+            undone = self._store.apply(start.files, result.files, message, undoes=commit.id)
             self._remember(_Seen(result.files, result, ""))
-            return self._changes([undone])[0]
+            try:
+                return self._changes([undone])[0]
+            except ServiceUnavailableError:
+                # It's undone all the same, so this mustn't look as if it weren't.
+                return Change(undone, datetime.now(UTC), message, "")
 
     # Changes made by hand
 
@@ -351,3 +412,7 @@ class Books:
         commits: list[Commit] = self._store.git.commits(ids)
         diffs = self._store.git.diffs(commits)
         return [Change(c.id, c.at, c.message, diffs[c.id]) for c in commits]
+
+
+def _accounts(declarations: Set[tuple[str, ...]]) -> set[str]:
+    return {name for kind, name in declarations if kind == "account"}

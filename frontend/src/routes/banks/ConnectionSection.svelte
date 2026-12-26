@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
-	import { formatAmount, formatRecentDate, formatRecentMoment } from '$lib/format';
+	import { formatQuantity, formatRecentDate, formatRecentMoment } from '$lib/format';
 	import { accountAddress } from '$lib/navigation';
 	import { Button, Notice } from '$lib/ui';
 	import type { Account } from '../accounts/data';
@@ -228,7 +228,8 @@
 							{names.get(account)}
 						</a>
 						<span class="ui-rows__figure">
-							{formatAmount(at.balance.quantity, at.balance.asset)}
+							{formatQuantity(at.balance.quantity, at.balance.asset)}
+							{at.balance.asset}
 							<span class="ui-rows__note">{formatRecentDate(at.balance_date)}</span>
 						</span>
 					</div>

@@ -570,6 +570,8 @@ export interface components {
             id: string;
             /** Message */
             message: string;
+            /** Undone */
+            undone: boolean;
         };
         /** ConnectionOut */
         ConnectionOut: {

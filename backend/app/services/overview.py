@@ -1,14 +1,18 @@
-"""What every account holds and what it's worth. All amounts come from hledger."""
+"""What every account holds and what it's worth.
+
+hledger says how much there is of each asset, and what one of it is worth.
+"""
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
-from ..books import Books, exactly, priced, table
+from ..books import EXACT_PLACES, Books, Draft, amounts_of, exactly, priced, table, without_lot
 from ..money import plain
 from ..schemas import (
     AccountOut,
@@ -33,13 +37,21 @@ OWNED = "^(Assets|Liabilities):"
 UNEXPLAINED = "Equity:Unexplained changes"
 # Holds one of each asset, only in what hledger is told besides the books, to learn its price.
 _ONE_OF = "One of each asset"
-# How hledger names the group of accounts without the tag, and the group of all accounts.
-_NO_BANK = "-"
-_EVERYTHING = "..."
+# Enough to multiply and add up the largest amounts without rounding.
+_DIGITS = 100
+# A price that hledger turned around, such as 1/3, takes more decimals than what it's used for.
+_PRICE_PLACES = 40
+
+# Someone may have the page open from before that.
+NO_ACCOUNT = "There's no such account. It may have been renamed."
 
 Tags = Mapping[str, str]
 # What the banks last said about each account they keep, by what its `synced:` tag says.
 BanksSaid = Mapping[str, KeptAccount]
+
+
+def titled(name: str, bank: str | None) -> str:
+    return f"{name} at {bank}" if bank else name
 
 
 @dataclass(frozen=True)
@@ -87,6 +99,10 @@ class Identity:
         return self.id.split(":", 2 if self.has_bank_in_id else 1)[-1]
 
     @property
+    def title(self) -> str:
+        return titled(self.name, self.bank)
+
+    @property
     def order(self) -> tuple[bool, str, str, str, str]:
         """By bank, with those without one last, and then by name."""
         bank = self.bank or ""
@@ -99,13 +115,18 @@ def identities(names: Iterable[str], declared: Mapping[str, Tags]) -> dict[str, 
     As in hledger, an account has the tags of the ones above it, unless it says otherwise.
     """
     found = []
-    for name in names:
+    for name in dict.fromkeys(map(without_lot, names)):
         parts = name.split(":")
         tags: dict[str, str] = {}
         for depth in range(1, len(parts) + 1):
             tags |= declared.get(":".join(parts[:depth]), {})
         found.append(Identity(name, tags))
     return {identity.id: identity for identity in sorted(found, key=lambda i: i.order)}
+
+
+def is_owned(name: str) -> bool:
+    """Whether an account counts as the person's own. Like hledger's queries, whatever capitals."""
+    return re.match(OWNED, name, re.IGNORECASE) is not None
 
 
 def main_asset(assets: Mapping[str, Tags]) -> str | None:
@@ -122,161 +143,221 @@ class Overview:
     def account(self, account_id: str) -> AccountOut:
         found = next((a for a in self.accounts.accounts if a.id == account_id), None)
         if found is None:
-            raise NotFoundError("There's no such account.")
+            raise NotFoundError(NO_ACCOUNT)
         return found
 
 
 def read_overview(books: Books, said: BanksSaid) -> Overview:
     """Everything the list and the account pages show, as of today."""
-    reports = _Reports(books, said)
-    listed = [reports.account(account) for account in reports.accounts.values()]
-    active = [account for account in listed if account.closed is None]
+    accounts, assets = books.accounts(), books.assets()
+    asked = _Questions(books.names().assets, main_asset(assets), _bank_says(accounts, said))
+    try:
+        answers = books.outputs(*asked.commands.values(), also=asked.also)
+        return _overview(asked, answers, accounts, assets)
+    except DomainValidationError as exc:
+        # In the same words as the notice about it, so that a page needs to show only one.
+        raise DomainValidationError(books.problem() or str(exc)) from exc
 
-    banks: defaultdict[str | None, list[HoldingOut]] = defaultdict(list)
-    shares: defaultdict[str, list[AssetShareOut]] = defaultdict(list)
-    for account in active:
-        banks[account.bank] += account.holdings
-        for held in filter(_is_real, account.holdings):
-            share = AssetShareOut(id=account.id, quantity=held.quantity, value=held.value)
-            shares[held.asset].append(share)
 
-    bank_values = reports.amounts("bank values")
-    everything = reports.amounts("total value").get(_EVERYTHING)
-    return Overview(
-        book=BookOut(
-            main=reports.main,
-            assets=reports.assets({h.asset for a in listed for h in a.holdings if _is_real(h)}),
-            banks=_banks(reports.accounts.values()),
-            problem=None,
-        ),
-        accounts=AccountsOut(
-            total=reports.total(everything, [h for account in active for h in account.holdings]),
-            banks=[
-                BankTotalOut(
-                    bank=bank, total=reports.total(bank_values.get(bank or _NO_BANK), holdings)
+def foresee[T](draft: Draft, answer: Callable[[Overview], T], said: BanksSaid) -> Callable[[], T]:
+    """The answer to a save, from what `read_overview` will say once the draft is saved.
+
+    It's worked out before anything is written. A problem with it refuses the save, and once
+    that's done nothing can fail any more.
+    """
+    accounts, assets = draft.accounts(), draft.assets()
+    asked = _Questions(draft.symbols(), main_asset(assets), _bank_says(accounts, said))
+    found: list[T] = []
+
+    def read(answers: list[str]) -> None:
+        overview = _overview(asked, answers, accounts, assets)
+        found.append(answer(overview))
+
+    draft.foresee(*asked.commands.values(), read=read, also=asked.also)
+    return lambda: found[0]
+
+
+def _bank_says(accounts: Mapping[str, Tags], said: BanksSaid) -> dict[str, KeptAccount]:
+    """What its bank says about each account, by the account's own tag, not one from above it."""
+    return {
+        name: said[tags["synced"]] for name, tags in accounts.items() if tags.get("synced") in said
+    }
+
+
+def quantities_command(symbols: Iterable[str], day: date | None = None) -> list[str]:
+    """What to ask hledger about how much every account holds: at the end of a day, or of all."""
+    exact = ["-E", "-O", "csv", *exactly(symbols)]
+    until = ["-e", str(day + timedelta(days=1))] if day else []
+    return ["balance", "-N", "--layout", "bare", *exact, OWNED, *until]
+
+
+def read_quantities(answer: str) -> dict[str, dict[str, Decimal]]:
+    """How much of each asset every account holds, its lots included."""
+    found: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
+    with localcontext(prec=_DIGITS):
+        for row in table(answer):
+            account, asset, held = row["account"], row["commodity"], Decimal(row["balance"])
+            if asset:
+                quantities = found[without_lot(account)]
+                quantities[asset] = quantities.get(asset, Decimal(0)) + held
+            elif held:
+                raise DomainValidationError(
+                    f"{account} holds {plain(held)} of something without a name. Add what it is, "
+                    "such as USD, to the amounts in the books that have only a number."
                 )
-                for bank, holdings in banks.items()
-            ],
-            accounts=listed,
-            assets=reports.asset_totals(shares),
-        ),
-        last_moved=reports.last_moved,
-    )
+    return found
 
 
-class _Reports:
-    """What hledger says about today, by account and asset."""
+def _overview(
+    asked: _Questions,
+    answers: Sequence[str],
+    accounts: Mapping[str, Tags],
+    assets: Mapping[str, Tags],
+) -> Overview:
+    with localcontext(prec=_DIGITS):
+        reports = _Reports(asked, answers, accounts, assets)
+        listed = [reports.account(account) for account in reports.accounts.values()]
+        active = [account for account in listed if account.closed is None]
 
-    def __init__(self, books: Books, banks_said: BanksSaid) -> None:
-        self._declared = books.assets()
-        self.main = main_asset(self._declared)
-        symbols = books.names().assets
-        accounts = books.accounts()
-        # An account's own tag, because the accounts under it would have it as well.
-        self._bank_says = {
-            name: banks_said[tags["synced"]]
-            for name, tags in accounts.items()
-            if tags.get("synced") in banks_said
-        }
-        self._said = self._ask(books, symbols)
-        self.accounts = identities(self._said["names"].splitlines(), accounts)
-        self._known = set(symbols) | self._declared.keys()
+        banks: defaultdict[str | None, list[HoldingOut]] = defaultdict(list)
+        shares: defaultdict[str, list[AssetShareOut]] = defaultdict(list)
+        for account in active:
+            banks[account.bank] += account.holdings
+            for held in filter(_is_real, account.holdings):
+                share = AssetShareOut(id=account.id, quantity=held.quantity, value=held.value)
+                shares[held.asset].append(share)
 
-        self._quantities: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
-        self._values: dict[tuple[str, str], Decimal] = {}
-        values = self.amounts("holding values")
-        for name, quantity in self.amounts("holdings").items():
-            if holding := self._holding(name):
-                account, asset = holding
-                self._quantities[account][asset] = quantity
-                if name in values:
-                    self._values[holding] = values[name]
+        return Overview(
+            book=BookOut(
+                main=reports.main,
+                assets=reports.assets({h.asset for a in listed for h in a.holdings if _is_real(h)}),
+                banks=_banks(reports.accounts.values()),
+                problem=None,
+            ),
+            # All of these add up the same values, so they can't disagree.
+            accounts=AccountsOut(
+                total=reports.total(h for account in active for h in account.holdings),
+                banks=[
+                    BankTotalOut(bank=bank, total=reports.total(holdings))
+                    for bank, holdings in banks.items()
+                ],
+                accounts=listed,
+                assets=reports.asset_totals(shares),
+            ),
+            last_moved=reports.last_moved,
+        )
 
-        self.last_moved: dict[tuple[str, str], str] = {}
-        for row in table(self._said["moves"]):
-            # A virtual posting's account is in brackets.
-            if holding := self._holding(row["account"].strip("()[]")):
-                self.last_moved[holding] = max(row["date"], self.last_moved.get(holding, ""))
 
-        for found in read_unmoved(self._said["unmoved"]):
-            holding = found.account, found.asset
-            self._quantities[found.account].setdefault(found.asset, Decimal(0))
-            self.last_moved[holding] = max(found.day, self.last_moved.get(holding, ""))
+class _Questions:
+    """What to ask hledger about these assets, as of today."""
 
-        ones = self.amounts("prices")
-        named = {symbol: f"{_ONE_OF}:{number}" for number, symbol in enumerate(symbols)}
-        self._prices = {
-            symbol: plain(ones[name])
-            for symbol, name in named.items()
-            if symbol != self.main and name in ones
-        }
-        days = _price_days(priced(self._said["price list"]), self.main) if self.main else {}
-        self._price_days = {asset: day for asset, day in days.items() if asset in self._prices}
-        self._account_values = self.amounts("account values")
-
-    def _ask(self, books: Books, symbols: Sequence[str]) -> dict[str, str]:
+    def __init__(
+        self, symbols: Sequence[str], main: str | None, bank_says: Mapping[str, KeptAccount]
+    ) -> None:
+        self.symbols = symbols
+        self.main = main
+        self.bank_says = bank_says
         today = date.today()
         tomorrow = str(today + timedelta(days=1))
         until = ["-e", tomorrow]
-        active = [OWNED, "not:tag:^closed$", *until]
-        balance = ["balance", "-E", "-N", "-O", "csv", "--layout", "bare", *exactly(symbols)]
-        by_holding = [*balance, "--pivot", "acct:cur", OWNED, *until]
-        by_asset = [*balance, "--pivot", "cur", *active]
-        commands = {
+        exact = ["-E", "-O", "csv", *exactly(symbols)]
+        # None of these uses `--pivot cur`: what one posting has of several assets stays together
+        # there. And a query by tag would find transactions with that tag as well.
+        self.commands = {
             "names": ["accounts", OWNED],
-            "moves": ["register", "-E", "-O", "csv", "--pivot", "acct:cur", OWNED, *until],
+            "moves": ["register", *exact, OWNED, *until],
             "unmoved": unmoved_command(OWNED, *until),
             "price list": ["prices", f"date:..{tomorrow}"],
-            "holdings": by_holding,
-            "assets": by_asset,
+            "holdings": quantities_command(symbols, today),
         }
-        if self.main is not None:
-            worth = {
-                "holding values": by_holding,
-                "asset values": by_asset,
-                "account values": [*balance, OWNED, *until],
-                "bank values": [*balance, "--pivot", "bank", *active],
-                "total value": [*balance, "--depth", "0", *active],
-                "prices": [*balance, f"^{_ONE_OF}:", *until],
-            }
-            commands |= {name: [*c, f"--value=end,{self.main}"] for name, c in worth.items()}
-        for day in {account.day for account in self._bank_says.values()} - {str(today)}:
-            end = str(date.fromisoformat(day) + timedelta(days=1))
-            commands[f"had on {day}"] = [*balance, "--flat", OWNED, "-e", end]
+        for day in {account.day for account in bank_says.values()}:
+            self.commands[_on(day)] = quantities_command(symbols, date.fromisoformat(day))
+        if main is not None:
+            as_table = ["-E", "-N", "-O", "csv", "--layout", "bare"]
+            worth = [f"--value=end,{main}", *exactly([main], places=_PRICE_PLACES)]
+            self.commands["prices"] = ["balance", *as_table, f"^{_ONE_OF}:", *until, *worth]
         one_of_each = [f'  {_ONE_OF}:{number}  1 "{s}"' for number, s in enumerate(symbols)]
-        also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
-        answers = books.outputs(*commands.values(), also=also)
-        return dict(zip(commands, answers, strict=True))
+        self.also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
 
-    def amounts(self, report: str) -> dict[str, Decimal]:
-        """The amounts of a report. Of values, only what could be given in the main asset."""
-        is_valued = report not in ("holdings", "assets")
-        return {
-            row["account"]: Decimal(row["balance"])
-            for row in table(self._said.get(report, ""))
-            if not is_valued or row["commodity"] in (self.main, "")
+
+def _on(day: str) -> str:
+    return f"holdings on {day}"
+
+
+class _Reports:
+    """What hledger answered, by account and asset."""
+
+    def __init__(
+        self,
+        asked: _Questions,
+        answers: Sequence[str],
+        accounts: Mapping[str, Tags],
+        assets: Mapping[str, Tags],
+    ) -> None:
+        self._declared = assets
+        self.main = asked.main
+        symbols = asked.symbols
+        said = dict(zip(asked.commands, answers, strict=True))
+        self.accounts = identities(said["names"].splitlines(), accounts)
+        self._known = {*symbols, *assets}
+
+        self._quantities: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
+        self.last_moved: dict[tuple[str, str], str] = {}
+        for row in table(said["moves"]):
+            account = row["account"]
+            if account[0] in "([":  # a virtual posting
+                account = account[1:-1]
+            for asset in amounts_of(row["amount"]):
+                self._saw(without_lot(account), asset, row["date"])
+        for found in read_unmoved(said["unmoved"]):
+            self._saw(found.account, found.asset, found.day)
+
+        for account, quantities in read_quantities(said["holdings"]).items():
+            self._quantities[account] |= quantities
+
+        self._bank_says = asked.bank_says
+        days_asked = {account.day for account in asked.bank_says.values()}
+        self._had_on = {day: read_quantities(said[_on(day)]) for day in days_asked}
+
+        self._prices = {
+            symbols[int(row["account"].rpartition(":")[2])]: Decimal(row["balance"])
+            for row in table(said.get("prices", ""))
+            # hledger gives nothing at all as a 0 without an asset.
+            if row["commodity"] in (self.main, "")
         }
+        days = _price_days(priced(said["price list"]), self.main) if self.main else {}
+        self._price_days = {asset: day for asset, day in days.items() if asset in self._prices}
 
-    def _holding(self, name: str) -> tuple[str, str] | None:
-        """The account and the asset in a name such as Assets:Fidelity:VTI."""
-        end = len(name)
-        while (end := name.rfind(":", 0, end)) > 0:
-            account, asset = name[:end], name[end + 1 :]
-            if account in self.accounts and asset in self._known:
-                return account, asset
-        return None  # an amount without an asset, such as a plain 0
+    def _saw(self, account: str, asset: str, day: str) -> None:
+        if asset:  # there's none in a plain 0
+            self._quantities[account].setdefault(asset, Decimal(0))
+            self.last_moved[account, asset] = max(day, self.last_moved.get((account, asset), ""))
 
     def _by_name(self, symbol: str) -> tuple[bool, str, str]:
         """The main asset first, and then by the name people see."""
         name = self._declared.get(symbol, {}).get("name") or symbol
         return symbol != self.main, name.casefold(), symbol
 
-    def total(self, value: Decimal | None, holdings: Iterable[HoldingOut]) -> TotalOut:
+    def _price(self, asset: str) -> str | None:
+        price = None if asset == self.main else self._prices.get(asset)
+        return None if price is None else plain(_rounded(price))
+
+    def _value(self, asset: str, quantity: Decimal) -> Decimal | None:
+        """What hledger's `--value` gives: so many times what it says one is worth."""
+        if self.main is None:
+            return None
+        if not quantity:
+            return Decimal(0)  # nothing of it is worth nothing, also without a price
+        price = Decimal(1) if asset == self.main else self._prices.get(asset)
+        return None if price is None else _rounded(quantity * price)
+
+    def total(self, holdings: Iterable[HoldingOut]) -> TotalOut:
         real = list(filter(_is_real, holdings))
         missing = sorted({h.asset for h in real if h.value is None}, key=self._by_name)
-        nothing_valued = missing and all(holding.value is None for holding in real)
+        values = [Decimal(holding.value) for holding in real if holding.value is not None]
+        nothing_valued = missing and not values
         return TotalOut(
-            value=None if self.main is None or nothing_valued else plain(value or Decimal(0)),
+            value=None if self.main is None or nothing_valued else plain(sum(values, Decimal(0))),
             missing=missing,
         )
 
@@ -284,14 +365,12 @@ class _Reports:
         quantities = self._quantities[identity.id]
         holdings = []
         for asset in sorted(quantities, key=self._by_name):
-            value = self._values.get((identity.id, asset))
-            if self.main is not None and not quantities[asset]:
-                value = Decimal(0)  # nothing of it is worth nothing, also without a price
+            value = self._value(asset, quantities[asset])
             holdings.append(
                 HoldingOut(
                     asset=asset,
                     quantity=plain(quantities[asset]),
-                    price=self._prices.get(asset),
+                    price=self._price(asset),
                     price_date=self._price_days.get(asset),
                     value=None if value is None else plain(value),
                 )
@@ -307,7 +386,7 @@ class _Reports:
             everyday=identity.is_everyday,
             closed=identity.closed,
             updated=max(filter(None, days), default=None),
-            total=self.total(self._account_values.get(identity.id), holdings),
+            total=self.total(holdings),
             holdings=holdings,
             bank_says=self._bank_balance(identity),
         )
@@ -321,16 +400,12 @@ class _Reports:
         found = [s for s in self._known if s.casefold() == said.asset.casefold()]
         asset = said.asset if said.asset in found or not found else found[0]
         # Something may have happened since the day that the bank speaks of.
-        had = [self._quantities[identity.id].get(asset)]
-        if (on_that_day := f"had on {said.day}") in self._said:
-            rows = table(self._said[on_that_day])
-            same = (r for r in rows if (r["account"], r["commodity"]) == (identity.id, asset))
-            had.append(sum((Decimal(row["balance"]) for row in same), Decimal(0)))
+        had = [self._quantities[identity.id], self._had_on[said.day].get(identity.id, {})]
         return BankSaysOut(
             balance=AmountOut(asset=asset, quantity=plain(balance)),
             date=said.day,
             differs=identity.is_everyday
-            and all((quantity or Decimal(0)) != balance for quantity in had),
+            and all(quantities.get(asset, 0) != balance for quantities in had),
         )
 
     def assets(self, held: Set[str]) -> list[AssetOut]:
@@ -338,7 +413,7 @@ class _Reports:
             AssetOut(
                 symbol=symbol,
                 name=self._declared.get(symbol, {}).get("name") or None,
-                price=self._prices.get(symbol),
+                price=self._price(symbol),
                 price_date=self._price_days.get(symbol),
                 held=symbol in held,
             )
@@ -347,23 +422,24 @@ class _Reports:
 
     def asset_totals(self, shares: Mapping[str, list[AssetShareOut]]) -> list[AssetTotalOut]:
         """What's held of each asset: the most valuable first, those without a price last."""
-        nothing = Decimal(0)
-        quantities, values = self.amounts("assets"), self.amounts("asset values")
-        valued = {asset for asset in shares if asset in (self.main, *self._prices)}
-        ordered = sorted(shares, key=self._by_name)
-        ordered.sort(key=lambda asset: values.get(asset, nothing), reverse=True)
-        ordered.sort(key=lambda asset: asset not in valued)
-        return [
+        totals = [
             AssetTotalOut(
                 asset=asset,
-                quantity=plain(quantities.get(asset, nothing)),
-                price=self._prices.get(asset),
+                quantity=plain(sum((Decimal(s.quantity) for s in shares[asset]), Decimal(0))),
+                price=self._price(asset),
                 price_date=self._price_days.get(asset),
-                value=plain(values.get(asset, nothing)) if asset in valued else None,
+                value=None
+                if any(share.value is None for share in shares[asset])
+                else plain(sum((Decimal(s.value or 0) for s in shares[asset]), Decimal(0))),
                 accounts=shares[asset],
             )
-            for asset in ordered
+            for asset in sorted(shares, key=self._by_name)
         ]
+        return sorted(totals, key=lambda t: (t.value is None, -Decimal(t.value or 0)))
+
+
+def _rounded(number: Decimal) -> Decimal:
+    return number.quantize(Decimal(1).scaleb(-EXACT_PLACES))
 
 
 def _is_real(holding: HoldingOut) -> bool:

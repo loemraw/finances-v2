@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 # Every journal file of the books: its path relative to the folder, and its exact bytes.
@@ -27,3 +27,5 @@ class Change:
     at: datetime  # with a time zone
     message: str
     diff: str  # unified diff
+    # Whether it was taken back. That happens to it later, so it's still the same change.
+    undone: bool = field(default=False, compare=False)

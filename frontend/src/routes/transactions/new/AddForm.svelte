@@ -3,10 +3,17 @@
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { NUMBER_MESSAGE, parseAmount, today } from '$lib/input';
 	import { goOn } from '$lib/moves';
-	import { Button, focusFirstInvalid, Notice, SavingNote, SelectField, TextField } from '$lib/ui';
+	import {
+		Button,
+		focusFirstInvalid,
+		Notice,
+		Reason,
+		SavingNote,
+		SelectField,
+		TextField
+	} from '$lib/ui';
 	import type { Account } from '../../accounts/data';
 	import { groupCategories, nameOf, titleOf, type Names } from '../data';
-	import Reason from '../Reason.svelte';
 	import { refreshAfter } from '../shown';
 	import { tellFailure } from '../unsaved.svelte';
 
@@ -164,7 +171,7 @@
 	</div>
 	<TextField label="Note" qualifier="optional" maxlength={500} bind:value={note} />
 	{#if error}
-		<Notice tone="error"><Reason text={error} /></Notice>
+		<Notice tone="error"><Reason reason={error} /></Notice>
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary">Add</Button>

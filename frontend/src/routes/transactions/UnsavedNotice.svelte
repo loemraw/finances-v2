@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { Button, Notice } from '$lib/ui';
-	import Reason from './Reason.svelte';
+	import { Button, Notice, Reason } from '$lib/ui';
 	import { clearUnsaved, listUnsaved } from './unsaved.svelte';
 
 	async function dismiss() {
@@ -19,7 +18,7 @@
 					{#if reason.includes('\n')}
 						<div>
 							<p>{what}:</p>
-							<Reason text={reason} />
+							<Reason {reason} />
 						</div>
 					{:else}
 						<p>{what}: {reason}</p>

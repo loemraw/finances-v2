@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from ..books import Books, posted_accounts
+from ..books import Books, Draft, posted_accounts
 from .accounts import accounts_in
 from .bank_books import REVIEWED, compose, last_categories
 from .bank_journal import FILE, BankJournal, fingerprint
 from .errors import ConflictError
-from .transactions import is_owned, read_transaction, transaction_commands
+from .overview import is_owned
+from .transactions import read_transaction, transaction_commands
 
 
-def is_recognized_move(books: Books, entry_id: str, text: str) -> bool:
+def is_recognized_move(books: Books | Draft, entry_id: str, text: str) -> bool:
     """Whether a sync made it, and it's still between two accounts."""
     return _is_between_two(text) and bool(BankJournal(books.read(FILE)).halves_of(entry_id))
 

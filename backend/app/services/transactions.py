@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from itertools import islice
 
-from ..books import Books, exact_name, exactly, id_in_comment, table
+from ..books import Books, exact_name, exactly, id_in_comment, table, without_lot
 from ..money import plain
 from ..schemas import (
     AmountOut,
@@ -25,21 +25,16 @@ from ..schemas import (
     TransactionsOut,
 )
 from .errors import NotFoundError
-from .overview import OWNED
+from .overview import OWNED, is_owned
 from .search import TO_REVIEW, search_terms
 
 _CATEGORIES = "^(Income|Expenses):"
 _CATEGORY_ROOTS = ("Income:", "Expenses:")
-_OWNED_RE = re.compile(OWNED, re.IGNORECASE)  # like hledger's queries
 _REVIEWS = {"!": Review.TO_REVIEW, "*": Review.REVIEWED}
 # In a posting's comment, what gives it another day or id than its transaction.
 _APART_RE = re.compile(r"\b(?:date|id):|\[", re.IGNORECASE)
 
 type _Row = dict[str, str]
-
-
-def is_owned(account: str) -> bool:
-    return _OWNED_RE.match(account) is not None
 
 
 def read_transactions(books: Books, q: str, *, before: str | None, limit: int) -> TransactionsOut:
@@ -237,9 +232,10 @@ def _posting(row: _Row, cost: _Row) -> PostingOut:
     if cost["commodity"] != row["commodity"]:
         paid = _amount(cost["commodity"], cost["amount"].removeprefix("-"))
     account = row["account"]
+    if account[0] in "([":  # a virtual posting
+        account = account[1:-1]
     return PostingOut(
-        # A virtual posting's account is in brackets.
-        account=account[1:-1] if account[0] in "([" else account,
+        account=without_lot(account),
         amount=_amount(row["commodity"], row["amount"]),
         cost=paid,
         note=row["posting-comment"].strip() or None,

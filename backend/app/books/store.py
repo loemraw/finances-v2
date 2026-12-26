@@ -134,15 +134,26 @@ class Store:
 
     @contextmanager
     def scratch(self) -> Iterator[Path]:
-        """A folder for work in progress. A later write cleans up after a killed process."""
-        with tempfile.TemporaryDirectory(dir=self._private, prefix=_SCRATCH_PREFIX) as name:
+        """A folder for work in progress. A later write cleans up after a killed process.
+
+        Start it while holding the write lock. It may outlast that, because it has a lock of its
+        own, which says that it's in use.
+        """
+        with (
+            tempfile.TemporaryDirectory(
+                dir=self._private, prefix=_SCRATCH_PREFIX, ignore_cleanup_errors=True
+            ) as name,
+            _locked(Path(name), fcntl.LOCK_EX),
+        ):
             yield Path(name)
 
-    def apply(self, before: Snapshot, after: Snapshot, message: str) -> str:
+    def apply(
+        self, before: Snapshot, after: Snapshot, message: str, *, undoes: str | None = None
+    ) -> str:
         """Turn the files from `before` into `after`, as one new commit. Needs the write lock."""
         with _explained(), self.scratch() as scratch:
             head = self.head
-            commit = self.git.commit(head, after, message, scratch)
+            commit = self.git.commit(head, after, message, scratch, undoes=undoes)
             if head and self.git.files(head) == before:
                 start = head
             else:
@@ -162,9 +173,13 @@ class Store:
                     self._replace_files(after, before, scratch)
                     self._clear_pending()
                     raise
-                self._clear_pending()
+                # The change counts by now, so from here on nothing may fail. A `pending` that
+                # stays is cleared by whoever comes next.
                 self.head = commit
-        self.git.tidy()
+                with suppress(OSError):
+                    self._clear_pending()
+        with suppress(GitError, OSError):
+            self.git.tidy()
         return commit
 
     def _ensure_repository(self) -> None:
@@ -203,7 +218,10 @@ class Store:
             self.head = self.git.head()
         shutil.rmtree(self.folder / UNFINISHED, ignore_errors=True)
         for path in self._private.glob(f"{_SCRATCH_PREFIX}*"):
-            shutil.rmtree(path, ignore_errors=True)
+            # One that's in use may go away at any moment.
+            with suppress(FileNotFoundError), _locked(path, fcntl.LOCK_EX, wait=False) as is_left:
+                if is_left:
+                    shutil.rmtree(path, ignore_errors=True)
 
     def _recover(self) -> None:
         """Finish a write whose process died. Needs the exclusive lock on the folder."""
@@ -235,7 +253,9 @@ class Store:
             if not self.git.is_ancestor(commit, of=head):
                 [details] = self.git.commits([commit])
                 files = self.git.files(commit)
-                commit = self.git.commit(head, files, details.message, scratch)
+                commit = self.git.commit(
+                    head, files, details.message, scratch, undoes=details.undoes
+                )
                 self._set_pending(start, commit, scratch)
                 self.git.advance(commit, head)
         # The commit counts by now, so nothing may fail any more. The next one fills the index too.

@@ -3,7 +3,7 @@
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
-	import { Button, LoadProblem, Notice, PageHeader } from '$lib/ui';
+	import { Button, focusLost, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import ChangeItem from './ChangeItem.svelte';
 	import { loadChanges, loadHistoryPage, type Change, type Changes } from './changes';
 	import type { PageProps } from './$types';
@@ -71,6 +71,7 @@
 		loadingOlder = true;
 		olderError = null;
 		const shown = list;
+		const count = shown.changes.length;
 		try {
 			const older = await loadChanges(list.next);
 			if (list === shown) {
@@ -80,6 +81,9 @@
 			olderError = reasonFor(err);
 		}
 		loadingOlder = false;
+		if (list !== shown && list?.next === null) {
+			await focusLost(() => body?.querySelectorAll<HTMLElement>('[data-change]')[count]);
+		}
 	}
 
 	onDestroy(() => {
@@ -125,7 +129,7 @@
 			{/each}
 		</ol>
 		{#if olderError}
-			<Notice tone="error">{olderError}</Notice>
+			<Notice tone="error"><Reason reason={olderError} /></Notice>
 		{/if}
 		{#if list.next !== null}
 			<div class="ui-table-footer">

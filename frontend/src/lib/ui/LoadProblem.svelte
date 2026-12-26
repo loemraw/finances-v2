@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Button from './Button.svelte';
 	import Notice from './Notice.svelte';
+	import Reason from './Reason.svelte';
 
 	interface Props {
 		reason: string;
@@ -25,7 +26,7 @@
 {#key attempts}
 	<Notice tone="error">
 		<div class="ui-stack ui-stack--sm">
-			<p>{reason}</p>
+			<Reason {reason} />
 			<div><Button disabled={disabled || trying} onclick={retry}>Try again</Button></div>
 		</div>
 	</Notice>
