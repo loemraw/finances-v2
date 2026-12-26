@@ -152,23 +152,34 @@
 			return;
 		}
 		isAsking = true;
-		const before = visits;
+		const visitsBefore = visits;
+		const wasWaiting = waiting;
+		const before = connections;
 		try {
 			const found = await unwrap(api.POST('/api/connections/plaid/links/finish'));
+			let arrived = found.connections;
 			waitingError = null;
-			if (visits === before) {
+			if (visits === visitsBefore) {
 				waiting = found.waiting;
 			}
-			const isOver = found.connections.length > 0 || (found.gave_up && !waiting);
+			if (wasWaiting && !waiting && arrived.length === 0 && !found.gave_up) {
+				// Another tab has got the answer, or this one just before it was loaded again.
+				await refresh();
+				arrived = connections.filter((now) => {
+					const known = before.find(({ id }) => id === now.id);
+					return !known || (known.problem?.needs_login && !now.problem);
+				});
+			}
+			const isOver = arrived.length > 0 || (found.gave_up && !waiting);
 			if (isOver && opened !== 'simplefin') {
 				opened = null;
 			}
-			if (found.connections.length > 0) {
-				const next = found.connections.map((now) => {
-					const known = connections.find(({ id }) => id === now.id);
+			if (arrived.length > 0) {
+				const next = arrived.map((now) => {
+					const known = before.find(({ id }) => id === now.id);
 					return { at: now.id, text: describeVisit(known, now) };
 				});
-				await finish(next, (shown) => found.connections.reduce(put, shown));
+				await finish(next, (shown) => arrived.reduce(put, shown));
 			} else if (found.gave_up) {
 				results = [{ at: null, text: 'Nothing was connected.' }];
 				await focusOnResult();

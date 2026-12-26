@@ -79,13 +79,15 @@ class Banks:
 
     def overview(self, books: Books) -> ConnectionsOut:
         tags_of = books.accounts()
+        # First, so that a bank that's connected meanwhile is either waited for or listed.
+        waiting = self._is_waiting()
         ids = self._connections.ids()
         return ConnectionsOut(
             connections=[self._shown(id, self._connections.kept(id), tags_of) for id in ids],
             plaid=PlaidOut(
                 ready=self._plaid.is_ready,
                 sandbox=self._plaid.is_sandbox,
-                waiting=self._is_waiting(),
+                waiting=waiting,
             ),
         )
 
