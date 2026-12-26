@@ -48,6 +48,9 @@ _ENVIRONMENT = {
     "GIT_COMMITTER_EMAIL": "finances@localhost",
     "LC_ALL": "C",
 }
+# The last paragraph of a message, in the form that git calls a trailer.
+_UNDOES = "Undoes"
+_UNDOES_RE = re.compile(rf"\n\n{_UNDOES}: ([0-9a-f]+)$")
 _COMMITTER_RE = re.compile(r"^committer .* (\d+) ([+-])(\d\d)(\d\d)$", re.MULTILINE)
 
 
@@ -61,6 +64,7 @@ class Commit:
     parent: str | None
     at: datetime
     message: str
+    undoes: str | None = None  # the change that this one took back
 
 
 UNFINISHED = ".git.new"
@@ -114,11 +118,19 @@ class Git:
             _remember(self._files, tree, contents)
         return self._files[tree]
 
-    def history(self) -> list[str]:
-        """The ids of all commits, newest first. A merge made by hand counts as one."""
+    def history(self) -> dict[str, str | None]:
+        """The ids of all commits, newest first, each with the one it took back, if any.
+
+        A merge made by hand counts as one.
+        """
+        undoes = f"%(trailers:key={_UNDOES},valueonly,separator=%x20)"
         # Fails if there are no commits, just like `head` finds none.
-        found = self._run("rev-list", "--first-parent", "HEAD", codes=(0, 128))
-        return found.decode().split()
+        found = self._run(
+            *("rev-list", "--first-parent", "--no-commit-header", f"--format=%H {undoes}", "HEAD"),
+            codes=(0, 128),
+        )
+        lines = (line.split() for line in found.decode().splitlines())
+        return {id: next(iter(others), None) for id, *others in lines}
 
     def commits(self, ids: Sequence[str]) -> list[Commit]:
         contents = self._contents(ids)
@@ -159,11 +171,21 @@ class Git:
         _remember(self._blobs, tree, {path: blobs.get(path) or unchanged[path] for path in files})
         return tree
 
-    def commit(self, parent: str | None, files: Snapshot, message: str, scratch: Path) -> str:
+    def commit(
+        self,
+        parent: str | None,
+        files: Snapshot,
+        message: str,
+        scratch: Path,
+        *,
+        undoes: str | None = None,
+    ) -> str:
         """Store a commit. It becomes part of the history with `advance`."""
         tree = self.tree(parent, files, scratch)
         parents = ["-p", parent] if parent else []
         text = message.replace("\0", "").strip() + "\n"
+        if undoes:
+            text += f"\n{_UNDOES}: {undoes}\n"
         commit = self._run("commit-tree", tree, *parents, input=text.encode()).decode().strip()
         _remember(self._blobs, commit, self._blobs[tree])
         _remember(self._files, commit, dict(files))
@@ -293,7 +315,15 @@ def _parse_commit(id: str, raw: bytes) -> Commit:
     offset = timedelta(hours=int(hours), minutes=int(minutes))
     zone = timezone(-offset if sign == "-" else offset)
     at = datetime.fromtimestamp(int(seconds), zone)
-    return Commit(id, parent[1] if parent else None, at, message.strip())
+    message = message.strip()
+    undoes = _UNDOES_RE.search(message)
+    return Commit(
+        id=id,
+        parent=parent[1] if parent else None,
+        at=at,
+        message=message[: undoes.start()] if undoes else message,
+        undoes=undoes[1] if undoes else None,
+    )
 
 
 def _remember[T](kept: dict[str, T], id: str, value: T) -> None:

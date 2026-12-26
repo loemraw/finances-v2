@@ -5,9 +5,8 @@
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
 	import { searchAddress } from '$lib/navigation';
-	import { Button, LinkButton, LoadProblem, Notice, PageHeader, TextField } from '$lib/ui';
+	import { Button, LinkButton, LoadProblem, Notice, PageHeader, Reason, TextField } from '$lib/ui';
 	import { HELP_ADDRESS, lastAccountNames, loadAccountNames } from './data';
-	import Reason from './Reason.svelte';
 	import TransactionList from './TransactionList.svelte';
 	import UnsavedNotice from './UnsavedNotice.svelte';
 	import type { PageProps } from './$types';
@@ -113,7 +112,7 @@
 		{/key}
 	{/if}
 {:else if data.state === 'refused'}
-	<Notice tone="error"><Reason text={data.reason} /></Notice>
+	<Notice tone="error"><Reason reason={data.reason} /></Notice>
 {:else if data.reason !== problem}
 	<LoadProblem reason={data.reason} onretry={checkAgain} />
 {/if}

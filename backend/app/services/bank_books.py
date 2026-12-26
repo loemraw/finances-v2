@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft, Entry, exact_name, exactly, table
+from ..books import Books, Draft, Entry, exact_account, table, without_lot
 from ..schemas import BankAccountIn
 from .accounts import (
     MONEY_DECIMALS,
@@ -20,14 +20,13 @@ from .accounts import (
     accounts_in,
     add_account,
     find,
-    titled,
 )
 from .bank_answers import BankAccount, BankHolding
 from .bank_journal import FILE, BankJournal, Progress, Sent, fingerprint
 from .bank_text import for_a_line, for_a_name
 from .errors import ConflictError, DomainValidationError, NotFoundError
 from .figures import Question, ask_worth, confirm, read_prices, read_quantity, read_worth
-from .overview import OWNED, UNEXPLAINED, Identity
+from .overview import OWNED, UNEXPLAINED, Identity, quantities_command, read_quantities
 
 OPENING = "Equity:Opening balances"
 _UNKNOWN_OUT = "Expenses:Unknown"
@@ -163,7 +162,7 @@ def _after_latest(draft: Draft, account_id: str) -> date | None:
     """The day after its latest transaction. None if it has none yet."""
     tomorrow = date.today() + timedelta(days=1)
     until = ["-e", str(tomorrow)]
-    [listed] = draft.outputs(["register", exact_name(account_id), "-O", "csv", *until])
+    [listed] = draft.outputs(["register", exact_account(account_id), "-O", "csv", *until])
     days = [date.fromisoformat(row["date"]) for row in table(listed)]
     return max(days) + timedelta(days=1) if days else None
 
@@ -196,7 +195,7 @@ def bring_in(
     present = [(link, accounts[ref]) for ref, link in links.items() if ref in accounts]
     # A first sync that isn't complete would leave the opening balance wrong, so it waits.
     ready = [(link, at) for link, at in present if link.progress.synced or not at.problem]
-    is_empty = {link.id for link, _ in ready} - set(used.splitlines())
+    is_empty = {link.id for link, _ in ready} - set(map(without_lot, used.splitlines()))
 
     work = _Work(draft, journal, links, last_categories(reviewed))
     for link, at in ready:
@@ -250,9 +249,9 @@ class _Work:
         self._new: list[_Half] = []
         self._questions: list[Question] = []
         # Every asset, as the books spell it. hledger's queries ignore capitals.
-        self._assets = {symbol.casefold(): symbol for symbol in draft.names().assets}
-        # One of each way to write a number, by file, asset and decimals.
-        self._samples: dict[tuple[int, str, int], tuple[str, Decimal]] = {}
+        self._assets = {symbol.casefold(): symbol for symbol in draft.symbols()}
+        # One of each way to write a number, by account, file, asset and decimals.
+        self._samples: dict[tuple[str, int, str, int], Question] = {}
         self.counts = Counts()
 
     @property
@@ -327,13 +326,13 @@ class _Work:
         text = compose(half.sent, half.link.id, self._draft, self._categories)
         entry_id = self._draft.add(text)
         self._journal.became(half.sent, entry_id, fingerprint(text, half.link.id))
-        self._sample(entry_id, half.sent.day, half.sent.amount, half.sent.asset)
+        self._sample(entry_id, half.link, half.sent.day, half.sent.amount, half.sent.asset)
 
     def _write_move(self, left: _Half, arrived: _Half) -> None:
         day = min(left.sent.day, arrived.sent.day)
         names = [half.link.account.name for half in (left, arrived)]
         if names[0] == names[1]:
-            names = [titled(h.link.account.name, h.link.account.bank) for h in (left, arrived)]
+            names = [half.link.account.title for half in (left, arrived)]
         amount, asset = left.sent.amount, left.sent.asset
         text = (
             f"{day} ! {_described(' → '.join(map(for_a_line, names)))}\n"
@@ -349,7 +348,7 @@ class _Work:
         for half in (left, arrived):
             self._journal.became(half.sent, entry_id, fingerprint(text, half.link.id))
         self.counts.moves += 1
-        self._sample(entry_id, day, amount, asset)
+        self._sample(entry_id, left.link, day, amount, asset)
 
     # What accounts hold
 
@@ -367,7 +366,7 @@ class _Work:
             f"    {OPENING}"
         )
         self.counts.balances.add(link.id)
-        self._sample(entry_id, day, opening, asset)
+        self._sample(entry_id, link, day, opening, asset)
         self._questions.append(_ends_at(link.id, holds, asset))
 
     def record_holdings(self, kept: Sequence[tuple[Link, BankAccount]], is_empty: set[str]) -> None:
@@ -432,23 +431,14 @@ class _Work:
         if not kept:
             return {}, {}
         days = sorted({at.day for _, at in kept})
-        layout = ["-N", "--flat", "-O", "csv", "--layout", "bare"]
-        exact = exactly([*self._assets.values()])
-        balances = [
-            ["balance", *layout, *exact, OWNED, "-e", str(day + timedelta(days=1))] for day in days
-        ]
+        balances = [quantities_command(self._assets.values(), day) for day in days]
         asked = {key: ask_worth(key[0], [*assets], key[1]) for key, assets in prices.items()}
         answers = self._draft.outputs(
             *balances,
             *(command for command, _ in asked.values()),
             also="".join(also for _, also in asked.values()),
         )
-        on_day: dict[date, dict[str, dict[str, Decimal]]] = {}
-        for day, answer in zip(days, answers, strict=False):
-            holds: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
-            for row in table(answer):
-                holds[row["account"]][row["commodity"]] = Decimal(row["balance"])
-            on_day[day] = holds
+        on_day = {day: read_quantities(said) for day, said in zip(days, answers, strict=False)}
         worth = {
             key: read_worth(answer, [*assets], key[1])
             for (key, assets), answer in zip(prices.items(), answers[len(days) :], strict=True)
@@ -464,7 +454,7 @@ class _Work:
             f"    {other}"
         )
         self.counts.balances.add(link.id)
-        self._questions.append(read_quantity(entry_id, holds, asset))
+        self._questions.append(read_quantity(entry_id, link.id, holds, asset))
 
     # Assets
 
@@ -489,17 +479,14 @@ class _Work:
 
     # Confirming
 
-    def _sample(self, entry_id: str, day: date, amount: Decimal, asset: str) -> None:
+    def _sample(self, entry_id: str, link: Link, day: date, amount: Decimal, asset: str) -> None:
         if amount:
-            self._samples.setdefault((day.year, asset, _decimals(amount)), (entry_id, amount))
+            key = (link.id, day.year, asset, _decimals(amount))
+            self._samples.setdefault(key, read_quantity(entry_id, link.id, amount, asset))
 
     def confirm(self) -> None:
         """Have hledger confirm that it reads the figures as they were meant."""
-        samples = [
-            read_quantity(entry_id, amount, asset)
-            for (_, asset, _), (entry_id, amount) in self._samples.items()
-        ]
-        if questions := [*samples, *self._questions]:
+        if questions := [*self._samples.values(), *self._questions]:
             confirm(self._draft, questions)
 
 
@@ -513,14 +500,12 @@ def _decimals(number: Decimal) -> int:
 
 def _ends_at(account_id: str, holds: Decimal, asset: str) -> Question:
     def judge(answer: str) -> None:
-        found = {row["commodity"]: Decimal(row["balance"]) for row in table(answer)}
-        if found.get(asset, Decimal(0)) != holds:
+        if read_quantities(answer).get(account_id, {}).get(asset, 0) != holds:
             raise DomainValidationError(
                 f"{account_id} wouldn't end at what the bank says, so nothing was brought in."
             )
 
-    layout = ["-N", "--flat", "-O", "csv", "--layout", "bare", *exactly([asset])]
-    return Question(["balance", exact_name(account_id), *layout], judge)
+    return Question(quantities_command([asset]), judge)
 
 
 # Moves

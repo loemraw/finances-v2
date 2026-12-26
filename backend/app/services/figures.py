@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from ..books import Draft, exact_name, exactly, parse_report, quantity, table
+from ..books import Draft, exact_name, exactly, parse_report, quantity, table, without_lot
 from ..money import plain
 from .errors import DomainValidationError
 
@@ -31,17 +31,20 @@ def confirm(draft: Draft, questions: Sequence[Question]) -> None:
     draft.confirm(*(question.command for question in questions), judge=judge, also=also)
 
 
-def read_quantity(entry_id: str, meant: Decimal, asset: str) -> Question:
-    """Whether the first amount of a transaction is this, or what it says the account holds."""
+def read_quantity(entry_id: str, account_id: str, meant: Decimal, asset: str) -> Question:
+    """Whether a transaction says this about an account: what it holds, or else what moved."""
 
     def judge(answer: str) -> None:
         # Nothing is found if main.journal leaves the file out. Then the books refuse the change.
         for entry in parse_report(answer):
-            first = entry["tpostings"][0]
-            says = first["pbalanceassertion"]
-            figure = quantity(says["baamount"] if says else first["pamount"][0])
+            postings = entry["tpostings"]
+            posting = next((p for p in postings if p["pbalanceassertion"]), postings[0])
+            holds = posting["pbalanceassertion"]
+            said = holds["baamount"] if holds else posting["pamount"][0]
+            if without_lot(posting["paccount"]) != account_id:
+                raise renamed(account_id)
             # hledger's JSON stops at 10 decimals.
-            if abs(figure - meant) > Decimal("1e-9"):
+            if said["acommodity"] != asset or abs(quantity(said) - meant) > Decimal("1e-9"):
                 raise _misread(meant, asset)
 
     return Question(["print", f"tag:^id$=^{entry_id}$", "-O", "json"], judge)
@@ -77,6 +80,12 @@ def read_worth(answer: str, assets: Sequence[str], unit: str) -> dict[str, Decim
         for row in table(answer)
         if row["commodity"] in (unit, "")  # nothing has no unit
     }
+
+
+def renamed(account_id: str) -> DomainValidationError:
+    return DomainValidationError(
+        f"hledger reads {account_id} as another account in these books. Look for an `alias` line."
+    )
 
 
 def _misread(meant: Decimal, asset: str) -> DomainValidationError:

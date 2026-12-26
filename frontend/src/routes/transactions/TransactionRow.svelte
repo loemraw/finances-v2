@@ -2,7 +2,7 @@
 	import { onDestroy, tick } from 'svelte';
 	import { api, unwrap, type Schemas } from '$lib/api/client';
 	import { formatDate } from '$lib/format';
-	import { Button, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
+	import { Button, Notice, Reason, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
 	import {
 		categoryToChoose,
 		countParts,
@@ -17,7 +17,6 @@
 		type Transaction
 	} from './data';
 	import NewCategoryForm from './NewCategoryForm.svelte';
-	import Reason from './Reason.svelte';
 	import TransactionDetails from './TransactionDetails.svelte';
 	import { tellFailure } from './unsaved.svelte';
 
@@ -255,7 +254,7 @@
 {#if error}
 	<tr class="ui-table__more" data-transaction={id}>
 		<td colspan="6" data-fold="all">
-			<Notice tone="error"><Reason text={error} /></Notice>
+			<Notice tone="error"><Reason reason={error} /></Notice>
 		</td>
 	</tr>
 {/if}

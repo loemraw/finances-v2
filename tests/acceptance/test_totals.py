@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from .driver import ASSETS, Amounts, App, Folder, held, holding, number, optional, total
 
 CHECKING = "Assets:Ally Bank:Checking"
@@ -425,3 +427,229 @@ def test_an_account_below_another_counts_once(app: App, books: Folder) -> None:
     assert books.balance("Assets:Vault") == {"USD": Decimal(20)}
     assert books.balance("Assets:Vault:Box") == {"USD": Decimal(5)}
     assert total(app.get("/api/accounts")) == (Decimal(25), [])
+
+
+PLAIN = f"""\
+{ASSETS}
+account {CHECKING}  ; bank:Ally Bank
+account {SAVINGS}  ; bank:Ally Bank
+account {BROKERAGE}  ; bank:Vanguard
+account {DRAWER}
+account Equity:Start
+"""
+
+
+def adds_up(app: App) -> Decimal:
+    """Net worth, once the accounts, the banks and the assets are known to add up to it."""
+    overview = app.get("/api/accounts")
+    active = [a for a in overview["accounts"] if a["closed"] is None]
+    worth = number(overview["total"]["value"])
+
+    assert sum(number(a["total"]["value"]) for a in active) == worth
+    assert {b["bank"]: number(b["total"]["value"]) for b in overview["banks"]} == {
+        bank: sum(number(a["total"]["value"]) for a in active if a["bank"] == bank)
+        for bank in {a["bank"] for a in active}
+    }
+    assert sum(number(a["value"]) for a in overview["assets"]) == worth
+    for asset in overview["assets"]:
+        found = {a["id"]: held(a).get(asset["asset"]) for a in active}
+        assert {i: quantity for i, (quantity, _) in shares(asset).items()} == {
+            i: quantity for i, quantity in found.items() if quantity
+        }
+        assert sum(q for q, _ in shares(asset).values()) == number(asset["quantity"])
+        assert sum(v or 0 for _, v in shares(asset).values()) == number(asset["value"])
+    return worth
+
+
+def plain_accounts(
+    books: Folder, *, accounts: str = PLAIN, of_all: str = "", of_one: str = ""
+) -> None:
+    """Four accounts worth 1111, with tags on a transaction or on one of its postings."""
+    books.fill(
+        accounts=accounts,
+        prices=f"P {books.day(-9)} VTI 10 USD\n",
+        entries=f"""\
+{books.day(-9)} Start{of_all}
+    {CHECKING}  1 USD{of_one}
+    {SAVINGS}  10 USD
+    {BROKERAGE}  10 VTI
+    {DRAWER}  1000 USD
+    Equity:Start
+""",
+    )
+
+
+@pytest.mark.parametrize(
+    "tag", ["closed: x", "bank: Other", "bank:", "closed:, bank:-"]
+)
+def test_a_tag_in_a_transaction_says_nothing_about_an_account(
+    app: App, books: Folder, tag: str
+) -> None:
+    plain_accounts(books)
+    expected = app.get("/api/accounts")
+    assert adds_up(app) == Decimal(1111)
+
+    for place in ({"of_all": f"  ; {tag}"}, {"of_one": f"  ; {tag}"}):
+        plain_accounts(books, **place)
+        assert app.get("/api/accounts") == expected
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (f"{SAVINGS}  ; ", f"{SAVINGS}  ; Closed:2024-03-01, "),
+        (f"{SAVINGS}  ; ", f"{SAVINGS}  ; closed:, "),
+        (f"{SAVINGS}  ; bank:", f"{SAVINGS}  ; Bank:"),
+        (f"{BROKERAGE}  ; bank:Vanguard", f"{BROKERAGE}  ; bank:-"),
+        (f"{BROKERAGE}  ; bank:Vanguard", f"{BROKERAGE}  ; bank:"),
+    ],
+)
+def test_accounts_banks_and_assets_add_up_with_unusual_tags(
+    app: App, books: Folder, old: str, new: str
+) -> None:
+    assert PLAIN.count(old) == 1
+    plain_accounts(books, accounts=PLAIN.replace(old, new))
+
+    worth = adds_up(app)
+
+    is_closed = app.account(SAVINGS)["closed"] is not None
+    assert worth == (Decimal(1101) if is_closed else Decimal(1111))
+    if new.endswith("bank:-"):
+        # A bank with that name isn't the same as no bank.
+        banks = {b["bank"]: total(b)[0] for b in app.get("/api/accounts")["banks"]}
+        assert banks == {"Ally Bank": 11, "-": 100, None: 1000}
+
+
+def test_accounts_declared_in_another_file_add_up(app: App, books: Folder) -> None:
+    line = f"account {SAVINGS}  ; bank:Ally Bank\n"
+    for tags in ("bank:Ally Bank", "bank:Chase", "closed:2024-03-01, bank:Ally Bank"):
+        plain_accounts(books)
+        books.edit("accounts.journal", line, "")
+        books.append("prices.journal", f"account {SAVINGS}  ; {tags}\n")
+        books.check()
+        worth = adds_up(app)
+        is_closed = app.account(SAVINGS)["closed"] is not None
+        assert worth == (Decimal(1101) if is_closed else Decimal(1111))
+
+
+def test_an_amount_left_out_counts_for_every_asset_it_covers(
+    app: App, books: Folder
+) -> None:
+    plain_accounts(books)
+    books.append(
+        f"transactions/{books.day()[:4]}.journal",
+        f"""
+{books.day()} Moved
+    {CHECKING}  -5 USD
+    {CHECKING}  -3 VTI
+    {CHECKING}  -2 BTC
+    {RETIREMENT}
+""",
+    )
+    books.append("accounts.journal", f"account {RETIREMENT}  ; bank:Vanguard\n")
+    books.append("prices.journal", f"P {books.day(-9)} BTC 1000 USD\n")
+
+    moved = exact({"USD": "5", "VTI": "3", "BTC": "2"})
+    account = app.account(RETIREMENT)
+    assert held(account) == moved == books.balance(RETIREMENT)
+    assert total(account) == (Decimal(2035), [])  # 5 + 3 * 10 + 2 * 1000
+    assert account["updated"] == books.day()
+    assert adds_up(app) == Decimal(1111)
+    for asset, quantity in moved.items():
+        [entry] = app.register(RETIREMENT, asset)["entries"]
+        assert number(entry["change"]) == number(entry["balance"]) == quantity
+
+
+@pytest.mark.parametrize("priced", [True, False])
+def test_shares_bought_with_a_price_next_to_them_count_like_others(
+    app: App, books: Folder, *, priced: bool
+) -> None:
+    books.fill(
+        accounts=PLAIN,
+        prices=f"P {books.day(-9)} VTI 200 USD\n" if priced else "",
+        entries=f"""\
+{books.day(-9)} Bought
+    {BROKERAGE}  10 VTI {{100 USD}}
+    Equity:Start
+
+{books.day(-8)} Given
+    {BROKERAGE}  3 VTI
+    Equity:Start
+""",
+    )
+
+    def holds(quantity: int) -> None:
+        overview = app.get("/api/accounts")
+        [account] = [a for a in overview["accounts"] if a["id"] == BROKERAGE]
+        assert held(account) == {"VTI": Decimal(quantity)} == books.balance(BROKERAGE)
+        worth = (Decimal(quantity * 200), []) if priced else (None, ["VTI"])
+        assert total(account) == worth
+        [vti] = overview["assets"]
+        assert number(vti["quantity"]) == quantity
+        assert optional(vti["value"]) == worth[0]
+        entries = app.register(BROKERAGE, "VTI")["entries"]
+        assert number(entries[0]["balance"]) == quantity
+        assert sum(number(entry["change"]) for entry in entries) == quantity
+
+    holds(13)
+    app.update(BROKERAGE, asset="VTI", quantity="20")
+    holds(20)
+
+
+@pytest.mark.parametrize(
+    "line", ['commodity ""', "commodity 1,000.00", "account  ; no name", "account"]
+)
+def test_a_declaration_without_a_name_breaks_nothing(
+    app: App, books: Folder, line: str
+) -> None:
+    plain_accounts(books)
+    app.send("PATCH", "/api/account", {"last4": "1"}, id=SAVINGS)
+    change = app.changes()[0]["id"]
+    [entry] = app.register(CHECKING, "USD")["entries"]
+    books.append("accounts.journal", f"{line}\n")
+
+    # Either hledger refuses the books and the app says so, or everything still works.
+    problem = app.get("/api/book")["problem"]
+
+    def asked(method: str, path: str, body: Any = None, **params: Any) -> None:
+        response = app.client.request(method, path, json=body, params=params)
+        assert response.status_code < 500, f"{method} {path}: {response.text}"
+        assert response.is_success or problem, f"{method} {path}: {response.text}"
+
+    asked("GET", "/api/accounts")
+    asked("GET", "/api/account", id=SAVINGS)
+    asked("GET", "/api/account/register", id=CHECKING, asset="USD")
+    asked("GET", f"/api/entries/{entry['id']}")
+    asked("GET", "/api/history")
+    if problem is None:
+        assert adds_up(app) == Decimal(1111)
+    update = {"asset": "VTI", "quantity": "2", "price": "20", "date": books.day()}
+    asked("POST", "/api/account/updates", update, id=SAVINGS)
+    asked("POST", "/api/account/updates", {**update, "asset": "New"}, id=SAVINGS)
+    asked("POST", "/api/accounts", {"name": "New", "bank": "Chase", "kind": "other"})
+    asked("PATCH", "/api/account", {"name": "Pot"}, id=CHECKING)
+    asked("POST", f"/api/history/{change}/undo", {})
+    if problem is None:
+        assert adds_up(app) == 1111 + 100 + 2 * 20 * 2
+
+
+def test_an_amount_that_is_only_a_number_is_a_problem_with_the_books(
+    app: App, books: Folder
+) -> None:
+    plain_accounts(books, accounts=f'{PLAIN}commodity ""\n')
+    books.append(
+        f"transactions/{books.day()[:4]}.journal",
+        f"\n{books.day()} No asset\n    {DRAWER}  5\n    Equity:Start\n",
+    )
+    books.check()  # hledger doesn't mind
+
+    assert app.get("/api/book")["problem"]
+    assert app.client.get("/api/history").is_success
+    for path, params in (
+        ("/api/accounts", {}),
+        ("/api/account", {"id": DRAWER}),
+        ("/api/account/register", {"id": DRAWER, "asset": "USD"}),
+    ):
+        assert app.client.get(path, params=params).status_code in (200, 422)
+    body = {"asset": "USD", "quantity": "1", "date": books.day()}
+    app.refused("POST", "/api/account/updates", body, status=422, id=SAVINGS)

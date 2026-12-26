@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 
-from ..books import Books, Draft, Names, posted_accounts
+from ..books import Books, Draft, Names, posted_accounts, without_lot
 from ..money import plain
 from ..schemas import (
     EntryOut,
@@ -17,10 +17,10 @@ from ..schemas import (
 )
 from .accounts import checked
 from .errors import ConflictError, DomainValidationError
-from .overview import main_asset
+from .overview import is_owned, main_asset
 from .register import read_entry
 from .search import TO_REVIEW, search_terms
-from .transactions import categories_among, is_owned, read_transaction, transaction_commands
+from .transactions import categories_among, read_transaction, transaction_commands
 
 _MARKS = {Review.TO_REVIEW: "!", Review.REVIEWED: "*", None: ""}
 _ROOT_RE = re.compile("^(Income|Expenses):")
@@ -93,8 +93,9 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
         text = draft.unchanged(entry_id, body.expected).text
         payee = _titled(text)
         names = draft.names()
-        accounts = posted_accounts(text)
+        meant: list[str] | None = None  # its accounts, if one of them changes
         if has_category:
+            accounts = posted_accounts(text)
             old = _only_category(accounts)
             category = (
                 _known_category(names, body.category)
@@ -103,7 +104,7 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
             )
             draft.declare_account(category)
             draft.set_account(entry_id, old, category)
-            accounts = [category if name == old else name for name in accounts]
+            meant = [category if name == old else without_lot(name) for name in accounts]
             draft.message = f"Put {payee} in {_shown(category)}"
         if "review" in given:
             draft.set_mark([entry_id], _MARKS[body.review])
@@ -115,11 +116,13 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
             }[body.review]
 
         def is_as_meant(found: TransactionOut) -> bool:
-            # A posting that takes what's left over is listed once for each asset.
+            if "review" in given and found.review != body.review:
+                return False
+            # A posting that takes what's left over is listed once for each asset. And hledger adds
+            # one for what a sale gained if none is written, so without a new category they may
+            # differ from the text.
             posted = [posting.account for posting in found.postings]
-            return _in_turn(posted) == _in_turn(accounts) and (
-                "review" not in given or found.review == body.review
-            )
+            return meant is None or _in_turn(posted) == _in_turn(meant)
 
         changed = _confirm(draft, names.assets, entry_id, is_as_meant)
     return changed[0]
@@ -129,7 +132,9 @@ def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> E
     with books.write("Edit a transaction") as draft:
         draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
         draft.replace(entry_id, text, expected=expected)
-    return read_entry(books, entry_id)
+        # Read before the save counts, because nothing may fail after that.
+        entry = read_entry(draft, entry_id)
+    return entry
 
 
 def review_all(books: Books, *, q: str, count: int) -> None:
@@ -178,7 +183,7 @@ def _confirm(
 def _only_category(accounts: Sequence[str]) -> str:
     others = [name for name in accounts if not is_owned(name)]
     if not others:
-        raise DomainValidationError("This only moves between your own accounts, so it has none.")
+        raise DomainValidationError("Its text has no category to change, only your own accounts.")
     if len(others) > 1:
         raise DomainValidationError(
             "This is split into several parts. Change their categories in its text."

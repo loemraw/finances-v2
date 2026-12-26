@@ -1,6 +1,6 @@
 import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import { loadProblem, type Book, type Fetch } from '$lib/books/book';
-import { formatAmount, formatChange, formatList, formatRecentDate } from '$lib/format';
+import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import type { KeyValueItem, SelectGroup } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
 import { withBook, type Failed, type Ready } from '../accounts/pages';
@@ -195,7 +195,7 @@ export function describeChange({ kind, change, postings }: Transaction): string[
 	return change.map(({ quantity, asset }) => formatChange(quantity, asset));
 }
 
-const write = ({ quantity, asset }: Amount) => formatAmount(quantity, asset);
+const write = ({ quantity, asset }: Amount) => `${formatQuantity(quantity, asset)} ${asset}`;
 
 /** Every part with its exact amount, and what was paid for it. */
 export function describeParts({ postings }: Transaction, names: Names): KeyValueItem[] {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import { reasonFor, type Schemas } from '$lib/api/client';
-	import { formatAmount, formatRecentDate } from '$lib/format';
+	import { formatQuantity, formatRecentDate } from '$lib/format';
 	import { dayOf, isPastOrToday, today } from '$lib/input';
 	import { Button, focusFirstInvalid, Notice, SelectField, TextField } from '$lib/ui';
 	import AccountFields from '../accounts/AccountFields.svelte';
@@ -92,7 +92,8 @@
 								/>
 							{/if}
 							<span class="ui-rows__figure">
-								{formatAmount(at.balance.quantity, at.balance.asset)}
+								{formatQuantity(at.balance.quantity, at.balance.asset)}
+								{at.balance.asset}
 								<span class="ui-rows__note">{formatRecentDate(at.balance_date)}</span>
 							</span>
 						</div>

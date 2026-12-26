@@ -2,7 +2,7 @@
 	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { formatDate, formatQuantity } from '$lib/format';
-	import { Button, LoadProblem, Notice, SelectField, Table } from '$lib/ui';
+	import { Button, focusLost, LoadProblem, Notice, Reason, SelectField, Table } from '$lib/ui';
 	import type { Account, RegisterEntry } from './data';
 	import type { HoldingHistory } from './pages';
 
@@ -97,8 +97,9 @@
 			if (isGone) {
 				return;
 			}
-			confirmingId = null;
+			// The question stays until the page has changed, and goes with its entry.
 			await ondeleted(entry);
+			confirmingId = null;
 			section?.querySelector<HTMLElement>('h2')?.focus();
 		} catch (err) {
 			deleteError = reasonFor(err);
@@ -112,12 +113,16 @@
 	async function showOlder() {
 		loadingOlder = true;
 		olderError = null;
+		const count = entries?.length ?? 0;
 		try {
 			await onolder();
 		} catch (err) {
 			olderError = reasonFor(err);
 		}
 		loadingOlder = false;
+		if (history.next === null) {
+			await focusLost(() => section?.querySelectorAll<HTMLElement>('[data-entry]')[count]);
+		}
 	}
 
 	onDestroy(() => {
@@ -157,21 +162,23 @@
 				<tr>
 					<th scope="col" data-fold="hide">Date</th>
 					<th scope="col" data-fold="main">Description</th>
-					<th scope="col" class="ui-table__number" data-fold="hide">Change</th>
-					<th scope="col" class="ui-table__number" data-fold="figure">Balance</th>
+					<th scope="col" class="ui-table__number" data-fold="figure">Change</th>
+					<th scope="col" class="ui-table__number" data-fold="hide">Balance</th>
 					<td data-fold="hide"></td>
 				</tr>
 			</thead>
 			<tbody>
 				{#each entries as entry, index (entry.id)}
 					{@const date = formatDate(entry.date)}
-					<tr>
+					<tr tabindex="-1" data-entry>
 						<td data-fold="detail">{date}</td>
 						<td data-fold="main">{entry.description}</td>
-						<td class="ui-table__number ui-table__change" data-fold="detail">
-							{formatQuantity(entry.change)}
+						<td class="ui-table__number" data-fold="figure">
+							{formatQuantity(entry.change, history.asset)}
 						</td>
-						<td class="ui-table__number" data-fold="figure">{formatQuantity(entry.balance)}</td>
+						<td class="ui-table__number ui-table__balance" data-fold="detail">
+							{formatQuantity(entry.balance, history.asset)}
+						</td>
 						<td class="ui-table__action" data-fold="action">
 							{#if entry.is_update && !isArchived}
 								<Button
@@ -196,16 +203,17 @@
 									data-confirm
 								>
 									<p id="confirm-{entry.id}">
-										Delete the entry of {formatQuantity(entry.balance)}
+										Delete the entry of {formatQuantity(entry.balance, history.asset)}
 										{history.asset} for {date}?
 										{#if index === 0}
 											It is the current quantity, which goes back to {formatQuantity(
-												entries[1]?.balance ?? '0'
+												entries[1]?.balance ?? '0',
+												history.asset
 											)}.
 										{/if}
 									</p>
 									{#if deleteError}
-										<Notice tone="error">{deleteError}</Notice>
+										<Notice tone="error"><Reason reason={deleteError} /></Notice>
 									{/if}
 									<div class="ui-form__actions">
 										<Button disabled={busy && !deleting} onclick={() => remove(entry)}
@@ -221,7 +229,7 @@
 			</tbody>
 		</Table>
 		{#if olderError}
-			<Notice tone="error">{olderError}</Notice>
+			<Notice tone="error"><Reason reason={olderError} /></Notice>
 		{/if}
 		{#if history.next !== null}
 			<div class="ui-table-footer">

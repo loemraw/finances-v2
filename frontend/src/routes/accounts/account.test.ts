@@ -479,7 +479,7 @@ describe('updating a holding', () => {
 			expect(quantitiesSent()).toEqual([sent]);
 			await waitFor(async () => {
 				const row = textOf(rowOf(await holdingsTable(), 'USD'));
-				expectAmount(row, sent.replace('-', '\u2212'));
+				expectAmount(row, `${sent.replace('-', '\u2212')}.00`);
 			});
 		}
 	);

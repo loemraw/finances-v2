@@ -3,7 +3,6 @@
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import {
-		formatAmount,
 		formatDate,
 		formatList,
 		formatMoney,
@@ -12,7 +11,7 @@
 		formatRecentDate
 	} from '$lib/format';
 	import { accountAddress, accountSearch, searchAddress } from '$lib/navigation';
-	import { Button, Figure, LinkButton, Notice, PageHeader, Table } from '$lib/ui';
+	import { Button, Figure, LinkButton, Notice, PageHeader, Reason, Table } from '$lib/ui';
 	import AddHoldingForm from './AddHoldingForm.svelte';
 	import {
 		assetName,
@@ -282,13 +281,6 @@
 	}
 
 	async function finishDelete(entry: RegisterEntry) {
-		// An open form would still show the figure from before.
-		openForm = null;
-		const { history } = loaded;
-		if (history?.entries) {
-			const entries = history.entries.filter((e) => e.id !== entry.id);
-			loaded = { ...loaded, history: { ...history, entries } };
-		}
 		const date = formatDate(entry.date);
 		const result: Status = {
 			at: 'history',
@@ -296,6 +288,13 @@
 			stale: `Saved. The entry for ${date} was deleted, but the page couldn't refresh.`
 		};
 		await report(result);
+		// An open form would still show the figure from before.
+		openForm = null;
+		const { history } = loaded;
+		if (isStale && history?.entries) {
+			const entries = history.entries.filter((e) => e.id !== entry.id);
+			loaded = { ...loaded, history: { ...history, entries } };
+		}
 		if (account.holdings.length === 0) {
 			// The history went away with the last entry.
 			status = { ...result, at: 'holdings' };
@@ -391,7 +390,7 @@
 				</div>
 			</Notice>
 			{#if actionError}
-				<Notice tone="error">{actionError}</Notice>
+				<Notice tone="error"><Reason reason={actionError} /></Notice>
 			{/if}
 		</div>
 	{/if}
@@ -419,9 +418,8 @@
 			<Notice>
 				<div class="ui-stack ui-stack--sm">
 					<p>
-						The bank has {formatAmount(said.balance.quantity, said.balance.asset)} as of {formatRecentDate(
-							said.date
-						)}
+						The bank has {formatQuantity(said.balance.quantity, said.balance.asset)}
+						{said.balance.asset} as of {formatRecentDate(said.date)}
 					</p>
 					<div>
 						<Button disabled={busy || isStale} onclick={() => openSaid(said)}>Record it</Button>
@@ -466,7 +464,7 @@
 							data-fold={main === null ? 'figure' : 'detail'}
 							data-unit={name === asset ? undefined : asset}
 						>
-							{formatQuantity(quantity)}
+							{formatQuantity(quantity, asset)}
 						</td>
 						{#if main !== null}
 							{#if price !== null}
