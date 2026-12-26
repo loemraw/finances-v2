@@ -242,7 +242,7 @@ class _Reports:
             commands |= {name: [*c, f"--value=end,{self.main}"] for name, c in worth.items()}
         for day in {account.day for account in self._bank_says.values()} - {str(today)}:
             end = str(date.fromisoformat(day) + timedelta(days=1))
-            commands[f"holdings on {day}"] = [*balance, "--pivot", "acct:cur", OWNED, "-e", end]
+            commands[f"had on {day}"] = [*balance, "--flat", OWNED, "-e", end]
         one_of_each = [f'  {_ONE_OF}:{number}  1 "{s}"' for number, s in enumerate(symbols)]
         also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
         answers = books.outputs(*commands.values(), also=also)
@@ -250,7 +250,7 @@ class _Reports:
 
     def amounts(self, report: str) -> dict[str, Decimal]:
         """The amounts of a report. Of values, only what could be given in the main asset."""
-        is_valued = not report.startswith(("holdings", "assets"))
+        is_valued = report not in ("holdings", "assets")
         return {
             row["account"]: Decimal(row["balance"])
             for row in table(self._said.get(report, ""))
@@ -322,8 +322,10 @@ class _Reports:
         asset = said.asset if said.asset in found or not found else found[0]
         # Something may have happened since the day that the bank speaks of.
         had = [self._quantities[identity.id].get(asset)]
-        if (on_that_day := f"holdings on {said.day}") in self._said:
-            had.append(self.amounts(on_that_day).get(f"{identity.id}:{asset}"))
+        if (on_that_day := f"had on {said.day}") in self._said:
+            rows = table(self._said[on_that_day])
+            same = (r for r in rows if (r["account"], r["commodity"]) == (identity.id, asset))
+            had.append(sum((Decimal(row["balance"]) for row in same), Decimal(0)))
         return BankSaysOut(
             balance=AmountOut(asset=asset, quantity=plain(balance)),
             date=said.day,

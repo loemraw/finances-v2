@@ -23,8 +23,17 @@ from . import simplefin
 from .bank_answers import Answer
 from .bank_books import Choice, Counts, bring_in, try_out
 from .connections import Connection, Connections, Kept, KeptAccount, Problem
-from .errors import ConflictError, DomainError, DomainValidationError, NotFoundError
+from .errors import (
+    ConflictError,
+    DomainError,
+    DomainValidationError,
+    NotFoundError,
+    ServiceUnavailableError,
+)
 from .overview import BanksSaid
+
+# What accounts.journal says about each account.
+type TagsOf = Mapping[str, Mapping[str, str]]
 
 
 class Banks:
@@ -50,14 +59,16 @@ class Banks:
         )
 
     def connect(self, books: Books, token: str) -> ConnectionOut:
+        tags_of = books.accounts()
         connection_id = self._connections.add(self._claim(token))
         with self._connections.using(connection_id) as connection:
-            return self._look(books, connection)
+            return self._look(connection, tags_of)
 
     def use_new_token(self, books: Books, connection_id: str, token: str) -> ConnectionOut:
         with self._connections.using(connection_id) as connection:
+            tags_of = books.accounts()
             connection.store_access(self._claim(token))
-            return self._look(books, connection)
+            return self._look(connection, tags_of)
 
     def disconnect(self, connection_id: str) -> None:
         with self._connections.using(connection_id) as connection:
@@ -80,19 +91,19 @@ class Banks:
         self._connections.make_sure_it_can_store()
         return simplefin.claim(address, base_url=self._base_url)
 
-    def _look(self, books: Books, connection: Connection) -> ConnectionOut:
+    def _look(self, connection: Connection, tags_of: TagsOf) -> ConnectionOut:
         """What a new access leads to. It's stored by now, so a failure is only a problem."""
         connection.kept.problem = None
         try:
-            answer = self._ask(books, connection, {})
+            answer = self._ask(connection, tags_of, {})
         except simplefin.AccessEndedError as exc:
             connection.kept.problem = exc.problem
         except DomainError as exc:
             connection.kept.problem = Problem(message=str(exc))
         else:
             _remember(connection, answer)
-        connection.save()
-        return _shown(connection.id, connection.kept, books.accounts())
+        _save_after(connection)
+        return _shown(connection.id, connection.kept, tags_of)
 
     def _sync(
         self, books: Books, connection: Connection, since: date | None, choices: Sequence[Choice]
@@ -102,9 +113,10 @@ class Banks:
         prefix = _prefix(connection.id)
         starts = try_out(books, prefix, since, choices)
         counts = Counts()
+        tags_of: TagsOf = books.accounts()
         try:
             answer = self._ask(
-                books, connection, {ref.removeprefix(prefix): day for ref, day in starts.items()}
+                connection, tags_of, {ref.removeprefix(prefix): day for ref, day in starts.items()}
             )
         except simplefin.AccessEndedError as exc:
             connection.kept.problem = exc.problem
@@ -112,20 +124,21 @@ class Banks:
             accounts = {f"{prefix}{key}": account for key, account in answer.accounts.items()}
             with books.write("Sync SimpleFIN") as draft:
                 counts = bring_in(draft, prefix, accounts, starts, since, choices)
+                tags_of = draft.accounts()
             _remember(connection, answer)
             if answer.problem is None or answer.problem.url is None:
                 connection.kept.synced = datetime.now(UTC)
-        connection.save()
+        _save_after(connection)
         return SyncOut(
             added=counts.added,
             moves=counts.moves,
             balances=len(counts.balances),
-            connection=_shown(connection.id, connection.kept, books.accounts()),
+            connection=_shown(connection.id, connection.kept, tags_of),
         )
 
-    def _ask(self, books: Books, connection: Connection, starts: Mapping[str, date]) -> Answer:
+    def _ask(self, connection: Connection, tags_of: TagsOf, starts: Mapping[str, date]) -> Answer:
         prefix = _prefix(connection.id)
-        linked = {tags.get("synced", "") for tags in books.accounts().values()}
+        linked = {tags.get("synced", "") for tags in tags_of.values()}
         known = {ref.removeprefix(prefix) for ref in linked if ref.startswith(prefix)}
         return simplefin.fetch(
             connection.access(),
@@ -159,6 +172,14 @@ class Banks:
 def _prefix(connection_id: str) -> str:
     """How the `synced:` tags of a connection's accounts start."""
     return f"simplefin/{connection_id}/"
+
+
+def _save_after(connection: Connection) -> None:
+    """Save what's known, after what was asked for is done. It mustn't look as if it wasn't."""
+    try:
+        connection.save()
+    except ServiceUnavailableError as exc:
+        connection.kept.problem = Problem(message=str(exc))
 
 
 def _refuse_impossible(since: date) -> None:
@@ -212,9 +233,7 @@ def _remember(connection: Connection, answer: Answer) -> None:
             kept.accounts[key] = before[key].model_copy(update=gone)
 
 
-def _shown(
-    connection_id: str, kept: Kept, tags_of: Mapping[str, Mapping[str, str]]
-) -> ConnectionOut:
+def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
     here = {tags["synced"]: name for name, tags in tags_of.items() if tags.get("synced")}
     accounts = []
     for key, account in kept.accounts.items():
