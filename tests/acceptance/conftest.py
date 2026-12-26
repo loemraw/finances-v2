@@ -10,7 +10,7 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,6 +39,9 @@ class LiveStack:
     plaid_url: str
     log_path: Path
     books: Folder
+    workdir: Path  # everything the app and the stand-ins for the banks keep
+    connections: Path  # where the app keeps its access to banks
+    restart: Callable[[], None]
 
     def client(self) -> httpx.Client:
         return httpx.Client(base_url=self.app_url, timeout=30.0)
@@ -105,8 +108,9 @@ def run_live_stack(
     time_zone = _time_zone()
 
     # In a fixed place, so that CI can upload the logs of a failed run.
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / log_filename
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.unlink(missing_ok=True)
 
     simplefin_server = simplefin.make_server("127.0.0.1", 0, workdir / "simplefin.json")
     plaid_server = plaid.make_server("127.0.0.1", 0, workdir / "plaid.json")
@@ -126,6 +130,7 @@ def run_live_stack(
         "TZ": time_zone,
         "CORS_ORIGINS": TRUSTED_ORIGIN,
         "WEB_DIR": str(FRONTEND_BUILD),
+        "CONNECTIONS_DIR": str(workdir / "connections"),
         "SIMPLEFIN_BASE_URL": simplefin_url,
         "PLAID_BASE_URL": plaid_url,
         "PLAID_CLIENT_ID_FILE": _secret_file(
@@ -140,31 +145,46 @@ def run_live_stack(
     env.pop("PLAID_REDIRECT_URI", None)
     env.pop("DATABASE_URL", None)
 
-    with log_path.open("wb") as log:
-        process = subprocess.Popen(
-            ["uv", "run", "--project", str(BACKEND_DIR), "uvicorn", "app.main:app"]
-            + ["--host", "127.0.0.1", "--port", str(port)],
-            cwd=BACKEND_DIR,
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
-    try:
-        app_url = f"http://127.0.0.1:{port}"
+    app_url = f"http://127.0.0.1:{port}"
+    running: list[subprocess.Popen[bytes]] = []
+
+    def stop() -> None:
+        while running:
+            process = running.pop()
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+    def restart() -> None:
+        stop()
+        with log_path.open("ab") as log:
+            process = subprocess.Popen(
+                ["uv", "run", "--project", str(BACKEND_DIR), "uvicorn", "app.main:app"]
+                + ["--host", "127.0.0.1", "--port", str(port)],
+                cwd=BACKEND_DIR,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        running.append(process)
         _wait_ready(f"{app_url}/api/health", process, log_path)
+
+    try:
+        restart()
         yield LiveStack(
             app_url=app_url,
             simplefin_url=simplefin_url,
             plaid_url=plaid_url,
             log_path=log_path,
             books=Folder(books, program, time_zone),
+            workdir=workdir,
+            connections=workdir / "connections",
+            restart=restart,
         )
     finally:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        stop()
         for server in servers:
             server.shutdown()
             server.server_close()

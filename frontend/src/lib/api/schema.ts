@@ -159,6 +159,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Connections */
+        get: operations["list_connections_api_connections_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/simplefin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Connect Simplefin */
+        post: operations["connect_simplefin_api_connections_simplefin_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Disconnect */
+        delete: operations["disconnect_api_connections__connection_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{connection_id}/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bring In Accounts */
+        post: operations["bring_in_accounts_api_connections__connection_id__accounts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{connection_id}/accounts/{account_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Say Owed */
+        put: operations["say_owed_api_connections__connection_id__accounts__account_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{connection_id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync Connection */
+        post: operations["sync_connection_api_connections__connection_id__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/{connection_id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Use New Token */
+        put: operations["use_new_token_api_connections__connection_id__token_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries/{entry_id}": {
         parameters: {
             query?: never;
@@ -281,6 +400,23 @@ export interface paths {
         patch: operations["change_transaction_api_transactions__entry_id__patch"];
         trace?: never;
     };
+    "/api/transactions/{entry_id}/apart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Take Apart */
+        post: operations["take_apart_api_transactions__entry_id__apart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -299,6 +435,8 @@ export interface components {
         AccountOut: {
             /** Bank */
             bank: string | null;
+            bank_problem: components["schemas"]["ProblemOut"] | null;
+            bank_says: components["schemas"]["BankSaysOut"] | null;
             /** Budget Under */
             budget_under: string | null;
             /** Closed */
@@ -390,6 +528,61 @@ export interface components {
             /** Value */
             value: string | null;
         };
+        /**
+         * BankAccountIn
+         * @description An account at the bank to bring in: as a new one, or into one that's already here.
+         */
+        BankAccountIn: {
+            /** Account */
+            account?: string | null;
+            /** Id */
+            id: string;
+            new?: components["schemas"]["AccountCreateIn"] | null;
+            /** Owed */
+            owed?: boolean | null;
+        };
+        /** BankAccountOut */
+        BankAccountOut: {
+            /** Account */
+            account: string | null;
+            /** Asks Owed */
+            asks_owed: boolean;
+            balance: components["schemas"]["AmountOut"] | null;
+            /** Balance Date */
+            balance_date: string | null;
+            /** Bank */
+            bank: string;
+            /** Holdings */
+            holdings: number;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Owed */
+            owed: boolean | null;
+            problem: components["schemas"]["ProblemOut"] | null;
+        };
+        /** BankAccountsIn */
+        BankAccountsIn: {
+            /** Accounts */
+            accounts: components["schemas"]["BankAccountIn"][];
+            /**
+             * Since
+             * Format: date
+             */
+            since: string;
+        };
+        /**
+         * BankSaysOut
+         * @description What the bank of a synced account last said that it has, with the sign it has here.
+         */
+        BankSaysOut: {
+            balance: components["schemas"]["AmountOut"];
+            /** Date */
+            date: string;
+            /** Differs */
+            differs: boolean;
+        };
         /** BankTotalOut */
         BankTotalOut: {
             /** Bank */
@@ -456,6 +649,28 @@ export interface components {
             /** Undone */
             undone: boolean;
         };
+        /** ConnectionOut */
+        ConnectionOut: {
+            /** Accounts */
+            accounts: components["schemas"]["BankAccountOut"][];
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            problem: components["schemas"]["ProblemOut"] | null;
+            /**
+             * Provider
+             * @constant
+             */
+            provider: "simplefin";
+            /** Synced */
+            synced: string | null;
+        };
+        /** ConnectionsOut */
+        ConnectionsOut: {
+            /** Connections */
+            connections: components["schemas"]["ConnectionOut"][];
+        };
         /** EntryDeleteIn */
         EntryDeleteIn: {
             /** Expected */
@@ -469,6 +684,8 @@ export interface components {
             id: string;
             /** Line */
             line: number;
+            /** Recognized Move */
+            recognized_move: boolean;
             /** Text */
             text: string;
         };
@@ -569,6 +786,11 @@ export interface components {
             /** Symbol */
             symbol: string;
         };
+        /** OwedIn */
+        OwedIn: {
+            /** Owed */
+            owed: boolean;
+        };
         /** PartOut */
         PartOut: {
             actual: components["schemas"]["TotalOut"];
@@ -586,6 +808,13 @@ export interface components {
             cost: components["schemas"]["AmountOut"] | null;
             /** Note */
             note: string | null;
+        };
+        /** ProblemOut */
+        ProblemOut: {
+            /** Message */
+            message: string;
+            /** Url */
+            url: string | null;
         };
         /** RegisterEntryOut */
         RegisterEntryOut: {
@@ -622,6 +851,16 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** SyncOut */
+        SyncOut: {
+            /** Added */
+            added: number;
+            /** Balances */
+            balances: number;
+            connection: components["schemas"]["ConnectionOut"];
+            /** Moves */
+            moves: number;
+        };
         /**
          * TargetIn
          * @description The amount is in the target's asset, or in the main one if there's no target yet.
@@ -645,6 +884,11 @@ export interface components {
             /** Only Month */
             only_month: boolean;
             value: components["schemas"]["TotalOut"];
+        };
+        /** TokenIn */
+        TokenIn: {
+            /** Token */
+            token: string;
         };
         /**
          * TotalOut
@@ -1090,6 +1334,225 @@ export interface operations {
             };
         };
     };
+    list_connections_api_connections_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionsOut"];
+                };
+            };
+        };
+    };
+    connect_simplefin_api_connections_simplefin_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_api_connections__connection_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bring_in_accounts_api_connections__connection_id__accounts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankAccountsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    say_owed_api_connections__connection_id__accounts__account_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwedIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_connection_api_connections__connection_id__sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    use_new_token_api_connections__connection_id__token_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_entry_api_entries__entry_id__get: {
         parameters: {
             query?: never;
@@ -1393,6 +1856,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TransactionOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    take_apart_api_transactions__entry_id__apart_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

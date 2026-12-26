@@ -223,6 +223,7 @@ def stack_env(profile: str, *, mode: str) -> dict[str, str]:
         {
             "PYTHONPATH": str(ROOT),
             "BOOKS_DIR": str((pdir / "books").resolve()),
+            "CONNECTIONS_DIR": str((pdir / "connections").resolve()),
             "FERNET_KEY_FILE": str(key_path),
             "SIMPLEFIN_BASE_URL": f"http://127.0.0.1:{ports['simplefin_port']}",
             "PLAID_BASE_URL": f"http://127.0.0.1:{ports['plaid_port']}",
@@ -514,6 +515,7 @@ def print_addresses(profile: str, default_mode: str) -> None:
     print(f"App origin:     http://127.0.0.1:{app_port(ports, mode)}")
     print(f"API health:     http://127.0.0.1:{ports['backend_port']}/api/health")
     print(f"SimpleFIN fake: http://127.0.0.1:{ports['simplefin_port']}")
+    print(f"Setup tokens:   http://127.0.0.1:{ports['simplefin_port']}/simplefin/create")
     print(f"Plaid fake:     http://127.0.0.1:{ports['plaid_port']}")
     print(f"State dir:      {profile_dir(profile)}")
 

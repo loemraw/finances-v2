@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -132,7 +133,7 @@ class Folder:
         """(date, asset, price, in what)"""
         found = set()
         for line in self.hledger("prices").splitlines():
-            _, day, asset, price, unit = line.split()
+            _, day, asset, price, unit = shlex.split(line)
             found.add((day, asset, Decimal(price.replace(",", "")), unit))
         return found
 
@@ -257,17 +258,18 @@ class App:
         return count
 
     def undo(self, change_id: str) -> None:
-        self._without_content("POST", f"/api/history/{change_id}/undo", {})
+        self.without_content("POST", f"/api/history/{change_id}/undo", {})
 
     def delete(self, entry_id: str, *, expected: str) -> None:
         body = {"expected": expected}
-        self._without_content("DELETE", f"/api/entries/{entry_id}", body)
+        self.without_content("DELETE", f"/api/entries/{entry_id}", body)
 
     def review_all(self, q: str, version: str) -> None:
         body = {"q": q, "version": version}
-        self._without_content("POST", "/api/transactions/review", body)
+        self.without_content("POST", "/api/transactions/review", body)
 
-    def _without_content(self, method: str, path: str, body: Any) -> None:
+    def without_content(self, method: str, path: str, body: Any) -> None:
+        """A write that must work and has nothing to say."""
         response = self.client.request(method, path, json=body)
         assert response.status_code == 204, (
             f"{method} {path}: {response.status_code} {response.text}"

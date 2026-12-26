@@ -8,6 +8,7 @@ import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
 import { FakeBudget } from '../../budgets/testing/fake-budget';
 import Host from './Host.svelte';
+import { FakeBanks } from '../../banks/testing/fake-banks';
 
 /**
  * Renders the real pages with only HTTP and SvelteKit's own modules faked.
@@ -51,6 +52,9 @@ export let budget = new FakeBudget(backend);
 
 /** The address of the page that is open. */
 export const address = () => kit.normal(kit.page.url);
+
+/** The banks that are connected, and SimpleFIN behind them. */
+export let banks = new FakeBanks(backend);
 
 /** The address of an account's page, or of one below it such as `/edit`. */
 export function pathTo(account: StoredAccount | string, below = ''): string {
@@ -108,6 +112,7 @@ beforeEach(() => {
 	shown = null;
 	loading = false;
 	layouts = new Map();
+	banks = new FakeBanks(backend);
 	clearUnsaved(); // stays from page to page in an open tab, and each test starts a new one
 });
 
@@ -370,7 +375,7 @@ export async function findAlertAsWritten(words: string): Promise<void> {
 export function statusText(): string {
 	return screen
 		.queryAllByRole('status')
-		.map((status) => status.textContent)
+		.map((status) => status.textContent.replace(/\s+/g, ' ')) // as a browser shows it
 		.join('\n');
 }
 

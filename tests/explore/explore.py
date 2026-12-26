@@ -57,7 +57,8 @@ def _post_fake(url: str, payload: dict) -> dict:
 
 async def _step_provider(provider: str, env_var: str, default_url: str, session, arguments: list[str]) -> None:
     if not arguments:
-        raise StepFailed(f"Usage: {provider} fail 401|500|network|none | {provider} reset")
+        extra = " | simplefin token (types a new one)" if provider == "simplefin" else ""
+        raise StepFailed(f"Usage: {provider} fail 401|500|network|none | {provider} reset{extra}")
     base = os.environ.get(env_var, default_url).rstrip("/")
     action = arguments[0]
     if action == "reset":
@@ -73,6 +74,11 @@ async def _step_provider(provider: str, env_var: str, default_url: str, session,
 
 
 async def step_simplefin(session, arguments: list[str]) -> None:
+    if arguments == ["token"]:
+        base = os.environ.get("SIMPLEFIN_FAKE_URL", "http://127.0.0.1:9191").rstrip("/")
+        token = _post_fake(f"{base}/_control/token", {})["token"]
+        await session.type_text([token])  # into the field that has the focus
+        return
     await _step_provider("simplefin", "SIMPLEFIN_FAKE_URL", "http://127.0.0.1:9191", session, arguments)
 
 

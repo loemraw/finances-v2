@@ -97,6 +97,12 @@ export function formatMoment(moment: string): string {
 	return new Date(moment).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** "Dec 24, 3:05 PM" this year and "Dec 24, 2025, 3:05 PM" otherwise. */
+export function formatRecentMoment(moment: string): string {
+	const time = new Date(moment).toLocaleTimeString(LOCALE, { timeStyle: 'short' });
+	return `${formatRecentDate(moment)}, ${time}`;
+}
+
 /** "A", "A and B", or "A, B, and C". */
 export function formatList(items: string[]): string {
 	return new Intl.ListFormat(LOCALE).format(items);

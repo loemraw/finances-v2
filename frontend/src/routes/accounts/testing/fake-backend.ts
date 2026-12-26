@@ -40,6 +40,15 @@ export interface Account {
 	budget_under: string | null;
 	total: Total;
 	holdings: Holding[];
+	bank_says: BankSays | null;
+	bank_problem: { message: string; url: string | null } | null;
+}
+
+/** What the bank of an account says it holds, and whether the books disagree. */
+export interface BankSays {
+	balance: { asset: string; quantity: string };
+	date: string;
+	differs: boolean;
 }
 
 export type Body = Record<string, unknown>;
@@ -202,7 +211,7 @@ export function required(body: Body, field: string): string {
 }
 
 /** A name, bank or last digits, which must not break the line they are stored on. */
-function storable(value: string | null, field: string): string | null {
+export function storable(value: string | null, field: string): string | null {
 	const forbidden = { name: /[\n;:]| {2}/, bank: /[\n;:,]| {2}/, last4: /[\n;,]| {2}/ }[field];
 	if (value !== null && forbidden?.test(value)) {
 		throw new Refusal(422, `The ${field} has a character that isn't allowed`);
@@ -300,6 +309,11 @@ export class FakeBackend {
 	offline = false;
 	/** Goes offline as soon as the next write is carried out. */
 	offlineAfterSave = false;
+	/** What a bank says about an account, which the fake for banks knows. */
+	bankSays: (account: StoredAccount) => BankSays | null = () => null;
+	/** Why it may not be as its bank has it. */
+	bankProblem: (account: StoredAccount) => Account['bank_problem'] = () => null;
+
 	/** Loses the answer to the next write that is carried out, as when the connection breaks. */
 	losesAnswer = false;
 	/** How many requests are waiting for an answer. */
@@ -351,6 +365,15 @@ export class FakeBackend {
 		[date, amount, description]: [date: string, change: string, description: string]
 	): StoredEntry {
 		return this.addEntry(account, asset, { date, amount, description, isUpdate: false });
+	}
+
+	/** Makes an account hold what its bank says, as a sync does. */
+	settle(account: StoredAccount, symbol: string, amount: string): void {
+		const asset = this.assets.find((one) => one.symbol === symbol);
+		if (asset && this.quantityOf(account, asset) !== amount) {
+			const how = { description: 'From the bank', isUpdate: true };
+			this.addEntry(account, asset, { date: today(), amount, ...how });
+		}
 	}
 
 	private addEntry(
@@ -863,7 +886,9 @@ export class FakeBackend {
 		return {
 			...{ id, name, bank, last4, kind, everyday, closed, budget_under, holdings },
 			updated: dates.sort(compare).at(-1) ?? null,
-			total: this.total(holdings)
+			total: this.total(holdings),
+			bank_says: this.bankSays(account),
+			bank_problem: this.bankProblem(account)
 		};
 	}
 
