@@ -34,7 +34,7 @@ LOAN = "Liabilities:River Bank:Loan"
 
 def openings(bank: Bank, account_id: str) -> list[tuple[str, Decimal]]:
     """The date and the amount of each opening balance in US dollars."""
-    entries = bank.app.register(account_id, "USD")["entries"]
+    entries = bank.app.register(account_id, "USD", limit=1000)["entries"]
     texts = {(e["date"], number(e["change"])) for e in entries}
     others = {(s.date, s.changes.get(account_id)) for s in bank.listed()}
     return sorted(texts - others)
