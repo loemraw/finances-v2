@@ -78,6 +78,7 @@ def test_a_name_can_be_used_once_per_bank(app: App, books: Folder) -> None:
     app.refused("POST", "/api/accounts", {**body, "kind": "loan"}, status=409)
     # hledger's queries ignore capitals, so these two would mix.
     app.refused("POST", "/api/accounts", {**body, "name": "mAIN"}, status=409)
+    app.refused("POST", "/api/accounts", {**body, "bank": "ally bank"}, status=409)
 
     app.send("POST", "/api/accounts", {**body, "bank": "Chase"})
     app.send("POST", "/api/accounts", {"name": "Main", "kind": "checking"})
@@ -86,6 +87,12 @@ def test_a_name_can_be_used_once_per_bank(app: App, books: Folder) -> None:
         "Assets:Chase:Main",
         "Assets:Main",
     }
+
+    # A bank typed with other capitals is the one that's already there.
+    travel = {"name": "Travel", "bank": "ally bank", "kind": "savings"}
+    account = app.send("POST", "/api/accounts", travel)
+    assert (account["id"], account["bank"]) == ("Assets:Ally Bank:Travel", "Ally Bank")
+    assert app.get("/api/book")["banks"] == ["Ally Bank", "Chase"]
 
 
 def test_changing_only_what_is_given(app: App, books: Folder) -> None:
