@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft, amount_of, exactly, quantity, table
+from ..books import Books, Draft, amount_of, exactly, parse_report, quantity, table
 from ..money import plain
 from ..schemas import (
     AccountCreateIn,
@@ -33,6 +34,7 @@ from .overview import (
 _OWED_KINDS = (Kind.CREDIT_CARD, Kind.LOAN)
 _EVERYDAY_KINDS = (Kind.CHECKING, Kind.SAVINGS, Kind.CREDIT_CARD)
 _BREAKING_RE = re.compile(r"[;\x00-\x1f\x7f-\x9f\u2028\u2029]|\s{2}|(?! )\s|^\s|\s$")
+_OWNED_RE = re.compile(OWNED, re.IGNORECASE)  # like hledger's queries
 _MONEY_DECIMALS = 2
 _OTHER_DECIMALS = 4
 
@@ -112,7 +114,7 @@ def change_account(books: Books, account_id: str, body: AccountUpdateIn) -> Acco
         if tags:
             draft.tag_account(new_id, tags)
 
-        changed = _find(_accounts(draft), new_id)
+        changed = identities([new_id], draft.accounts())[new_id]
         if any(changed.tags.get(tag) != value for tag, value in tags.items()):
             raise ConflictError(
                 f"An account above {_titled(account.name, account.bank)} says this for all under "
@@ -146,6 +148,7 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
             if body.asset_name:
                 name = _checked(body.asset_name, "The asset's name", in_tag=True)
                 draft.tag_asset(asset, {"name": name})
+        questions: list[_Question] = []
         if held is not None:
             draft.message = f"Update {asset} in {_titled(account.name, account.bank)}"
             draft.declare_account(UNEXPLAINED)
@@ -154,7 +157,7 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
                 f"    {account_id}    = {draft.amount(held, asset)}\n"
                 f"    {UNEXPLAINED}"
             )
-            _confirm_quantity(draft, entry_id, held, asset)
+            questions.append(_read_quantity(entry_id, held, asset))
         if price is not None:
             if main is None:
                 raise DomainValidationError("Choose your main asset first. Prices are given in it.")
@@ -163,7 +166,8 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
             if held is None:
                 draft.message = f"Update the price of {asset}{f': {note}' if note else ''}"
             draft.set_price(body.date, asset, price, unit=main)
-            _confirm_price(draft, body.date, price, asset, main)
+            questions.append(_read_price(body.date, price, asset, main))
+        _confirm(draft, questions)
 
     overview = read_overview(books)
     updated = overview.account(account_id)
@@ -175,26 +179,47 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
     return HoldingUpdateOut(account=updated, newer=moved_later or priced_later)
 
 
-def _confirm_quantity(draft: Draft, entry_id: str, meant: Decimal, asset: str) -> None:
-    """Make sure that hledger reads the figure as it was meant.
+@dataclass(frozen=True)
+class _Question:
+    """Whether hledger reads a figure as it was meant.
 
     How it reads one depends on how the asset is declared and on `decimal-mark` lines.
     """
-    # Nothing is found if main.journal leaves the file out. Then the books refuse the change.
-    for entry in draft.report("print", f"tag:^id$=^{entry_id}$"):
-        for assertion in filter(None, (p["pbalanceassertion"] for p in entry["tpostings"])):
-            # hledger's JSON stops at 10 decimals.
-            if abs(quantity(assertion["baamount"]) - meant) > Decimal("1e-9"):
-                raise _misread(meant, asset)
+
+    command: list[str]
+    judge: Callable[[str], None]
+    also: str = ""  # journal text that the question needs besides the books
 
 
-def _confirm_price(draft: Draft, day: date, meant: Decimal, asset: str, main: str) -> None:
-    [worth] = draft.outputs(
-        ["balance", "^One:here$", f"--value={day},{main}", "-N", "-O", "csv", *exactly([main])],
-        also=f'{day} One\n  One:here  1 "{asset}"\n  One:elsewhere\n',
-    )
-    if [amount_of(row["balance"]) for row in table(worth)] != [meant]:
-        raise _misread(meant, main)
+def _confirm(draft: Draft, questions: list[_Question]) -> None:
+    def judge(answers: list[str]) -> None:
+        for question, answer in zip(questions, answers, strict=True):
+            question.judge(answer)
+
+    also = "".join(question.also for question in questions)
+    draft.confirm(*(question.command for question in questions), judge=judge, also=also)
+
+
+def _read_quantity(entry_id: str, meant: Decimal, asset: str) -> _Question:
+    def judge(answer: str) -> None:
+        # Nothing is found if main.journal leaves the file out. Then the books refuse the change.
+        for entry in parse_report(answer):
+            for assertion in filter(None, (p["pbalanceassertion"] for p in entry["tpostings"])):
+                # hledger's JSON stops at 10 decimals.
+                if abs(quantity(assertion["baamount"]) - meant) > Decimal("1e-9"):
+                    raise _misread(meant, asset)
+
+    return _Question(["print", f"tag:^id$=^{entry_id}$", "-O", "json"], judge)
+
+
+def _read_price(day: date, meant: Decimal, asset: str, main: str) -> _Question:
+    def judge(answer: str) -> None:
+        if [amount_of(row["balance"]) for row in table(answer)] != [meant]:
+            raise _misread(meant, main)
+
+    worth = ["balance", "^One:here$", f"--value={day},{main}", "-N", "-O", "csv", *exactly([main])]
+    one = f'{day} One\n  One:here  1 "{asset}"\n  One:elsewhere\n'
+    return _Question(worth, judge, also=one)
 
 
 def _misread(meant: Decimal, asset: str) -> DomainValidationError:
@@ -205,7 +230,8 @@ def _misread(meant: Decimal, asset: str) -> DomainValidationError:
 
 
 def _accounts(draft: Draft) -> dict[str, Identity]:
-    return identities(draft.lines("accounts", OWNED), draft.accounts())
+    owned = (name for name in draft.names().accounts if _OWNED_RE.match(name))
+    return identities(owned, draft.accounts())
 
 
 def _find(accounts: dict[str, Identity], account_id: str) -> Identity:
@@ -216,7 +242,7 @@ def _find(accounts: dict[str, Identity], account_id: str) -> Identity:
 
 def _known_asset(draft: Draft, symbol: str) -> str | None:
     """The asset as the books spell it. hledger's queries make no difference between vti and VTI."""
-    symbols = draft.lines("commodities")
+    symbols = draft.names().assets
     same = [known for known in symbols if known.casefold() == symbol.casefold()]
     return symbol if symbol in same else next(iter(same), None)
 

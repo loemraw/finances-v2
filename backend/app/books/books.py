@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -20,7 +20,7 @@ from ..services.errors import (
 from .accept import Accepted, Workspace, accept
 from .draft import Draft, find_entry
 from .git import Commit
-from .hledger import MAIN, Hledger, parse_report
+from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
 from .records import Change, Entry, Snapshot
@@ -145,6 +145,15 @@ class Books:
             self._answer((*map(tuple, commands), also), lambda: self._run_some(commands, also))
         )
 
+    def names(self) -> Names:
+        """The names of the accounts and assets. The last check has listed them already."""
+        self._notice_changes()
+        with self._store.reading() as files:
+            seen = self._seen
+            if seen and seen.accepted and seen.files == files:
+                return seen.accepted.names
+            return self._hledger.names(self._store.folder)
+
     def problem(self) -> str | None:
         """hledger's message, if a change made by hand doesn't pass its check."""
         self._notice_changes()
@@ -175,8 +184,10 @@ class Books:
         """Change the books: all that's done to the draft is applied when the block ends."""
         with self._store.writing():
             start = self._accepted()
-            with self._store.scratch() as scratch:
-                draft = Draft(start, Workspace(scratch, self._hledger), message)
+            with (
+                self._store.scratch() as scratch,
+                closing(Draft(start, Workspace(scratch, self._hledger), message)) as draft,
+            ):
                 yield draft
                 result = draft.finish()
                 if result.files != start.files:

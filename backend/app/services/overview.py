@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -160,7 +160,7 @@ class _Reports:
     def __init__(self, books: Books) -> None:
         self._declared = books.assets()
         self.main = main_asset(self._declared)
-        symbols = books.lines("commodities")
+        symbols = books.names().assets
         self._said = self._ask(books, symbols)
         self.accounts = identities(self._said["names"].splitlines(), books.accounts())
         self._known = set(symbols) | self._declared.keys()
@@ -197,7 +197,7 @@ class _Reports:
         self._price_days = {asset: day for asset, day in days.items() if asset in self._prices}
         self._account_values = self.amounts("account values")
 
-    def _ask(self, books: Books, symbols: list[str]) -> dict[str, str]:
+    def _ask(self, books: Books, symbols: Sequence[str]) -> dict[str, str]:
         today = date.today()
         tomorrow = str(today + timedelta(days=1))
         until = ["-e", tomorrow]

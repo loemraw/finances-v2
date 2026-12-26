@@ -101,16 +101,16 @@ export class HoldingDraft {
 		return Object.values(this.errors).every((error) => error === undefined);
 	}
 
-	/** What to record, all in one save. */
+	/** What to record, all in one save. What isn't recorded is left out. */
 	values(): HoldingUpdate {
 		const name = this.newName.trim();
 		const typedPrice = this.isPriced ? parseAmount(this.price) : null;
 		return {
 			...(this.isNew
-				? { asset: this.#newSymbol, asset_name: name === this.#newSymbol ? null : name }
+				? { asset: this.#newSymbol, asset_name: name === this.#newSymbol ? undefined : name }
 				: { asset: this.chosen?.symbol ?? '' }),
-			quantity: parseQuantity(this.amount),
-			price: typedPrice === (this.chosen?.price ?? null) ? null : typedPrice,
+			quantity: parseQuantity(this.amount) ?? undefined,
+			price: typedPrice === (this.chosen?.price ?? null) ? undefined : (typedPrice ?? undefined),
 			date: today()
 		};
 	}
