@@ -40,6 +40,7 @@ def test_where_each_kind_is_kept_and_whether_it_is_everyday(
             **body,
             "kind": kind,
             "everyday": is_everyday,
+            "bank_says": None,
             "closed": None,
             "updated": None,
             "holdings": [],
