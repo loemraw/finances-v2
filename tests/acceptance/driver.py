@@ -118,6 +118,10 @@ class Folder:
         )
         return _amounts(json.loads(report)[1])
 
+    def added_up(self, *args: str) -> Amounts:
+        """The total of a balance report with these options and this query."""
+        return _amounts(json.loads(self.hledger("balance", "-O", "json", *args))[1])
+
     def balance(self, account: str) -> Amounts:
         return self.balances().get(account, {})
 
