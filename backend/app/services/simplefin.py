@@ -65,11 +65,26 @@ class _Access:
     site: str  # where a person can fix something
 
     def without_secrets(self, text: str) -> str:
+        login = (
+            base64.b64encode(f"{self.user}:{self.password}".encode("utf-8", "surrogateescape"))
+            .decode()
+            .rstrip("=")
+        )
         # The demo's user is called "demo", which is a word that messages may have.
-        secrets = [self.password, *([self.user] if len(self.user) >= 8 else [])]
+        secrets = [login, self.password, *([self.user] if len(self.user) >= 8 else [])]
         for secret in filter(None, secrets):
-            text = text.replace(secret, "…").replace(quote(secret, safe=""), "…")
+            text = re.sub(_in_any_form(secret), "…", text)
         return text
+
+
+def _in_any_form(secret: str) -> str:
+    """A pattern for it as it is, and with any of its characters percent-encoded."""
+
+    def either(character: str) -> str:
+        encoded = "".join(f"%{byte:02x}" for byte in character.encode("utf-8", "surrogateescape"))
+        return f"(?:{re.escape(character)}|(?i:{encoded}))"
+
+    return "".join(map(either, secret))
 
 
 def account_id(bank: str, account: str) -> str:
@@ -271,7 +286,8 @@ def _read_transaction(item: _Json) -> BankTransaction | None:
     return BankTransaction(
         id=_id(item),
         day=min(happened, date.today()),
-        is_day_known=bool(item.get("transacted_at")),
+        # A bank that doesn't know may also say that it happened when it posted.
+        is_day_known=item.get("transacted_at") not in (None, 0, "", item["posted"]),
         posted=posted,
         amount=_number(item, "amount"),
         payee=_text(item, "payee"),
