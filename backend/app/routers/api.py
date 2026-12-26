@@ -23,6 +23,9 @@ from ..schemas import (
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
+    LinkIn,
+    LinkOut,
+    LinksFinishedOut,
     MainAssetIn,
     OwedIn,
     RegisterOut,
@@ -168,12 +171,22 @@ def delete_entry(books: OpenBooks, entry_id: str, body: EntryDeleteIn) -> Respon
 
 @router.get("/connections", tags=["connections"])
 def list_connections(books: OpenBooks, banks: OurBanks) -> ConnectionsOut:
-    return banks.list(books)
+    return banks.overview(books)
 
 
 @router.post("/connections/simplefin", status_code=status.HTTP_201_CREATED, tags=["connections"])
 def connect_simplefin(books: OpenBooks, banks: OurBanks, body: TokenIn) -> ConnectionOut:
     return banks.connect(books, body.token)
+
+
+@router.post("/connections/plaid/links", status_code=status.HTTP_201_CREATED, tags=["connections"])
+def start_plaid_link(banks: OurBanks, body: LinkIn) -> LinkOut:
+    return banks.start_link(body.connection)
+
+
+@router.post("/connections/plaid/links/finish", tags=["connections"])
+def finish_plaid_links(books: OpenBooks, banks: OurBanks) -> LinksFinishedOut:
+    return banks.finish_links(books)
 
 
 @router.post("/connections/{connection_id}/accounts", tags=["connections"])

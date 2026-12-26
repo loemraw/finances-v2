@@ -85,9 +85,14 @@ class Identity:
         said = self.tags.get("owed")
         return None if said is None or self.kind not in OWED_KINDS else said != "no"
 
-    def asks_owed(self, balance: Decimal) -> bool:
+    def asks_owed(self, balance: Decimal, *, is_signed: bool) -> bool:
         """Whether someone has to say so before the bank's balance means anything."""
-        return self.kind in OWED_KINDS and self.owed is None and balance > 0
+        is_unclear = self.kind in OWED_KINDS and self.owed is None and balance > 0
+        return is_unclear and not is_signed
+
+    def has(self, balance: Decimal, *, is_signed: bool) -> Decimal:
+        """What the bank says it has, with the sign as in the books."""
+        return -balance if self.owed and not is_signed else balance
 
     @property
     def closed(self) -> str | None:
@@ -402,7 +407,7 @@ class _Reports:
         said = self._bank_says.get(identity.id)
         if said is None or said.balance is None or said.day is None:
             return None
-        balance = -said.balance if identity.owed else said.balance
+        balance = identity.has(said.balance, is_signed=said.is_signed)
         found = [s for s in self._known if s.casefold() == said.asset.casefold()]
         asset = said.asset if said.asset in found or not found else found[0]
         # Something may have happened since the day that the bank speaks of.
@@ -411,7 +416,7 @@ class _Reports:
             balance=AmountOut(asset=asset, quantity=plain(balance)),
             date=said.day,
             differs=identity.is_everyday
-            and not identity.asks_owed(said.balance)
+            and not identity.asks_owed(said.balance, is_signed=said.is_signed)
             and all(quantities.get(asset, 0) != balance for quantities in had),
         )
 

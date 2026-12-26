@@ -10,7 +10,7 @@ install:
     npm --prefix frontend ci
     ./scripts/install-hledger
 
-# Start the isolated local dev stack (Vite proxy + FastAPI + fake SimpleFIN & Plaid)
+# Start the isolated local dev stack (Vite proxy + FastAPI + stand-ins for SimpleFIN & Plaid)
 [positional-arguments]
 up *args:
     ./dev/stack up "$@"
@@ -64,6 +64,11 @@ test-unit:
 test-acceptance:
     npm --prefix frontend run build
     PYTHONPATH="$PWD:$PWD/backend" uv run --project backend pytest -q tests/acceptance
+
+# Run the tests against Plaid's sandbox (needs PLAID_CLIENT_ID_FILE, PLAID_SECRET_FILE and a network)
+test-plaid:
+    npm --prefix frontend run build
+    PYTHONPATH="$PWD:$PWD/backend" uv run --project backend pytest -q tests/plaid
 
 # Full verification suite (CI parity)
 check:

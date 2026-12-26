@@ -42,10 +42,6 @@ class Progress:
     continues: bool = False
     unopened: bool = False
 
-    def takes(self, sent: BankTransaction) -> bool:
-        """Whether it's from the time that the bank keeps the account."""
-        return sent.posted >= self.since
-
     def may_have(self, sent: BankTransaction) -> bool:
         """Whether it may be in the books from the day it happened, though the bank is new."""
         if sent.is_day_known:
@@ -156,6 +152,12 @@ class BankJournal:
         found = _sent(number, line)
         assert found is not None  # it was just written
         return found
+
+    def replace(self, number: int, sent: BankTransaction) -> None:
+        """The bank has put this one in the place of the one in that line."""
+        line = dict(self._lines[number] or {})
+        self._known[line["account"]].add(sent.id)
+        self._put(number, line | {"id": sent.id, "posted": str(sent.posted)})
 
     def became(
         self, sent: Sent, entry: str | None, written: str | None, *, apart: bool = False

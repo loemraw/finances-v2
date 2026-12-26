@@ -228,9 +228,13 @@ class EntryDeleteIn(_Input):
 # Banks
 
 
+type Provider = Literal["simplefin", "plaid"]
+
+
 class ProblemOut(BaseModel):
     message: str
     url: str | None
+    needs_login: bool  # which the app can ask for, at Plaid
 
 
 class BankAccountOut(BaseModel):
@@ -245,19 +249,45 @@ class BankAccountOut(BaseModel):
     # Whether a positive balance is owed. Null if it's no card or loan, or not known yet.
     owed: bool | None
     asks_owed: bool  # a positive balance waits for that answer
+    kind: Kind | None  # what the bank says it is, if it does
+    last4: str | None
 
 
 class ConnectionOut(BaseModel):
     id: str
-    provider: Literal["simplefin"]
+    provider: Provider
     name: str
     synced: datetime | None
     problem: ProblemOut | None
     accounts: list[BankAccountOut]
 
 
+class PlaidOut(BaseModel):
+    ready: bool  # there are keys
+    sandbox: bool  # with test banks only
+    waiting: bool  # someone may still be at Plaid's page
+
+
 class ConnectionsOut(BaseModel):
     connections: list[ConnectionOut]
+    plaid: PlaidOut
+
+
+class LinkIn(_Input):
+    """The connection to log in to again, or to choose accounts of. None is for a new one."""
+
+    connection: str | None
+
+
+class LinkOut(BaseModel):
+    url: str
+    expires: datetime
+
+
+class LinksFinishedOut(BaseModel):
+    connections: list[ConnectionOut]  # the ones that are new or work again
+    gave_up: bool  # said once
+    waiting: bool
 
 
 class TokenIn(_Input):

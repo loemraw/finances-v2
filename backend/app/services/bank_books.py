@@ -46,17 +46,27 @@ from .unmoved import read_updates
 OPENING = "Equity:Opening balances"
 _UNKNOWN_OUT = "Expenses:Unknown"
 _UNKNOWN_IN = "Income:Unknown"
-# What `last_categories` reads.
-REVIEWED = ["register", "-O", "csv", "status:*", "^(Income|Expenses):"]
 # Banks may still add transactions to days that a sync has covered.
 _OVERLAP = timedelta(days=14)
 _MOST_DAYS_OF_A_MOVE = 5
+# How far apart a transaction and the one that replaces it may be posted.
+DAYS_TO_REPLACE = timedelta(days=5)
 # How far apart the days of the same purchase may be, at the bank and as entered by hand.
 _MOST_DAYS_APART = timedelta(days=3)
 _PRICE_PLACES = 10
 _CENT = Decimal("0.01")
 
 _log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Source:
+    """A connection to banks, as the books know it."""
+
+    prefix: str  # how the `synced:` tags of its accounts start
+    title: str  # what the history calls it
+    # Whether a transaction may be replaced there by the same one with another id.
+    changes_ids: bool
 
 
 @dataclass(frozen=True)
@@ -80,6 +90,7 @@ class Choice:
     reference: str
     name: str  # at the bank
     balance: Decimal
+    is_signed: bool  # see `BankAccount`
 
 
 @dataclass
@@ -184,8 +195,8 @@ def _start(progress: Progress) -> date:
     return max(progress.since, progress.synced - _OVERLAP)
 
 
-def _links(draft: Draft, journal: BankJournal, prefix: str) -> dict[str, Link]:
-    """The accounts that a connection keeps, by which one each is at the bank."""
+def _links(draft: Draft, journal: BankJournal, prefix: str = "") -> dict[str, Link]:
+    """The accounts that a bank keeps, by which one each is there. Of one connection, or of all."""
     tags_of = draft.accounts()
     identities = accounts_in(draft)
     links: dict[str, Link] = {}
@@ -223,13 +234,14 @@ def _choose(
                 if was := draft.accounts().get(account_id, {}).get("synced"):
                     # Whatever has come into it before doesn't come again.
                     before = tuple(n for n in journal.names_of(was) if n != reference)
+            asks_owed = kind in OWED_KINDS and not choice.is_signed
             is_known = asked.owed is not None or "owed" in draft.accounts()[account_id]
-            if kind in OWED_KINDS and choice.balance > 0 and not is_known:
+            if asks_owed and choice.balance > 0 and not is_known:
                 raise DomainValidationError("Say whether its balance is what you owe.")
         except (ConflictError, DomainValidationError, NotFoundError) as exc:
             raise type(exc)(f"{for_a_line(choice.name)}: {exc}") from exc
         draft.tag_account(account_id, {"synced": reference})
-        if kind in OWED_KINDS and asked.owed is not None:
+        if asks_owed and asked.owed is not None:
             say_owed(draft, account_id, asked.owed)
         journal.set_progress(
             reference,
@@ -260,7 +272,7 @@ def _after_latest(draft: Draft, account_id: str) -> date | None:
 
 def bring_in(
     draft: Draft,
-    prefix: str,
+    source: Source,
     accounts: Mapping[str, BankAccount],
     starts: Mapping[str, date],
     since: date | None,
@@ -278,7 +290,8 @@ def bring_in(
     started = datetime.now(UTC)
     journal = BankJournal(draft.read(FILE))
     _choose(draft, journal, since, choices)
-    links = _links(draft, journal, prefix)
+    everywhere = _links(draft, journal)
+    links = {ref: link for ref, link in everywhere.items() if ref.startswith(source.prefix)}
     if any(ref not in starts or _start(links[ref].progress) < starts[ref] for ref in links):
         # Such as undoing a sync. What the bank said may lack something now.
         raise ConflictError(
@@ -294,12 +307,18 @@ def bring_in(
         is_empty -= set(map(without_lot, used))
     unopened = is_empty | {link.id for link, _ in ready if link.progress.unopened}
     # Until someone says what a positive balance means, what the account holds waits.
-    waiting = {link.id for link, at in ready if link.account.asks_owed(at.balance)}
+    waiting = {link.id for link, at in ready if _asks_owed(link, at)}
     settled = [(link, at) for link, at in ready if link.id in whole - waiting]
 
-    work = _Work(draft, journal, links)
+    work = _Work(draft, journal, everywhere)
     for link, at in ready:
-        work.take(link, at)
+        first = link.progress.since
+        if source.changes_ids:
+            # An older one that isn't known may be in the place of one from before what was asked.
+            first = starts[link.reference]
+            if link.id in whole:
+                work.take_replaced(link, at, first)
+        work.take(link, at, first)
     work.write_entries()
     work.open([(link, at) for link, at in settled if link.account.is_everyday], unopened)
     kept = [(link, at) for link, at in settled if not link.account.is_everyday]
@@ -320,7 +339,7 @@ def bring_in(
                 )
         draft.put(FILE, journal.text())
     summary = str(work.counts)
-    draft.message = f"Sync SimpleFIN: {summary}" if summary else "Sync SimpleFIN"
+    draft.message = f"Sync {source.title}: {summary}" if summary else f"Sync {source.title}"
     return work.counts
 
 
@@ -351,8 +370,9 @@ class _Work:
     @cached_property
     def _categories(self) -> dict[str, str]:
         """Only asked for if there's something new, because it takes long with years of data."""
-        [reviewed] = self._draft.outputs(REVIEWED)
-        return last_categories(reviewed)
+        accounts = accounts_in(self._draft)
+        [reviewed] = self._draft.outputs(reviewed_command(accounts))
+        return last_categories(reviewed, accounts)
 
     @property
     def has_news(self) -> bool:
@@ -360,12 +380,48 @@ class _Work:
 
     # Transactions
 
-    def take(self, link: Link, at: BankAccount) -> None:
-        """Note what a bank sent that isn't in the books yet."""
+    def take_replaced(self, link: Link, at: BankAccount, start: date) -> None:
+        """Give what's new the place of what the bank took back, if it's the same transaction.
+
+        The bank was asked for `DAYS_TO_REPLACE` more than from `start` on.
+        """
+        gone = [
+            sent
+            for sent in self._journal.transactions()
+            if sent.account == link.reference
+            and sent.posted >= start - DAYS_TO_REPLACE
+            and sent.id not in at.transactions
+        ]
         new = [
             sent
             for sent in at.transactions.values()
-            if link.progress.takes(sent) and not self._journal.has(link.reference, sent.id)
+            if gone and not self._journal.has(link.reference, sent.id)
+        ]
+        fitting = [
+            (apart, before.number, sent.id)
+            for before in gone
+            for sent in new
+            if before.amount == sent.amount
+            and (apart := abs(sent.posted - before.posted)) <= DAYS_TO_REPLACE
+        ]
+        replaced: set[int] = set()
+        used: set[str] = set()
+        for _, number, transaction_id in sorted(fitting):
+            if number not in replaced and transaction_id not in used:
+                self._journal.replace(number, at.transactions[transaction_id])
+                replaced.add(number)
+                used.add(transaction_id)
+        self._has_found = self._has_found or bool(replaced)
+
+    def take(self, link: Link, at: BankAccount, first: date) -> None:
+        """Note what a bank sent that isn't in the books yet, and was posted on this day or later.
+
+        `first` is never before the time that the bank keeps the account.
+        """
+        new = [
+            sent
+            for sent in at.transactions.values()
+            if sent.posted >= first and not self._journal.has(link.reference, sent.id)
         ]
         unsure: list[tuple[Sent, bool]] = []
         for sent in sorted(new, key=lambda sent: (sent.day, sent.posted)):
@@ -590,11 +646,12 @@ class _Work:
     def _wanted(self, link: Link, at: BankAccount) -> dict[str, Decimal]:
         """How much of everything the bank says an account holds. What's not shares is cash."""
         holds: defaultdict[str, Decimal] = defaultdict(Decimal)
-        for holding in at.holdings:
+        for holding in at.holdings or ():
             holds[self._security(holding)] += holding.shares
-        holds[self._money(at.asset)] = _signed(link, at) - sum(
-            (holding.value for holding in at.holdings), Decimal(0)
-        )
+        cash = _signed(link, at) - sum((holding.value for holding in at.holdings or ()), Decimal(0))
+        if at.cash_decimals is not None:
+            cash = round(cash, at.cash_decimals)
+        holds[self._money(at.asset)] = cash
         return dict(holds)
 
     def _prices(
@@ -604,7 +661,7 @@ class _Work:
         held: defaultdict[tuple[date, str], defaultdict[str, list[BankHolding]]]
         held = defaultdict(lambda: defaultdict(list))
         for _, at in kept:
-            for holding in at.holdings:
+            for holding in at.holdings or ():
                 held[at.day, self._money(at.asset)][self._security(holding)].append(holding)
         return {
             key: {
@@ -685,7 +742,11 @@ class _Work:
 
 
 def _signed(link: Link, at: BankAccount) -> Decimal:
-    return -at.balance if link.account.owed else at.balance
+    return link.account.has(at.balance, is_signed=at.is_signed)
+
+
+def _asks_owed(link: Link, at: BankAccount) -> bool:
+    return link.account.asks_owed(at.balance, is_signed=at.is_signed)
 
 
 def _price(asset: str, shares: Decimal, value: Decimal) -> Decimal:
@@ -814,15 +875,27 @@ def _without_id(entry: Entry) -> str:
     return entry.text.replace("\r\n", "\n").replace(f"  ; id:{entry.id}", "", 1)
 
 
-def last_categories(reviewed: str) -> dict[str, str]:
-    """The category last used for each payee, going by reviewed transactions with only one."""
+def reviewed_command(accounts: Mapping[str, Identity]) -> list[str]:
+    """What `last_categories` reads: where reviewed transactions put what an account got or gave."""
+    everyday = [f"not:acct:{exact_account(a.id)}" for a in accounts.values() if a.is_everyday]
+    return ["register", "-O", "csv", "status:*", *everyday]
+
+
+def last_categories(reviewed: str, accounts: Mapping[str, Identity]) -> dict[str, str]:
+    """The category last used for each payee, going by reviewed transactions with only one.
+
+    It can be any account that isn't an everyday one, such as a mortgage.
+    """
     parts: defaultdict[str, list[dict[str, str]]] = defaultdict(list)
     for row in table(reviewed):
         parts[row["txnidx"]].append(row)
     found = {}
     for rows in parts.values():
         # A posting that takes what's left over may be listed once for each asset.
-        if len({row["account"] for row in rows}) == 1:
+        names = {without_lot(row["account"].strip("()[]")) for row in rows}
+        if len(names) == 1:
+            [name] = names
             payee = rows[0]["description"].partition("|")[0].strip()
-            found[payee.casefold()] = rows[0]["account"].strip("()[]")
+            if name not in accounts or not accounts[name].closed:
+                found[payee.casefold()] = name
     return found
