@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Put the official hledger build in .local/bin/hledger. Does nothing if it's already there.
+set -euo pipefail
+
+VERSION="2.0.2"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARGET="$ROOT/.local/bin/hledger"
+
+if [[ -x "$TARGET" && "$("$TARGET" --version 2>/dev/null)" == "hledger $VERSION"[-,\ ]* ]]; then
+  echo "hledger $VERSION is already in $TARGET"
+  exit 0
+fi
+
+case "$(uname -s)-$(uname -m)" in
+  # There's no Linux build for ARM. The x64 one runs in an ARM container on an Apple silicon Mac.
+  Linux-x86_64 | Linux-aarch64 | Linux-arm64)
+    BUILD="linux-x64"
+    CHECKSUM="86760358210eee46e083fcd195d55ddbeea050cc3a351da84f27fa2b1abedb30"
+    ;;
+  Darwin-arm64)
+    BUILD="mac-arm64"
+    CHECKSUM="895b6ee9a34e09b5c5548625b43c86577686e4e3112c83a7684b890c53524913"
+    ;;
+  Darwin-x86_64)
+    BUILD="mac-x64"
+    CHECKSUM="eff4749765d6fa15daf7a3cfb3d35415a3f822db48572f55423c1b03982f0b54"
+    ;;
+  *)
+    echo "There's no hledger build for $(uname -s) on $(uname -m). Install hledger 2 yourself and set HLEDGER_BIN." >&2
+    exit 1
+    ;;
+esac
+
+checksum() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
+}
+
+mkdir -p "$(dirname "$TARGET")"
+WORK="$(mktemp -d "$(dirname "$TARGET")/install-XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+ARCHIVE="hledger-$BUILD.tar.gz"
+echo "Downloading hledger $VERSION ($BUILD)"
+curl --fail --silent --show-error --location --retry 3 --output "$WORK/$ARCHIVE" \
+  "https://github.com/simonmichael/hledger/releases/download/$VERSION/$ARCHIVE"
+
+ACTUAL="$(checksum "$WORK/$ARCHIVE")"
+if [[ "$ACTUAL" != "$CHECKSUM" ]]; then
+  echo "The download of $ARCHIVE has checksum $ACTUAL instead of $CHECKSUM. Nothing was installed." >&2
+  exit 1
+fi
+
+tar -xzf "$WORK/$ARCHIVE" -C "$WORK" hledger
+chmod 755 "$WORK/hledger"
+mv -f "$WORK/hledger" "$TARGET"
+echo "Installed $TARGET"

@@ -1,0 +1,140 @@
+"""Running hledger and reading what it says."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from ..services.errors import DomainValidationError, ServiceUnavailableError
+
+MAIN = "main.journal"
+_TIMEOUT_SECONDS = 120
+
+
+@dataclass(frozen=True)
+class Transaction:
+    """Where hledger found a transaction, and the id it read there."""
+
+    file: str  # relative to the folder
+    line: int
+    id: str | None
+
+
+class Hledger:
+    """The hledger program. Every call names the folder whose main.journal it reads."""
+
+    def __init__(self, program: str) -> None:
+        found = shutil.which(program)
+        if found is None:
+            raise ServiceUnavailableError(
+                f"hledger isn't installed: there's no program {program}. Run `just install`, or "
+                "set HLEDGER_BIN."
+            )
+        self._program = os.path.abspath(found)
+        version = self._run("--version").stdout.strip()
+        if not re.match(r"hledger 2\b", version):
+            raise ServiceUnavailableError(f"The books need hledger 2, and this is: {version}")
+
+    def run(self, folder: Path, *args: str) -> str:
+        if any("\0" in arg for arg in args):
+            raise DomainValidationError("Text for hledger can't contain a null character.")
+        # -n: the person's own hledger config must not change what a report says.
+        result = self._run("-n", "-f", str(folder / MAIN), *args)
+        if result.returncode:
+            message = result.stderr.strip().removeprefix("hledger: ").removeprefix("Error: ")
+            raise DomainValidationError(message.replace(f"{folder}/", ""))
+        return result.stdout
+
+    def check(self, folder: Path) -> list[str]:
+        """The files the books consist of, in reading order. Raises if hledger refuses them."""
+        files: list[str] = []
+        # Listing the files comes first, because it runs none of the commands a file may name.
+        for path in map(Path, self.run(folder, "files").splitlines()):
+            if not path.is_relative_to(folder) or path.suffix != ".journal":
+                raise DomainValidationError(
+                    f"The books can only include .journal files from their own folder, not {path}"
+                )
+            files.append(str(path.relative_to(folder)))
+        self.run(folder, "check", "commodities", "accounts")
+        return list(dict.fromkeys(files))
+
+    def transactions(self, folder: Path) -> list[Transaction]:
+        """Every transaction of the books, in reading order."""
+        found: dict[tuple[str, int], Transaction] = {}
+        for item in json.loads(self.run(folder, "print", "-O", "json")):
+            start = item["tsourcepos"][0]
+            file = str(Path(start["sourceName"]).relative_to(folder))
+            entry_id = next((v for name, v in item["ttags"] if name == "id" and v), None)
+            # A file that's included twice gives the same transactions twice.
+            line = start["sourceLine"]
+            found.setdefault((file, line), Transaction(file, line, entry_id))
+        return list(found.values())
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        kept = ("PATH", "HOME", "TMPDIR", "TZ")
+        env = {name: os.environ[name] for name in kept if name in os.environ}
+        env = {"PATH": os.defpath, **env, "LC_ALL": "C.UTF-8"}
+        try:
+            return subprocess.run(
+                [self._program, *args],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ServiceUnavailableError(f"hledger couldn't be run: {exc}") from exc
+
+
+def parse_report(output: str) -> Any:
+    """An hledger JSON report, with every number an int or an exact Decimal."""
+    return json.loads(output, parse_float=Decimal, object_hook=_exact_quantity)
+
+
+def _exact_quantity(item: dict[str, Any]) -> dict[str, Any]:
+    if "decimalMantissa" in item:
+        # hledger went through a float for this field, which loses digits of a long number.
+        item["floatingPoint"] = _decimal(item)
+    return item
+
+
+def _decimal(number: Mapping[str, Any]) -> Decimal:
+    # A long mantissa is written like 1.5e27. And `scaleb` would round it to the current context.
+    sign, digits, exponent = Decimal(number["decimalMantissa"]).as_tuple()
+    assert isinstance(exponent, int)  # it isn't infinite
+    return Decimal((sign, digits, exponent - int(number["decimalPlaces"])))
+
+
+def quantity(amount: Mapping[str, Any]) -> Decimal:
+    """The exact quantity of an amount in a JSON report."""
+    return _decimal(amount["aquantity"])
+
+
+def query_terms(text: str) -> list[str]:
+    """Search text from a person, as arguments for a report."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=False)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""  # a backslash belongs to the regular expression it's in
+    try:
+        terms = [term for term in lexer if term]
+    except ValueError as exc:
+        raise DomainValidationError("That search has a quote that isn't closed.") from exc
+    if any(term[0] in "-@" for term in terms):
+        raise DomainValidationError(
+            "A search can't contain options: no word may start with - or @."
+        )
+    if "\0" in text:
+        raise DomainValidationError("A search can't contain a null character.")
+    return terms

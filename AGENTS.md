@@ -13,7 +13,7 @@ Operational guide for working in `finances-v2`. Work here follows the `software-
 
 ## Local isolated stack
 
-Run `just install` once in every new checkout or worktree. Then run the real FastAPI backend, real SQLite database (WAL mode + strict ledger triggers), Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
+Run `just install` once in every new checkout or worktree. It also puts hledger in `.local/bin/hledger`; set `HLEDGER_BIN` to use another one. Then run the real FastAPI backend, real SQLite database (WAL mode + strict ledger triggers), Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
 
 ```sh
 just up                          # Start dev stack and print its addresses
@@ -81,6 +81,13 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 ## Architectural boundaries and invariants
 
 - **Strict git-like database history (`backend/app/ledger.py`):** Every write to any domain table must run inside `with ledger_commit(session, actor=..., reason=...):`. SQLite `BEFORE` triggers abort untracked writes, `AFTER` triggers capture exact row snapshots into append-only `ledger_patch`, `ledger_commit` enforces a linear `parent_id` chain, and both history tables refuse `UPDATE` and `DELETE`. `verify_ledger_triggers()` (enforced by `tests/unit/test_schema_triggers.py`) compares every installed trigger body with the one the current columns, primary keys, and `REDACTED_COLUMNS` require, and reports missing, stale, tampered, and orphaned `trg_ledger_*` triggers. Register sensitive encrypted columns in `REDACTED_COLUMNS` so secrets never enter `ledger_patch`.
+- **hledger books (`backend/app/books/`):** The engine that will replace the SQLite ledger. Nothing in the app uses it yet. Its data is a folder of hledger journal files, with git as the history.
+  - **Only `Books` touches the folder.** Read with `report`, `lines` and `entry`, and write inside `with books.write("message") as draft:`. Take every number from an hledger report instead of adding up in Python, and pass search text from people through `query_terms`.
+  - **Every new state goes through `accept.py`**, which has hledger check a copy and gives each transaction its `id:` tag. Nothing may reach the files without it.
+  - **Only `store.py` changes files, and only in `apply`.** Its docstring explains how a write survives a kill at any point, and the order of the two locks. Keep that true when you change it.
+  - **git runs only through `git.py`**, with plumbing commands, a named repository and none of the person's own git settings. hledger runs only through `hledger.py`, always with `-n`.
+  - **People edit the files by hand.** Never overwrite text the engine hasn't just read, and never reformat what wasn't edited.
+  - The package imports nothing from FastAPI, SQLAlchemy or `app.models`.
 - **Pre-v1 schema policy:** Until the first tagged release with real user data, `backend/app/models/` is the single schema source of truth and `backend/migrations/versions/0001_initial_schema.py` is the only Alembic revision. It builds the full schema (`Base.metadata.create_all` + `install_ledger_triggers`) via `alembic upgrade head`. Do not add incremental revisions (`0002+`) pre-v1; after changing a model, run `just reset` to recreate your local `.local/` databases. A database stamped with a removed revision is unsupported: `alembic upgrade head` fails with an unknown-revision error, so recreate it with `just reset`.
 - **v1 migration freeze checklist** (run before tagging the first release with real data): (1) freeze `0001_initial_schema.py` into static DDL; (2) require incremental transactional Alembic revisions (`0002+`) that call `install_ledger_triggers_for_current_schema()` after altering tables; (3) add a repo-wide Alembic-vs-ORM schema parity guardrail (`upgrade head` plus incremental roundtrip compared with `Base.metadata.create_all`, including partial unique indexes).
 - **Backend layering (`tests/unit/test_layering.py`):** `app/models/` stays pure ORM; `app/services/` owns business logic and external provider HTTP adapters (no FastAPI imports); `app/routers/` delegates to services (no ORM model imports).

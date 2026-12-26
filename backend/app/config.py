@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./.local/dev/app.db"
     fernet_key_file: Path | None = None
 
+    # The hledger program behind app.books: a name on the PATH, or a path.
+    hledger_bin: str = "hledger"
+
     # Configurable external provider endpoints so local stacks and tests hit thin boundary fakes.
     simplefin_base_url: str = "https://beta-bridge.simplefin.org/simplefin"
     plaid_base_url: str = "https://sandbox.plaid.com"

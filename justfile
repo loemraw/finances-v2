@@ -4,10 +4,11 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Install backend and frontend dependencies
+# Install backend and frontend dependencies, and hledger into .local/bin
 install:
     uv sync --project backend
     npm --prefix frontend ci
+    ./scripts/install-hledger
 
 # Start the isolated local dev stack (Vite proxy + FastAPI + fake SimpleFIN & Plaid)
 [positional-arguments]

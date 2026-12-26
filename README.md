@@ -8,7 +8,7 @@ Self-hosted personal finance app:
 ## Quick start
 
 ```sh
-just install        # install Python (uv) and Node dependencies
+just install        # install Python (uv) and Node dependencies, and hledger
 just up             # start isolated local stack and print its address
 just check          # run full lint, typecheck, contract, unit, build, and acceptance checks
 ```

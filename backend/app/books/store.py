@@ -1,0 +1,262 @@
+"""The folder on disk: locks, and writes that happen completely or not at all.
+
+How a write survives being killed at any point:
+
+1. The new state is stored as a git commit that nothing refers to yet.
+2. `.git/books/pending` names that commit and the state before it. From here on the write counts.
+3. The files are replaced one by one, the history moves to the commit, and `pending` goes away.
+
+Whoever finds a `pending` that nobody is working on finishes step 3 before doing anything else.
+
+Two locks, both released by the system when a process dies:
+
+- On the folder: shared while reading the files, exclusive during steps 2 and 3. So a report never
+  sees half a write.
+- On `.git`: held by a writer from start to end. Take it before the other one.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import shutil
+import tempfile
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+from ..services.errors import ConflictError, DomainValidationError
+from .git import Git, GitError, create_repository, is_journal
+from .records import Snapshot
+from .undo import merge
+
+_PRIVATE = "books"  # the engine's own folder inside .git
+_SCRATCH_PREFIX = "tmp-"
+_writing_here = threading.local()
+
+
+class Store:
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.git = Git(folder)
+        self._repository = folder / ".git"
+        self._private = self._repository / _PRIVATE
+        self._pending = self._private / "pending"
+
+    # Reading
+
+    @property
+    def has_pending_write(self) -> bool:
+        return self._pending.exists()
+
+    @property
+    def is_unused(self) -> bool:
+        """Whether the folder is empty, or was left behind by a creation that didn't finish."""
+        names = {path.name for path in self.folder.iterdir()} - {".git.new"}
+        return not names or (
+            names == {".git"} and self._private.is_dir() and not self.has_pending_write
+        )
+
+    def files(self) -> Snapshot:
+        """The files as they are now. Only consistent while holding a lock."""
+        found: Snapshot = {}
+        for directory, folders, names in os.walk(self.folder):
+            folders[:] = sorted(name for name in folders if not name.startswith("."))
+            for name in sorted(names):
+                path = Path(directory, name)
+                relative = str(path.relative_to(self.folder))
+                if is_journal(relative) and (content := _read(path)) is not None:
+                    found[relative] = content
+        return found
+
+    @contextmanager
+    def reading(self) -> Iterator[Snapshot]:
+        """The files, which no write of the engine changes inside the block."""
+        while True:
+            with _locked(self.folder, fcntl.LOCK_SH):
+                if not self.has_pending_write:
+                    yield self.files()
+                    return
+            with _locked(self.folder, fcntl.LOCK_EX):
+                self._recover()
+
+    # Writing
+
+    @contextmanager
+    def writing(self, *, wait: bool = True) -> Iterator[bool]:
+        """Keep other writers out, after finishing what a killed one began.
+
+        Without `wait` it gives False when another writer is busy, this thread included.
+        """
+        mine: set[Path] = _writing_here.__dict__.setdefault("folders", set())
+        if self.folder in mine:
+            if wait:
+                raise RuntimeError("A write to these books is already open in this thread.")
+            yield False
+            return
+        self._ensure_repository()
+        with _locked(self._repository, fcntl.LOCK_EX, wait=wait) as locked:
+            if not locked:
+                yield False
+                return
+            mine.add(self.folder)
+            try:
+                self._prepare()
+                yield True
+            finally:
+                mine.remove(self.folder)
+
+    @contextmanager
+    def scratch(self) -> Iterator[Path]:
+        """A folder for work in progress. A later write cleans up after a killed process."""
+        self._private.mkdir(0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self._private, prefix=_SCRATCH_PREFIX) as name:
+            yield Path(name)
+
+    def apply(self, before: Snapshot, after: Snapshot, message: str) -> str:
+        """Turn the files from `before` into `after`, as one new commit. Needs the write lock."""
+        with self.scratch() as scratch:
+            head = self.git.head()
+            commit = self.git.commit(head, after, message, scratch)
+            start = self.git.tree(head, before, scratch)
+            with _locked(self.folder, fcntl.LOCK_EX):
+                if self.files() != before:
+                    raise ConflictError(
+                        "A file of the books was changed by hand in the meantime, so nothing was "
+                        "saved. Try again."
+                    )
+                self._set_pending(start, commit, scratch)
+                try:
+                    self._replace_files(before, after, scratch)
+                    commit = self._publish(start, commit, scratch)
+                except Exception:
+                    # If this fails too, `pending` stays, and the write is finished later on.
+                    self._replace_files(after, before, scratch)
+                    self._clear_pending()
+                    raise
+                self._clear_pending()
+        self.git.tidy()
+        return commit
+
+    def _ensure_repository(self) -> None:
+        if not self._repository.exists():
+            with _locked(self.folder, fcntl.LOCK_EX):
+                if not self._repository.exists():
+                    create_repository(self.folder, _PRIVATE)
+        if self._repository.is_symlink() or not self._repository.is_dir():
+            raise DomainValidationError(
+                "The books need a git repository of their own, but the .git in their folder "
+                "points to one somewhere else."
+            )
+
+    def _prepare(self) -> None:
+        """Leave the repository usable and without remains of a killed write."""
+        with _locked(self.folder, fcntl.LOCK_EX):
+            if not self.has_pending_write:
+                try:
+                    self.git.head()
+                except GitError:
+                    self.git.complete()
+            self._recover()
+            for path in self._private.glob(f"{_SCRATCH_PREFIX}*"):
+                shutil.rmtree(path, ignore_errors=True)
+
+    def _recover(self) -> None:
+        """Finish a write whose process died. Needs the exclusive lock on the folder."""
+        if not self.has_pending_write:
+            return
+        pending = json.loads(self._pending.read_bytes())
+        start, commit = pending["before"], pending["commit"]
+        head = self.git.head()
+        with self.scratch() as scratch:
+            # Once it's in the history the files were done, and may have changed since.
+            if head is None or not self.git.is_ancestor(commit, of=head):
+                before, after = self.git.files(start), self.git.files(commit)
+                self._replace_files(before, after, scratch)
+            self._publish(start, commit, scratch)
+        self._clear_pending()
+
+    def _publish(self, start: str, commit: str, scratch: Path) -> str:
+        """Make a commit part of the history, on top of one made by hand if need be."""
+        head = self.git.head()
+        [details] = self.git.commits([commit])
+        if head is None or details.parent == head or not self.git.is_ancestor(commit, of=head):
+            if details.parent != head:
+                files = self.git.files(commit)
+                commit = self.git.commit(head, files, details.message, scratch)
+                self._set_pending(start, commit, scratch)
+            self.git.advance(commit, head)
+        # The commit counts by now, so nothing may fail any more. The next one fills the index too.
+        with suppress(GitError, OSError):
+            self.git.update_index(commit, scratch)
+        return commit
+
+    def _replace_files(self, before: Snapshot, after: Snapshot, scratch: Path) -> None:
+        for name in sorted(before.keys() | after.keys()):
+            old, new = before.get(name), after.get(name)
+            path = self.folder / name
+            if old == new or (current := _read(path)) == new:
+                continue
+            if current != old:
+                # Changed by hand at this very moment, or after a kill. That text is never lost.
+                if current is None or old is None or new is None:
+                    continue
+                new = merge(current, old, new)
+            if new is not None:
+                self._replace_file(path, new, scratch)
+            elif current == old:
+                path.unlink(missing_ok=True)
+                _sync_folder(path.parent)
+
+    def _replace_file(self, path: Path, content: bytes, scratch: Path) -> None:
+        path = path.resolve()  # a link stays a link
+        path.parent.mkdir(0o700, parents=True, exist_ok=True)
+        staged = scratch / "staged"
+        with open(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        if path.exists():
+            shutil.copymode(path, staged)
+        staged.replace(path)
+        _sync_folder(path.parent)
+
+    def _set_pending(self, start: str, commit: str, scratch: Path) -> None:
+        content = json.dumps({"before": start, "commit": commit})
+        self._replace_file(self._pending, content.encode(), scratch)
+
+    def _clear_pending(self) -> None:
+        self._pending.unlink(missing_ok=True)
+        _sync_folder(self._private)
+
+
+@contextmanager
+def _locked(folder: Path, operation: int, *, wait: bool = True) -> Iterator[bool]:
+    """Gives False, without the lock, if it's taken and `wait` is off."""
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(descriptor, operation if wait else operation | fcntl.LOCK_NB)
+            locked = True
+        except BlockingIOError:
+            locked = False
+        yield locked
+    finally:
+        os.close(descriptor)
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _sync_folder(folder: Path) -> None:
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

@@ -1,0 +1,252 @@
+"""The text of a journal file, split into its entries without losing a byte.
+
+hledger stays the judge of what a journal means: `accept.py` compares every transaction found here
+with the ones hledger found, and refuses the files if the two disagree.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from functools import cached_property
+
+from ..services.errors import DomainValidationError
+
+_FULL_DATE_RE = re.compile(r"(\d{4})[-/.]\d{1,2}[-/.]\d{1,2}(?=[\s=]|$)")
+# The part of a transaction's first line in which a semicolon doesn't start a comment.
+_BEFORE_COMMENT_RE = re.compile(r"[^\s;]+[^\S\n]*[*!]?[^\S\n]*(?:\([^)\n]*\))?")
+_GIVEN_ID_RE = re.compile(r"(?:  ; |, | )id:[0-9a-f]{12}$")
+
+_PRICE_RE = re.compile(r'P\s+(\S+)(?:\s+\d{1,2}:\S+)?\s+(?:"([^"]*)"|([^\s\d.,;+-]+))')
+_ACCOUNT_RE = re.compile(r"account\s+(.*?)(?:\s{2,}|\t|$)")
+_COMMODITY_RE = re.compile(r'commodity\s+(?:[^";]*"([^"]*)"|([^;]*))')
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def decode(content: bytes) -> str:
+    """Bytes that aren't UTF-8 survive the way back through `encode`."""
+    return content.decode("utf-8", errors="surrogateescape")
+
+
+def encode(text: str) -> bytes:
+    return text.encode("utf-8", errors="surrogateescape")
+
+
+def writable(text: str) -> str:
+    """Text from outside, once it's known to survive being saved as UTF-8."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise DomainValidationError("The text has a character that can't be saved.") from exc
+    return text
+
+
+@dataclass(frozen=True)
+class _Tag:
+    name: str
+    value: str
+    line: int
+    start: int  # of the value within its line, spaces included
+    end: int
+
+
+def _comment_start(header: str) -> int:
+    before = _BEFORE_COMMENT_RE.match(header)
+    return header.find(";", before.end() if before else 0)
+
+
+def _tags(text: str) -> Iterator[_Tag]:
+    """The tags of a transaction, read the way hledger does. Those of its postings don't count."""
+    for number, line in enumerate(text.split("\n")):
+        if number and not line.lstrip().startswith(";"):
+            return
+        line = line.rstrip("\r")
+        position = (line.find(";") if number else _comment_start(line)) + 1
+        while position and (colon := line.find(":", position)) >= 0:
+            words = line[position:colon]
+            if not words or words[-1].isspace():
+                position = colon + 1
+                continue
+            comma = line.find(",", colon)
+            end = len(line) if comma < 0 else comma
+            value = line[colon + 1 : end].strip()
+            yield _Tag(words.split()[-1], value, number, colon + 1, end)
+            position = end + 1
+
+
+def transaction_id(text: str) -> str | None:
+    return next((tag.value for tag in _tags(text) if tag.name == "id" and tag.value), None)
+
+
+def with_id(text: str, entry_id: str) -> str:
+    """The transaction with this id, in place of the one it has or added to its first line."""
+    lines = text.split("\n")
+    tags = [tag for tag in _tags(text) if tag.name == "id"]
+    if tags:
+        tag = next((tag for tag in tags if tag.value), tags[0])
+        line = lines[tag.line]
+        lines[tag.line] = f"{line[: tag.start]}{entry_id}{line[tag.end :]}"
+        return "\n".join(lines)
+    header = lines[0].rstrip()
+    ending = "\r" if lines[0].endswith("\r") else ""
+    start = _comment_start(header)
+    separator = "  ; "
+    if start >= 0:
+        # After a comma, an existing tag keeps its value.
+        separator = ", " if header[start + 1 :].strip() else " "
+    lines[0] = f"{header}{separator}id:{entry_id}{ending}"
+    return "\n".join(lines)
+
+
+def without_given_id(text: str) -> str:
+    """Undoes `with_id` for a transaction that had no id, apart from spaces at the line's end."""
+    header, *rest = text.split("\n")
+    return "\n".join([_GIVEN_ID_RE.sub("", header.rstrip()).rstrip(), *rest])
+
+
+@dataclass(eq=False)
+class Block:
+    """An entry (a transaction, a directive or a comment), and the blank lines after it.
+
+    Its text never changes: an edited entry is a new block.
+    """
+
+    text: str  # empty only for blank lines at the top of a file
+    gap: str  # the end of its last line, and the blank lines that follow
+
+    @cached_property
+    def is_transaction(self) -> bool:
+        return self.text[:1].isascii() and self.text[:1].isdigit()
+
+    @cached_property
+    def id(self) -> str | None:
+        return transaction_id(self.text) if self.is_transaction else None
+
+    @cached_property
+    def key(self) -> tuple[str, ...] | None:
+        """What the entry is about. Two versions of the same entry share it. None for the rest."""
+        header, *lines = self.text.split("\n")
+        if self.is_transaction:
+            return ("transaction", self.id) if self.id else None
+        if match := _PRICE_RE.match(header):
+            return ("price", re.sub("[/.]", "-", match[1]), match[2] or match[3])
+        if match := _ACCOUNT_RE.match(header):
+            return ("account", match[1])
+        if match := _COMMODITY_RE.match(header):
+            return ("commodity", match[1] or re.sub(r"[\d\s.,+-]", "", match[2]))
+        if header[:1] in ("~", "="):
+            postings = (line.strip() for line in lines)
+            accounts = [re.split(r"\s{2,}|\t", line)[0] for line in postings if line[:1] != ";"]
+            return ("rule", " ".join(header.split(";")[0].split()), *accounts)
+        return None
+
+
+def _split(text: str) -> Iterator[Block]:
+    lines = text.split("\n")
+    lines = [f"{line}\n" for line in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
+    entry = gap = ""
+    in_comment = False
+    for line in lines:
+        if in_comment:
+            entry += gap + line
+            gap = ""
+            in_comment = line.rstrip() != "end comment"
+        elif not line.strip():
+            gap += line
+            continue
+        elif entry and not gap and line[0].isspace():
+            entry += line
+        else:
+            if entry or gap:
+                yield _block(entry, gap)
+            entry, gap = line, ""
+            in_comment = line.rstrip() == "comment"
+    if entry or gap:
+        yield _block(entry, gap)
+
+
+def _block(entry: str, gap: str) -> Block:
+    text = entry.removesuffix("\n").removesuffix("\r")
+    return Block(text, entry[len(text) :] + gap)
+
+
+class Document:
+    """A journal file that can be changed one entry at a time. All else stays byte for byte."""
+
+    def __init__(self, text: str) -> None:
+        self.blocks = list(_split(text))
+        self._newline = "\r\n" if "\r\n" in text else "\n"
+
+    def text(self) -> str:
+        text = "".join(block.text + block.gap for block in self.blocks)
+        # An entry added after an unfinished `comment` block, for one, would vanish into it.
+        if [b.text for b in _split(text) if b.text] != [b.text for b in self.blocks if b.text]:
+            raise DomainValidationError("The entry would run into the text around it.")
+        return text
+
+    def lines(self) -> Iterator[tuple[int, Block]]:
+        """Each entry with the number of its first line."""
+        line = 1
+        for block in self.blocks:
+            yield line, block
+            line += block.text.count("\n") + block.gap.count("\n")
+
+    def find(self, entry_id: str) -> int | None:
+        return next((i for i, block in enumerate(self.blocks) if block.id == entry_id), None)
+
+    def replace(self, index: int, text: str) -> None:
+        self.blocks[index] = Block(text, self.blocks[index].gap)
+
+    def in_own_newlines(self, text: str) -> str:
+        return text.replace("\n", self._newline)
+
+    def append(self, text: str, *, blank_line: bool) -> None:
+        """Add an entry at the end."""
+        if self.blocks:
+            last = self.blocks[-1]
+            gap = last.gap if last.gap.endswith("\n") else last.gap + self._newline
+            if blank_line and last.text and gap.count("\n") < 2:
+                gap += self._newline
+            last.gap = gap
+        self.blocks.append(Block(self.in_own_newlines(text), self._newline))
+
+    def remove(self, index: int) -> None:
+        removed = self.blocks.pop(index)
+        if index and index == len(self.blocks):
+            # What ended the file still does, instead of the space between the two.
+            self.blocks[-1].gap = removed.gap
+
+    def insert_after(self, index: int, block: Block, *, previous_gap: str) -> None:
+        """Put an entry back after another one, which had this gap when both were there."""
+        previous = self.blocks[index]
+        if index == len(self.blocks) - 1:
+            block.gap = previous.gap
+            previous.gap = self._line_end(previous_gap)
+        self.blocks.insert(index + 1, block)
+
+    def insert_before(self, index: int, block: Block) -> None:
+        block.gap = self._line_end(block.gap)
+        self.blocks.insert(index, block)
+
+    def _line_end(self, gap: str) -> str:
+        return gap if "\n" in gap else self._newline
+
+
+def single_transaction(text: str) -> tuple[str, str]:
+    """The one transaction in the text, cleaned of blank lines around it, and its year."""
+    lines = writable(text).replace("\r\n", "\n").rstrip().split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    text = "\n".join(lines)
+    blocks = Document(text).blocks
+    date = _FULL_DATE_RE.match(text)
+    if len(blocks) != 1 or not date:
+        raise DomainValidationError(
+            "Write exactly one transaction, starting with its full date, such as 2026-01-31."
+        )
+    return text, date[1]
