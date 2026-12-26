@@ -18,6 +18,7 @@
 		type Transaction
 	} from './data';
 	import NewCategoryForm from './NewCategoryForm.svelte';
+	import Reason from './Reason.svelte';
 	import TransactionDetails from './TransactionDetails.svelte';
 
 	interface Props {
@@ -234,7 +235,7 @@
 {#if error}
 	<tr class="ui-table__more" data-transaction={id}>
 		<td colspan="6" data-fold="all">
-			<Notice tone="error"><pre class="ui-code">{error}</pre></Notice>
+			<Notice tone="error"><Reason text={error} /></Notice>
 		</td>
 	</tr>
 {/if}

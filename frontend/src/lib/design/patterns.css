@@ -935,6 +935,11 @@
 		}
 
 		/* More lines than elsewhere: the payee, when and where, the category, and the buttons. */
+		.ui-table--transactions tr {
+			/* Room for both sides of a trade. */
+			grid-template-columns: auto auto minmax(0, 1fr) fit-content(70%);
+		}
+
 		.ui-table--transactions [data-fold='detail'] {
 			grid-area: 2 / 1 / 3 / 2;
 		}
@@ -966,6 +971,10 @@
 		/* Two buttons don't fit next to the category. */
 		.ui-table--transactions [data-wide] {
 			grid-area: 4 / 1 / 5 / 5;
+		}
+
+		.ui-table--transactions tr:has([data-wide]) [data-fold='category'] {
+			grid-column: 1 / -1;
 		}
 
 		.ui-page-back {

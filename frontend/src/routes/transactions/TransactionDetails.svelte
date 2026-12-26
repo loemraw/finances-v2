@@ -11,6 +11,7 @@
 		type Names,
 		type Transaction
 	} from './data';
+	import Reason from './Reason.svelte';
 
 	interface Props {
 		transaction: Transaction;
@@ -158,7 +159,7 @@
 			</div>
 			{#if problem}
 				<Notice tone="error">
-					<pre class="ui-code">{problem}</pre>
+					<Reason text={problem} />
 					{#if isBehind}<p>Saving again keeps what you typed.</p>{/if}
 				</Notice>
 			{/if}

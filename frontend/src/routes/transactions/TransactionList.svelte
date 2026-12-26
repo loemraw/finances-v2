@@ -3,18 +3,21 @@
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { searchAddress } from '$lib/navigation';
 	import { Button, Notice, Table } from '$lib/ui';
-	import { loadCategories, loadList, TO_REVIEW, type ListPage } from './data';
+	import { loadCategories, loadList, TO_REVIEW, type ListPage, type Names } from './data';
 	import TransactionRow from './TransactionRow.svelte';
 
 	interface Props {
 		/** What the page shows first. It refreshes itself after a save. */
 		initial: Extract<ListPage, { state: 'ready' }>;
+		/** What own accounts are called. */
+		accounts: Names['accounts'];
 	}
 
-	let { initial }: Props = $props();
+	let { initial, accounts }: Props = $props();
 
 	const { q } = untrack(() => initial);
-	let names = $state.raw(untrack(() => initial.names));
+	let categories = $state.raw(untrack(() => initial.categories));
+	const names = $derived<Names>({ accounts, categories });
 	let list = $state.raw(untrack(() => initial.list));
 	/** What was saved, if the rows don't show it themselves. */
 	let done = $state<string | null>(null);
@@ -40,16 +43,16 @@
 		const place = list.transactions.findIndex(({ id }) => id === focused?.transaction);
 		done = null;
 		try {
-			const [next, categories] = await Promise.all([
+			const [next, nextCategories] = await Promise.all([
 				loadList(q, { limit: list.transactions.length }),
-				isNewCategory ? loadCategories() : names.categories
+				isNewCategory ? loadCategories() : categories
 			]);
 			// Each load has every change from before it started, so an older one adds nothing.
 			if (refreshing > shown) {
 				shown = refreshing;
 				stale = null;
 				list = next;
-				names = { ...names, categories };
+				categories = nextCategories;
 			}
 		} catch {
 			if (refreshing > shown) {

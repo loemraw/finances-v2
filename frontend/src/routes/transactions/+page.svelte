@@ -1,10 +1,13 @@
 <script lang="ts">
+	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { loadProblem } from '$lib/books/book';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
 	import { searchAddress } from '$lib/navigation';
 	import { Button, LinkButton, LoadProblem, Notice, PageHeader, TextField } from '$lib/ui';
-	import { HELP_ADDRESS } from './data';
+	import { HELP_ADDRESS, lastAccountNames, loadAccountNames } from './data';
+	import Reason from './Reason.svelte';
 	import TransactionList from './TransactionList.svelte';
 	import type { PageProps } from './$types';
 
@@ -12,7 +15,21 @@
 
 	/** What is typed, which starts as what the address asks for. */
 	let typed = $derived(data.q);
+	/** What's wrong with the books, which the rows don't wait for. */
+	let problem = $state(untrack(() => (data.state === 'failed' ? data.problem : null)));
+	let accounts = $state.raw(lastAccountNames());
 	let search: HTMLFormElement | undefined = $state();
+
+	async function loadRest() {
+		await Promise.all([
+			loadProblem().then((found) => (problem = found)),
+			loadAccountNames().then((names) => (accounts = names))
+		]);
+	}
+
+	async function checkAgain() {
+		await Promise.all([reload(), loadRest()]);
+	}
 
 	async function find(q: string) {
 		// A newer search replaces one that is still loading.
@@ -29,6 +46,7 @@
 		search?.querySelector('input')?.focus();
 		void find('');
 	}
+	onMount(() => void loadRest());
 </script>
 
 <PageHeader title="Transactions">
@@ -37,7 +55,7 @@
 	{/snippet}
 </PageHeader>
 
-<BooksProblem problem={data.problem} />
+<BooksProblem {problem} oncheck={checkAgain} />
 
 <form class="ui-search" role="search" onsubmit={submit} bind:this={search}>
 	<TextField
@@ -54,10 +72,10 @@
 
 {#if data.state === 'ready'}
 	{#key data}
-		<TransactionList initial={data} />
+		<TransactionList initial={data} {accounts} />
 	{/key}
 {:else if data.state === 'refused'}
-	<Notice tone="error"><pre class="ui-code">{data.reason}</pre></Notice>
-{:else if data.reason !== data.problem}
-	<LoadProblem reason={data.reason} onretry={reload} />
+	<Notice tone="error"><Reason text={data.reason} /></Notice>
+{:else if data.reason !== problem}
+	<LoadProblem reason={data.reason} onretry={checkAgain} />
 {/if}

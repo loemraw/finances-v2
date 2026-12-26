@@ -6,6 +6,7 @@
 	import { Button, focusFirstInvalid, Notice, SavingNote, SelectField, TextField } from '$lib/ui';
 	import type { Account } from '../../accounts/data';
 	import { groupCategories, nameOf, type Names } from '../data';
+	import Reason from '../Reason.svelte';
 
 	interface Props {
 		/** What amounts are in. */
@@ -157,7 +158,7 @@
 	</div>
 	<TextField label="Note" qualifier="optional" maxlength={500} bind:value={note} />
 	{#if error}
-		<Notice tone="error"><pre class="ui-code">{error}</pre></Notice>
+		<Notice tone="error"><Reason text={error} /></Notice>
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary">Add</Button>

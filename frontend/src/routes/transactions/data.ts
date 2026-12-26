@@ -1,5 +1,5 @@
 import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
-import type { Book, Fetch } from '$lib/books/book';
+import { loadProblem, type Book, type Fetch } from '$lib/books/book';
 import { formatAmount, formatChange, formatList, formatRecentDate } from '$lib/format';
 import type { KeyValueItem, SelectGroup } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
@@ -26,11 +26,12 @@ export interface Names {
 	categories: string[];
 }
 
-export type ListPage =
-	| Ready<{ q: string; names: Names; list: Transactions }>
+export type ListPage = { q: string } & (
+	| { state: 'ready'; list: Transactions; categories: string[] }
 	/** hledger doesn't understand the search. */
-	| { state: 'refused'; problem: string | null; q: string; reason: string }
-	| (Failed & { q: string });
+	| { state: 'refused'; reason: string }
+	| Failed
+);
 export type NewPage = Ready<{ book: Book; names: Names; active: Account[] }> | Failed;
 
 export function loadList(
@@ -47,30 +48,36 @@ export async function loadCategories(fetch?: Fetch): Promise<string[]> {
 	return categories.map(({ id }) => id);
 }
 
+/** The rows alone. What the accounts are called takes longer, so the page asks for it itself. */
 export async function loadListPage(q: string, fetch?: Fetch): Promise<ListPage> {
-	const page = await withBook<ListPage>(fetch, async (loading) => {
-		const [{ problem }, { accounts }, categories, list] = await Promise.all([
-			loading,
-			loadAccounts(fetch),
-			loadCategories(fetch),
-			loadList(q, {}, fetch).catch((err: unknown) => {
-				if (q && err instanceof ApiError && err.status === 422) {
-					return err.message;
-				}
-				throw err;
-			})
-		]);
-		return typeof list === 'string'
-			? { state: 'refused', problem, q, reason: list }
-			: {
-					state: 'ready',
-					problem,
-					q,
-					names: { accounts: nameAccounts(accounts), categories },
-					list
-				};
-	});
-	return { q, ...page };
+	const categories = loadCategories(fetch);
+	categories.catch(() => {});
+	try {
+		const list = await loadList(q, {}, fetch);
+		return { q, state: 'ready', list, categories: await categories };
+	} catch (err) {
+		const reason = reasonFor(err);
+		const problem = await loadProblem(fetch);
+		return q && reason !== problem && err instanceof ApiError && err.status === 422
+			? { q, state: 'refused', reason }
+			: { q, state: 'failed', problem, reason };
+	}
+}
+
+/** From the last time, so that names don't change while someone is looking. */
+let knownNames: Names['accounts'] = new Map();
+
+export function lastAccountNames(): Names['accounts'] {
+	return knownNames;
+}
+
+export async function loadAccountNames(): Promise<Names['accounts']> {
+	try {
+		knownNames = nameAccounts((await loadAccounts()).accounts);
+	} catch {
+		// The rows go without them, by a longer name.
+	}
+	return knownNames;
 }
 
 export function loadNewPage(fetch?: Fetch): Promise<NewPage> {
@@ -80,7 +87,8 @@ export function loadNewPage(fetch?: Fetch): Promise<NewPage> {
 			loadAccounts(fetch),
 			loadCategories(fetch)
 		]);
-		const names = { accounts: nameAccounts(accounts), categories };
+		knownNames = nameAccounts(accounts);
+		const names = { accounts: knownNames, categories };
 		const active = accounts.filter((account) => account.closed === null);
 		return { state: 'ready', problem: book.problem, book, names, active };
 	});
