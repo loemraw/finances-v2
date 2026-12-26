@@ -14,15 +14,16 @@ anything differs, or too much has changed, the full list decides.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 
 from ..services.errors import DomainValidationError
 from .hledger import Hledger, Names, Transaction
-from .journal import Document, decode, new_id, with_id
+from .journal import Block, Document, decode, new_id, with_id
 from .records import Snapshot
 
 # A query gets slower with each id in it, until listing everything is faster.
@@ -125,10 +126,16 @@ class Accepted:
         return {name: view.document for name, view in self.views.items()}
 
 
-def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None) -> Accepted:
+def accept(
+    files: Snapshot,
+    workspace: Workspace,
+    start: Accepted | None = None,
+    recorded: Snapshot | None = None,
+) -> Accepted:
     """Check the files and give ids where they're missing. Raises if hledger refuses them.
 
     `start` is an earlier state that was accepted. The closer it is, the less there is to do.
+    `recorded` is the last one in the history. Both tell a transaction from a copy of it.
     """
     workspace.show(files)
     assumed = start.views.keys() if start and _same_includes(start.files, files) else None
@@ -144,7 +151,7 @@ def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None)
                 views = _views(files, included, start)
             confirmed = _confirm_all(views, workspace)
         transactions, names = confirmed
-        complete = _give_ids(files, views, transactions)
+        complete = _give_ids(files, views, transactions, start, recorded or {})
         if complete == files:
             return Accepted(files, views, names)
         files = complete
@@ -231,18 +238,54 @@ def _places(transactions: list[Transaction]) -> dict[tuple[str, int], str | None
 
 
 def _give_ids(
-    files: Snapshot, views: Mapping[str, FileView], transactions: list[Transaction]
+    files: Snapshot,
+    views: Mapping[str, FileView],
+    transactions: list[Transaction],
+    start: Accepted | None,
+    recorded: Snapshot,
 ) -> Snapshot:
+    def index_of(found: Transaction) -> int:
+        return bisect_left(views[found.file].lines, found.line)
+
+    @cache
+    def recorded_view(file: str) -> FileView | None:
+        return FileView(recorded[file]) if file in recorded else None
+
+    def order(found: Transaction) -> tuple[int, int, str, int]:
+        """The original comes first. If nothing tells which that is, the one further up does."""
+        block = views[found.file].document.blocks[index_of(found)]
+        accepted_view = start.views.get(found.file) if start else None
+        return (
+            _difference(block, accepted_view),
+            _difference(block, recorded_view(found.file)),
+            found.file,
+            found.line,
+        )
+
+    by_id: defaultdict[str | None, list[Transaction]] = defaultdict(list)
+    for found in transactions:
+        by_id[found.id].append(found)
+    without = by_id.pop(None, [])
+    for same in by_id.values():
+        if len(same) > 1:
+            without += sorted(same, key=order)[1:]
+
     changed: dict[str, Document] = {}
-    seen: set[str] = set()
-    # hledger lists them by date. Of two with the same id, the copy is the one further down.
-    for found in sorted(transactions, key=lambda found: (found.file, found.line)):
-        entry_id = found.id
-        if entry_id is None or entry_id in seen:
-            entry_id = new_id()
-            view = views[found.file]
-            document = changed.setdefault(found.file, view.document.copy())
-            index = view.lines.index(found.line)
-            document.replace(index, with_id(document.blocks[index].text, entry_id))
-        seen.add(entry_id)
+    for found in without:
+        if found.file not in changed:
+            changed[found.file] = views[found.file].document.copy()
+        document, index = changed[found.file], index_of(found)
+        document.replace(index, with_id(document.blocks[index].text, new_id()))
     return {**files, **{name: document.saved() for name, document in changed.items()}}
+
+
+def _difference(block: Block, earlier: FileView | None) -> int:
+    """How far a transaction is from the one with its id in an earlier version of its file.
+
+    0 if it's the same, 1 if its text changed, and 2 if there was none.
+    """
+    if earlier is None or block.id is None:
+        return 2
+    blocks = [earlier.document.blocks[i] for i in earlier.by_id_value.get(block.id.lower(), ())]
+    texts = [old.text for old in blocks if old.id == block.id]
+    return int(block.text not in texts) if texts else 2
