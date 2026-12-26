@@ -108,6 +108,47 @@ describe('setting a target', () => {
 		expect(targets(id)).toEqual([amount, amount, amount, amount]);
 	});
 
+	it('starts on every month from now on, unless it is set for this month only', async () => {
+		addMonth();
+		budget.addTarget(GROCERIES, '-600', '2026-10');
+		budget.addTarget('Expenses:Rent', '-1500', DECEMBER, { only_month: true });
+		await openBudget();
+
+		for (const [button, name, months] of [
+			['Change target for Rent', 'Target for Rent', 'Only December'],
+			['Change target for Groceries', FORM, 'From December on'],
+			['Set a target for Salary', 'Target for Salary', 'From December on'],
+			['Change target for Rent', 'Target for Rent', 'Only December'],
+			['Add a target', 'Add a target', 'From December on']
+		] as const) {
+			const form = await openForm(button, name);
+			expect(isChosen(form, months), `${button}: ${months}`).toBe(true);
+			await press('Cancel', form);
+			await formIsClosed();
+		}
+	});
+
+	it.each([
+		{ group: 'Money out', id: 'Expenses:Gifts', other: 'Income:Gifts', saved: '-25' },
+		{ group: 'Money in', id: 'Income:Gifts', other: 'Expenses:Gifts', saved: '25' }
+	])('is for the right one of two names, under "$group"', async ({ group, id, other, saved }) => {
+		addMonth();
+		budget.declare('Expenses:Gifts', 'Income:Gifts');
+		await openBudget();
+		const form = await openForm('Add a target', 'Add a target');
+		const picker = within(field('What for', form));
+		const accounts = picker.getByRole('group', { name: 'Accounts' });
+		expect(within(accounts).getByRole('option', { name: 'Brokerage' })).toBeEnabled();
+
+		await choose(picker.getByRole('group', { name: group }), 'Gifts');
+		await fillIn(form, '25', 'From December on');
+		await press('Save', form);
+		await formIsClosed();
+
+		expect(budget.target(id, DECEMBER)?.amount).toBe(saved);
+		expect(budget.target(other, DECEMBER)).toBeUndefined();
+	});
+
 	it('can be for something that had no money this month', async () => {
 		addMonth();
 		budget.declare('Expenses:Travel', 'Expenses:Food:Restaurants');

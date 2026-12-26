@@ -87,6 +87,20 @@ describe('a month', () => {
 		}
 	);
 
+	it.each([
+		['Groceries', 'Expenses:Groceries', '-7.25', /7\.25 left/],
+		['Groceries', 'Expenses:Groceries', '7.25', /7\.25 over/],
+		['Salary', 'Income:Salary', '-7.25', /7\.25 extra/]
+	])('takes what is left from the server: %s (%s), %s', async (name, id, left, says) => {
+		addMonth();
+		// It doesn't fit the other two figures, so a page that works it out says something else.
+		budget.addTarget(id, id.startsWith('Income') ? '6200' : '-600', DECEMBER, { left });
+		await openBudget();
+
+		expect(words(name)).toMatch(says);
+		expect(words(name).match(/left|over|to come|extra/g)).toHaveLength(1);
+	});
+
 	it('lists what a line sums up underneath it', async () => {
 		addMonth();
 		backend.addAccount({
@@ -127,11 +141,13 @@ describe('a month', () => {
 		addMonth();
 		backend.addAsset('JPY', 'Japanese Yen');
 		budget.spend(DECEMBER, { 'Expenses:Groceries': '-1000', 'Expenses:Trip': '-9000' }, 'JPY');
+		budget.addTarget('Expenses:Trip', '-100', DECEMBER);
 		await openBudget();
 
 		expectAmount(words('Groceries'), '−$480.00');
 		expect(words('Groceries')).toMatch(/Leaves out.*(JPY|Japanese Yen)/);
 		expect(words('Trip')).toContain('No price');
+		expect(words('Trip'), 'nobody knows what is left').not.toMatch(/\d (left|over)/);
 		expect(words('Rent')).not.toMatch(/Leaves out|No price/);
 		for (const label of ['Money out', 'Left over']) {
 			expect(figure(label)).toMatch(/Leaves out.*(JPY|Japanese Yen)/);

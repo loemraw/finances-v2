@@ -21,6 +21,7 @@ import {
 export interface Target {
 	amount: { asset: string; quantity: string };
 	value: Total;
+	left: Total;
 	only_month: boolean;
 	by_hand: boolean;
 }
@@ -45,6 +46,8 @@ interface Rule {
 	/** The first month it isn't for any more, and those left out before that. */
 	until: string | null;
 	except: string[];
+	/** What is left according to the server, for a test that needs it to be something else. */
+	left?: string;
 	by_hand: boolean;
 }
 
@@ -219,7 +222,7 @@ export class FakeBudget {
 				id,
 				actual,
 				direction: isIn ? 'in' : 'out',
-				target: rule ? this.targetOf(rule) : null,
+				target: rule ? this.targetOf(rule, actual) : null,
 				parts:
 					parts.length === 1 && parts[0] === id
 						? []
@@ -240,10 +243,12 @@ export class FakeBudget {
 		);
 	}
 
-	private targetOf({ amount, only_month, by_hand }: Rule): Target {
+	private targetOf({ amount, only_month, by_hand, left }: Rule, actual: Total): Target {
+		const rest = printDecimal(parseDecimal(amount) - size(actual));
 		return {
 			amount: { asset: this.backend.main!, quantity: amount },
 			value: { value: amount, missing: [] },
+			left: { value: actual.value && (left ?? rest), missing: actual.missing },
 			...{ only_month, by_hand }
 		};
 	}
