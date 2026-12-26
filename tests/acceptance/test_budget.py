@@ -219,6 +219,7 @@ def test_every_line_of_a_real_month(app: App, books: Folder) -> None:
     assert [line["id"] for line in lines] == list(LINES)
     assert [line["direction"] for line in lines] == ["out"] * 9 + ["in"] * 2
     assert all(line["target"] is None and line["parts"] == [] for line in lines)
+    assert budget["not_shown"] is None
 
     # The months around it have only what is theirs.
     for month in ("2024-10", "2024-12"):
@@ -329,6 +330,50 @@ def test_each_query_finds_what_is_behind_its_figure(app: App, books: Folder) -> 
         FOOD: sorted([*groceries, "Dinner"]),
         MORTGAGE: ["Mortgage payment", "Paid extra"],
     }
+
+
+def test_what_no_line_shows_is_said(app: App, books: Folder) -> None:
+    """Rare ones, where the everyday accounts change by something else than the rest says."""
+    conversion = "Equity:Conversion"
+    books.fill(
+        accounts=f"{ACCOUNTS}account {conversion}\n",
+        prices=PRICES,
+        entries=f"""\
+2024-09-05 With nothing on the other side
+    ({CHECKING})  50 USD
+    ({WALLET})  500 JPY
+
+2024-10-31 Dinner, which hledger counts in November
+    {RESTAURANTS}  40 USD  ; date:2024-11-02
+    {CARD}
+
+2024-12-05 Euros through equity
+    {WALLET}  50 EUR
+    {conversion}  -50 EUR
+    {conversion}  59 USD
+    {CHECKING}  -59 USD
+
+2025-01-05 Euros through equity, also with a price
+    {WALLET}  50 EUR @ 1.18 USD
+    {conversion}  -50 EUR
+    {conversion}  59 USD
+    {CHECKING}  -59 USD
+""",
+    )
+
+    expected = {
+        "2024-09": ({}, (Decimal(50), ["JPY"])),
+        "2024-10": ({}, usd("-40")),
+        "2024-11": ({RESTAURANTS: usd("-40")}, usd("40")),
+        "2024-12": ({}, usd("16")),  # 50 * 1.50, the last price, without the 59
+        "2025-01": ({}, None),
+    }
+    for month, (lines, not_shown) in expected.items():
+        budget = read(app, month)
+        assert actuals(budget) == lines
+        assert value(budget["unexplained"]) == usd("0")
+        found = budget["not_shown"]
+        assert (found and value(found)) == not_shown, month
 
 
 def test_a_purchase_that_was_returned_counts_nowhere(app: App, books: Folder) -> None:
