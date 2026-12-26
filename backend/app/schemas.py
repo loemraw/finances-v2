@@ -368,6 +368,96 @@ class TargetIn(_Input):
     only_month: bool
 
 
+# What changed
+
+
+class ReasonKind(StrEnum):
+    INCOME = "income"
+    SPENDING = "spending"
+    ACCOUNT = "account"
+    UNEXPLAINED = "unexplained"
+    ADDED = "added"
+
+
+class ReasonOut(BaseModel):
+    """`effect` is what it did to the net worth or the account. `query` finds its transactions."""
+
+    kind: ReasonKind
+    account: str
+    effect: str
+    payees: list[str]
+    count: int
+    query: str
+
+
+class MoneyOut(BaseModel):
+    total: str
+    reasons: list[ReasonOut]
+
+
+class PriceReasonOut(BaseModel):
+    """`is_first` is for an asset that had no price at the start and has one at the end."""
+
+    asset: str
+    effect: str
+    quantity: str
+    from_price: str | None
+    to_price: str | None
+    is_first: bool
+
+
+class PricesOut(BaseModel):
+    total: str
+    reasons: list[PriceReasonOut]
+
+
+class ChangesOut(BaseModel):
+    """`start`, `money`, `prices` and `not_explained` add up to `end` in full digits."""
+
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    since: str = Field(alias="from")
+    until: str = Field(alias="to")
+    account: str | None
+    start: TotalOut
+    end: TotalOut
+    change: TotalOut
+    money: MoneyOut
+    prices: PricesOut
+    not_explained: str | None
+
+
+class LargestOut(BaseModel):
+    kind: ReasonKind | Literal["price"]
+    name: str
+    effect: str
+
+
+class DayOut(BaseModel):
+    date: str
+    end: TotalOut
+    change: str
+    money: str
+    prices: str
+    not_explained: str | None
+    largest: LargestOut | None
+
+
+class DaysOut(BaseModel):
+    days: list[DayOut]
+
+
+class LaterOut(BaseModel):
+    """What the books said that day, and say now. `effect` is what the transactions make of it,
+    and `others` the rest, such as a price that came later."""
+
+    said: str
+    says: str
+    transactions: list[TransactionOut]
+    effect: str
+    others: str
+
+
 # History
 
 

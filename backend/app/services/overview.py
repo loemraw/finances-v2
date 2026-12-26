@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 
-from ..books import EXACT_PLACES, Books, Draft, amounts_of, exactly, priced, table, without_lot
+from ..books import Books, Draft, amounts_of, exactly, priced, table, without_lot
 from ..money import plain
 from ..schemas import (
     AccountOut,
@@ -26,19 +26,17 @@ from ..schemas import (
     Kind,
     TotalOut,
 )
-from .errors import DomainValidationError, NotFoundError
+from .errors import ConflictError, DomainValidationError, NotFoundError
+from .prices import one_of_each, price_text, prices_command, read_prices, value_of
 from .unmoved import read_unmoved, unmoved_command
 
 OWNED = "^(Assets|Liabilities):"
 _CATEGORY_RE = re.compile("(Income|Expenses):", re.IGNORECASE)  # like hledger's queries
 # Where the difference goes when someone says what an account holds.
 UNEXPLAINED = "Equity:Unexplained changes"
-# Holds one of each asset, only in what hledger is told besides the books, to learn its price.
-_ONE_OF = "One of each asset"
+OPENING = "Equity:Opening balances"
 # Enough to multiply and add up the largest amounts without rounding.
 _DIGITS = 100
-# A price that hledger turned around, such as 1/3, takes more decimals than what it's used for.
-_PRICE_PLACES = 40
 
 # Someone may have the page open from before that.
 NO_ACCOUNT = "There's no such account. It may have been renamed."
@@ -146,6 +144,23 @@ def main_asset(assets: Mapping[str, Tags]) -> str | None:
     return next((symbol for symbol, tags in assets.items() if "main" in tags), None)
 
 
+def needed_main_asset(assets: Mapping[str, Tags]) -> str:
+    main = main_asset(assets)
+    if main is None:
+        raise ConflictError("Choose your main asset first")
+    return main
+
+
+def by_name(assets: Mapping[str, Tags], main: str | None) -> Callable[[str], tuple[bool, str, str]]:
+    """Sorts assets: the main one first, and then by the name people see."""
+
+    def key(symbol: str) -> tuple[bool, str, str]:
+        name = assets.get(symbol, {}).get("name") or symbol
+        return symbol != main, name.casefold(), symbol
+
+    return key
+
+
 @dataclass(frozen=True)
 class Overview:
     book: BookOut
@@ -248,11 +263,8 @@ class _Questions:
             "holdings": ["balance", "-N", "--layout", "bare", *exact, OWNED, *until],
         }
         if main is not None:
-            as_table = ["-E", "-N", "-O", "csv", "--layout", "bare"]
-            worth = [f"--value=end,{main}", *exactly([main], places=_PRICE_PLACES)]
-            self.commands["prices"] = ["balance", *as_table, f"^{_ONE_OF}:", *until, *worth]
-        one_of_each = [f'  {_ONE_OF}:{number}  1 "{s}"' for number, s in enumerate(symbols)]
-        self.also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
+            self.commands["prices"] = prices_command(symbols, main, *until)
+        self.also = one_of_each(symbols, today)
 
 
 class _Reports:
@@ -267,6 +279,7 @@ class _Reports:
     ) -> None:
         self._declared = assets
         self.main = asked.main
+        self._by_name = by_name(assets, self.main)
         symbols = asked.symbols
         said = dict(zip(asked.commands, answers, strict=True))
         names = said["names"].splitlines()
@@ -296,12 +309,8 @@ class _Reports:
                     "such as USD, to the amounts in the books that have only a number."
                 )
 
-        self._prices = {
-            symbols[int(row["account"].rpartition(":")[2])]: Decimal(row["balance"])
-            for row in table(said.get("prices", ""))
-            # hledger gives nothing at all as a 0 without an asset.
-            if row["commodity"] in (self.main, "")
-        }
+        columns = read_prices(said["prices"], symbols, self.main) if self.main else []
+        self._prices = columns[0] if columns else {}
         days = _price_days(priced(said["price list"]), self.main) if self.main else {}
         self._price_days = {asset: day for asset, day in days.items() if asset in self._prices}
 
@@ -310,23 +319,13 @@ class _Reports:
             self._quantities[account].setdefault(asset, Decimal(0))
             self.last_moved[account, asset] = max(day, self.last_moved.get((account, asset), ""))
 
-    def _by_name(self, symbol: str) -> tuple[bool, str, str]:
-        """The main asset first, and then by the name people see."""
-        name = self._declared.get(symbol, {}).get("name") or symbol
-        return symbol != self.main, name.casefold(), symbol
-
     def _price(self, asset: str) -> str | None:
-        price = None if asset == self.main else self._prices.get(asset)
-        return None if price is None else plain(_rounded(price))
+        return None if self.main is None else price_text(asset, self.main, self._prices)
 
     def _value(self, asset: str, quantity: Decimal) -> Decimal | None:
-        """What hledger's `--value` gives: so many times what it says one is worth."""
         if self.main is None:
             return None
-        if not quantity:
-            return Decimal(0)  # nothing of it is worth nothing, also without a price
-        price = Decimal(1) if asset == self.main else self._prices.get(asset)
-        return None if price is None else _rounded(quantity * price)
+        return value_of(asset, quantity, self.main, self._prices)
 
     def total(self, holdings: Iterable[HoldingOut]) -> TotalOut:
         real = list(filter(_is_real, holdings))
@@ -396,10 +395,6 @@ class _Reports:
             for asset in sorted(shares, key=self._by_name)
         ]
         return sorted(totals, key=lambda t: (t.value is None, -Decimal(t.value or 0)))
-
-
-def _rounded(number: Decimal) -> Decimal:
-    return number.quantize(Decimal(1).scaleb(-EXACT_PLACES))
 
 
 def _is_real(holding: HoldingOut) -> bool:

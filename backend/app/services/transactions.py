@@ -12,7 +12,7 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import islice
 
-from ..books import Books, exact_name, exactly, id_in_comment, table, without_lot
+from ..books import Books, PastBooks, exact_name, exactly, id_in_comment, table, without_lot
 from ..money import plain
 from ..schemas import (
     AmountOut,
@@ -175,6 +175,14 @@ def read_transaction(answers: Sequence[str], entry_id: str, text: str) -> Transa
     if not found:
         raise NotFoundError("There's no such transaction.")
     return _transactions(found, costs, {entry_id: text})[0]
+
+
+def list_found(
+    books: Books | PastBooks, terms: Sequence[str], texts: Mapping[str, str]
+) -> list[TransactionOut]:
+    """All that hledger finds, in no particular order."""
+    amounts, costs = books.outputs(*_print_commands(books.names().assets, terms).values())
+    return _transactions(_printed(amounts), costs, texts)
 
 
 def _transactions(

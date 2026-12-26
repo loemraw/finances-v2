@@ -14,6 +14,9 @@ from ..schemas import (
     BookOut,
     BudgetOut,
     CategoriesOut,
+    ChangesOut,
+    Day,
+    DaysOut,
     EntryDeleteIn,
     EntryOut,
     EntryUpdateIn,
@@ -21,6 +24,7 @@ from ..schemas import (
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
+    LaterOut,
     MainAssetIn,
     RegisterOut,
     ReviewAllIn,
@@ -33,7 +37,9 @@ from ..schemas import (
 from ..services import (
     accounts,
     budget,
+    changes,
     history,
+    later,
     overview,
     register,
     transaction_edits,
@@ -45,6 +51,9 @@ router = APIRouter(prefix="/api")
 
 # An account's full name. It goes in the query because one written by hand may contain a slash.
 AccountId = Annotated[str, Query(alias="id")]
+Since = Annotated[Day, Query(alias="from")]
+Until = Annotated[Day, Query(alias="to")]
+OfAccount = Annotated[str | None, Query(description="The net worth if left out")]
 Before = Annotated[str | None, Query(description="The `next` of the page before")]
 
 
@@ -148,6 +157,28 @@ def get_budget(
 def put_target(books: OpenBooks, body: TargetIn) -> Response:
     budget.set_target(books, body)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/changes", tags=["changes"])
+def get_changes(
+    books: OpenBooks, since: Since, until: Until, account: OfAccount = None
+) -> ChangesOut:
+    return changes.read_changes(books, since, until, account)
+
+
+@router.get("/changes/days", tags=["changes"])
+def list_days(
+    books: OpenBooks,
+    until: Until,
+    days: Annotated[int, Query(ge=1, le=370)] = 30,
+    account: OfAccount = None,
+) -> DaysOut:
+    return changes.read_days(books, until, days, account)
+
+
+@router.get("/changes/later", tags=["changes"])
+def get_later(books: OpenBooks, day: Day) -> LaterOut | None:
+    return later.read_later(books, day)
 
 
 @router.get("/entries/{entry_id}", tags=["entries"])

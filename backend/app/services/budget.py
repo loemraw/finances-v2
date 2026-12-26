@@ -34,20 +34,20 @@ from ..schemas import AmountOut, BudgetOut, LineOut, PartOut, TargetIn, TargetOu
 from ..validation import MONTH_RE
 from .errors import ConflictError, DomainValidationError
 from .overview import (
+    OPENING,
     UNEXPLAINED,
     Tags,
     and_above,
     categories,
     identities,
     is_category,
-    main_asset,
+    needed_main_asset,
     shown_under,
 )
+from .search import account_inside
 
-_OPENING = "Equity:Opening balances"
 _EQUITY = "acct:^Equity(:|$)"
 _EQUITY_RE = re.compile("Equity(:|$)", re.IGNORECASE)  # like hledger's queries
-_NO_MAIN_ASSET = "Choose your main asset first"
 # How many months around a new target hledger is asked about, to see that it reads it as meant.
 _MONTHS_BEFORE, _MONTHS_AFTER = 12, 25
 # How many decimals of an asset count if the books don't say how many it's shown with.
@@ -126,10 +126,7 @@ class _Month:
         self._month = month
         self._assets = books.assets()
         self._decimals = books.decimals()
-        main = main_asset(self._assets)
-        if main is None:
-            raise ConflictError(_NO_MAIN_ASSET)
-        self._main = main
+        self._main = main = needed_main_asset(self._assets)
         names = books.names()
         self._places = Places(names.accounts, books.accounts())
         rules = [rule for rule in books.rules() if month in rule.months]
@@ -148,7 +145,7 @@ class _Month:
         self._is_over = self._end <= str(today)
         self._until = min(self._end, str(today + timedelta(days=1)))
         self._everyday = any_name((), above=_topmost(self._places.everyday))
-        self._opening = any_name((), above=[_OPENING])
+        self._opening = any_name((), above=[OPENING])
 
         exact = exactly(names.assets)
         self._worth = ["-B", f"--value=then,{main}"]
@@ -213,7 +210,7 @@ class _Month:
             )
             size = self._size(actual if meant is None else meant)
             lines.append(((meant is None, direction == "in", *size, name), line))
-        equity = {name for name in self._places.equity if _OPENING not in and_above(name)}
+        equity = {name for name in self._places.equity if OPENING not in and_above(name)}
         unexplained = any_name((), above=_topmost(equity or {UNEXPLAINED}))
         return BudgetOut.model_validate(
             {
@@ -371,19 +368,15 @@ class _Month:
         # What `tomorrow` means would depend on when and where the search is used. In a month to
         # come this range ends before it starts, so hledger finds nothing.
         days = month_text(self._month) if self._is_over else f"{self._start}..{self._until}"
-        everyday = (
-            "any:tag:^everyday$" if self._is_tag_exact else f"any:{_in_quotes(self._everyday)}"
-        )
-        without = f" not:any:{_in_quotes(self._opening)}" if self._has_openings else ""
+        everyday = "any:tag:^everyday$" if self._is_tag_exact else account_inside(self._everyday)
+        without = f" not:{account_inside(self._opening)}" if self._has_openings else ""
         return f'date:{days} acct:"{accounts}" {everyday}{without}'
 
 
 def set_target(books: Books, body: TargetIn) -> None:
     """Set or remove what a place should come to, in one month or from one on."""
     with books.write("Set a target") as draft:
-        main = main_asset(draft.assets())
-        if main is None:
-            raise ConflictError(_NO_MAIN_ASSET)
+        main = needed_main_asset(draft.assets())
         places = Places(draft.names().accounts, draft.accounts())
         title = places.title(body.id)
         rules = draft.rules()
@@ -641,13 +634,6 @@ def _topmost(names: Iterable[str]) -> list[str]:
     """Those that aren't under another one of them."""
     known = set(names)
     return sorted(name for name in known if known.isdisjoint(_strictly_above(name)))
-
-
-def _in_quotes(accounts: str) -> str:
-    """A term inside `any:` in a search. hledger needs the double quotes, and the search takes
-    the single ones away. An apostrophe within a word is fine between those."""
-    pattern = re.sub(r"(?<!\w)'|'(?!\w)", ".", accounts)
-    return f"'\"acct:{pattern}\"'"
 
 
 def _first(month: int) -> date:

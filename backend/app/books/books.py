@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence, Set
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -24,6 +23,7 @@ from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode, shown_decimals
 from .names import account_name
+from .past import PastBooks
 from .records import Change, Entry, Snapshot
 from .rules import Rule, read_rules
 from .state import State
@@ -38,7 +38,6 @@ include transactions/*.journal
 """
 _FIRST_MESSAGE = "New books"
 _ATTEMPTS = 5
-_PROCESSES = 4
 # In bytes. A list of every transaction can take 2 kB for each.
 _MOST_KEPT = 16 * 2**20
 _MOST_KEPT_OF_ONE = 2 * 2**20
@@ -158,7 +157,10 @@ class Books:
         than one after the other. `also` is journal text to read as if it were in the books.
         """
         return list(
-            self._answer((*map(tuple, commands), also), lambda: self._run_some(commands, also))
+            self._answer(
+                (*map(tuple, commands), also),
+                lambda: self._hledger.outputs_at_once(self._store.folder, commands, also),
+            )
         )
 
     def names(self) -> Names:
@@ -212,6 +214,31 @@ class Books:
         standing = standings(history)
         changes = self._changes(ids[start : start + max(limit, 0)])
         return [replace(change, undone=standing[change.id].undone) for change in changes]
+
+    @contextmanager
+    def before(self, moment: datetime) -> Iterator[PastBooks | None]:
+        """The books after the last change before then.
+
+        None if those are the books as they are now, or if the history starts later.
+        """
+        self._notice_changes()
+        git = self._store.git
+        commit = git.last_before(moment)
+        if commit is None or commit == git.head():
+            yield None
+            return
+        files = git.read(commit)
+        with self._store.copy_of(files) as folder:
+            # As everywhere else, hledger mustn't run commands that a file may name.
+            self._hledger.included_files(folder)
+            known = self._last_accepted
+            yield PastBooks(
+                folder,
+                self._hledger,
+                _parsed(files, known)
+                if known
+                else {name: Document(decode(content)) for name, content in files.items()},
+            )
 
     # Writing
 
@@ -362,14 +389,6 @@ class Books:
     def _output(self, *args: str) -> str:
         [output] = self._answer(args, lambda: [self._hledger.run(self._store.folder, *args)])
         return output
-
-    def _run_some(self, commands: Sequence[Sequence[str]], also: str) -> list[str]:
-        count = min(_PROCESSES, len(commands))
-        with ThreadPoolExecutor(count) as pool:
-            folder = self._store.folder
-            shares = [commands[start::count] for start in range(count)]
-            answers = list(pool.map(lambda s: self._hledger.outputs(folder, s, also), shares))
-        return [answers[index % count][index // count] for index in range(len(commands))]
 
     def _answer(self, question: _Question, ask: Callable[[], list[str]]) -> list[str]:
         """hledger's answer, from before if nothing has changed since then."""

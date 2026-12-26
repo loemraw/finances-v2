@@ -27,6 +27,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -38,6 +39,9 @@ from .undo import merge
 
 _PRIVATE = "books"  # the engine's own folder inside .git
 _SCRATCH_PREFIX = "tmp-"
+_COPY_PREFIX = "past-"
+# Someone may be reading a copy. After so long, the process that made it must have been killed.
+_COPY_SECONDS = 1800
 _writing_here = threading.local()
 
 
@@ -140,6 +144,18 @@ class Store:
         ) as name:
             yield Path(name)
 
+    @contextmanager
+    def copy_of(self, files: Snapshot) -> Iterator[Path]:
+        """A folder with only these files. It needs no lock, so a writer may be busy meanwhile."""
+        with tempfile.TemporaryDirectory(
+            dir=self._private, prefix=_COPY_PREFIX, ignore_cleanup_errors=True
+        ) as name:
+            folder = Path(name).resolve()
+            for path, content in files.items():
+                (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                (folder / path).write_bytes(content)
+            yield folder
+
     def apply(
         self, before: Snapshot, after: Snapshot, message: str, *, undoes: str | None = None
     ) -> str:
@@ -212,6 +228,10 @@ class Store:
         shutil.rmtree(self.folder / UNFINISHED, ignore_errors=True)
         for path in self._private.glob(f"{_SCRATCH_PREFIX}*"):
             shutil.rmtree(path, ignore_errors=True)
+        for path in self._private.glob(f"{_COPY_PREFIX}*"):
+            with suppress(OSError):
+                if time.time() - path.stat().st_mtime > _COPY_SECONDS:
+                    shutil.rmtree(path, ignore_errors=True)
 
     def _recover(self) -> None:
         """Finish a write whose process died. Needs the exclusive lock on the folder."""
