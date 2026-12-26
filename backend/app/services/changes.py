@@ -51,11 +51,17 @@ from .overview import (
     is_owned,
     needed_main_asset,
 )
-from .prices import Prices, one_of_each, price_text, prices_command, read_prices, value_of
+from .prices import (
+    Prices,
+    one_of_each,
+    price_text,
+    prices_command,
+    read_prices,
+    value_of,
+    worth_then,
+)
 from .search import account_inside
 
-# What was paid, or what it was worth that day. An exchange through equity has a price as well.
-WORTH = ("-B", "--infer-costs")
 # Enough to multiply and add up the largest amounts without rounding.
 _DIGITS = 100
 _MOST_PAYEES = 3
@@ -306,7 +312,7 @@ class _Changes:
         exact = exactly(self._symbols)
         within = ["-b", str(self._bounds[0] + _ONE_DAY), "-e", str(self._bounds[-1] + _ONE_DAY)]
         moves = ["register", "-E", "-O", "csv", *exact, *within]
-        worth = [*WORTH, f"--value=then,{self._main}"]
+        worth = worth_then(self._main)
         holdings = _held(self._symbols, self._bounds, self._own)
         prices = [
             prices_command(self._symbols, self._main, *period) for period in _periods(self._bounds)

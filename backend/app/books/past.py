@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import cached_property
 from pathlib import Path
 
 from .draft import texts_of
@@ -23,6 +24,10 @@ class PastBooks:
         return self._hledger.outputs_at_once(self._folder, commands, also)
 
     def names(self) -> Names:
+        return self._names
+
+    @cached_property
+    def _names(self) -> Names:
         return self._hledger.names(self._folder)
 
     def texts(self) -> dict[str, str]:

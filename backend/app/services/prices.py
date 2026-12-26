@@ -20,6 +20,14 @@ _PLACES = 40
 type Prices = dict[str, Decimal]  # by asset, without those that have none
 
 
+def worth_then(main: str) -> list[str]:
+    """Options for what was paid for something, or what it was worth that day.
+
+    An exchange through equity has a price as well, even if it isn't written.
+    """
+    return ["-B", "--infer-costs", f"--value=then,{main}"]
+
+
 def one_of_each(symbols: Sequence[str], day: date) -> str:
     """The journal text to read with the books, for `prices_command`."""
     postings = [f'  {_ONE_OF}:{number}  1 "{symbol}"' for number, symbol in enumerate(symbols)]

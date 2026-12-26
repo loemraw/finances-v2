@@ -29,7 +29,7 @@ from ..schemas import (
     Kind,
     MainAssetIn,
 )
-from .budget import Places, has_target
+from .budget import has_target
 from .errors import ConflictError, DomainValidationError, NotFoundError
 from .overview import (
     NO_ACCOUNT,
@@ -42,6 +42,7 @@ from .overview import (
     main_asset,
     titled,
 )
+from .tally import Places
 
 _OWED_KINDS = (Kind.CREDIT_CARD, Kind.LOAN)
 _EVERYDAY_KINDS = (Kind.CHECKING, Kind.SAVINGS, Kind.CREDIT_CARD)

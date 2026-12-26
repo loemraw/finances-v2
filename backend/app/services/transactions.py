@@ -12,7 +12,16 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import islice
 
-from ..books import Books, PastBooks, exact_name, exactly, id_in_comment, table, without_lot
+from ..books import (
+    Books,
+    PastBooks,
+    amounts_of,
+    exact_name,
+    exactly,
+    id_in_comment,
+    table,
+    without_lot,
+)
 from ..money import plain
 from ..schemas import (
     AmountOut,
@@ -25,7 +34,8 @@ from ..schemas import (
     TransactionsOut,
 )
 from .errors import NotFoundError
-from .overview import is_owned
+from .overview import is_owned, needed_main_asset
+from .prices import worth_then
 from .search import TO_REVIEW, search_terms
 
 _CATEGORIES = "^(Income|Expenses):"
@@ -38,7 +48,9 @@ _DIGITS = 100
 type _Row = dict[str, str]
 
 
-def read_transactions(books: Books, q: str, *, before: str | None, limit: int) -> TransactionsOut:
+def read_transactions(
+    books: Books, q: str, *, before: str | None, limit: int, counted: bool = False
+) -> TransactionsOut:
     """What a search finds, newest first. Of one day, the last one in the books comes first."""
     terms = search_terms(q)
     # Read before hledger is asked. If something changes in between, a text is older than what's
@@ -57,13 +69,37 @@ def read_transactions(books: Books, q: str, *, before: str | None, limit: int) -
         page = _Page(books, terms, before=before, since=None, until=until)
 
     shown = page.found[:limit]
+    listed = page.transactions(shown, texts)
+    total = None
+    if counted:
+        parts = _counted(books, terms)
+        with localcontext(prec=_DIGITS):
+            total = plain(sum(parts.values(), Decimal(0)))
+        for printed, transaction in zip(shown, listed, strict=True):
+            transaction.counted = plain(parts.get(printed.place[1], Decimal(0)))
     return TransactionsOut(
-        transactions=page.transactions(shown, texts),
+        transactions=listed,
         next=shown[-1].id or None if len(page.found) > limit else None,
         to_review=page.to_review,
         to_review_found=len(page.to_review_found),
         to_review_version=version_of(page.to_review_found, texts),
+        counted_total=total,
     )
+
+
+def _counted(books: Books, terms: Sequence[str]) -> dict[int, Decimal]:
+    """What the parts that a search finds come to, by the place of their transaction in the books.
+
+    What went to a place is negative, as in the figures that such a search is about.
+    """
+    main = needed_main_asset(books.assets())
+    exact = exactly(books.names().assets)
+    command = ["register", "-E", "-O", "csv", *exact, *worth_then(main), *terms]
+    parts: defaultdict[int, Decimal] = defaultdict(Decimal)
+    with localcontext(prec=_DIGITS):
+        for row in table(books.outputs(command)[0]):
+            parts[int(row["txnidx"])] -= amounts_of(row["amount"]).get(main, Decimal(0))
+    return parts
 
 
 def _day_of(count: int, days: Iterable[str | None], until: str | None) -> str | None:

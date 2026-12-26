@@ -20,6 +20,7 @@ from ..schemas import (
     EntryDeleteIn,
     EntryOut,
     EntryUpdateIn,
+    FlowOut,
     HealthOut,
     HistoryOut,
     HoldingUpdateIn,
@@ -38,6 +39,7 @@ from ..services import (
     accounts,
     budget,
     changes,
+    flow,
     history,
     later,
     overview,
@@ -116,8 +118,9 @@ def list_transactions(
     q: Annotated[str, Query(description="Words, and hledger's own terms")] = "",
     before: Before = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    counted: Annotated[bool, Query(description="Say what a figure counts of each")] = False,
 ) -> TransactionsOut:
-    return transactions.read_transactions(books, q, before=before, limit=limit)
+    return transactions.read_transactions(books, q, before=before, limit=limit, counted=counted)
 
 
 @router.post("/transactions", status_code=status.HTTP_201_CREATED, tags=["transactions"])
@@ -157,6 +160,11 @@ def get_budget(
 def put_target(books: OpenBooks, body: TargetIn) -> Response:
     budget.set_target(books, body)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/flow", tags=["budget"])
+def get_flow(books: OpenBooks, since: Since, until: Until) -> FlowOut:
+    return flow.read_flow(books, since, until)
 
 
 @router.get("/changes", tags=["changes"])

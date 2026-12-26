@@ -251,7 +251,10 @@ class PostingOut(BaseModel):
 
 
 class TransactionOut(BaseModel):
-    """`text` is how it's written in the books, to give as `expected` with a change."""
+    """`text` is how it's written in the books, to give as `expected` with a change.
+
+    `counted` is the part of it that a list was asked for, in the main asset.
+    """
 
     id: str
     date: str
@@ -265,16 +268,21 @@ class TransactionOut(BaseModel):
     categories: list[str]
     postings: list[PostingOut]
     text: str
+    counted: str | None = None
 
 
 class TransactionsOut(BaseModel):
-    """`to_review_version` is another one once `q` finds others to review, or one has changed."""
+    """`to_review_version` is another one once `q` finds others to review, or one has changed.
+
+    `counted_total` is what the `counted` of all pages come to.
+    """
 
     transactions: list[TransactionOut]
     next: str | None
     to_review: int
     to_review_found: int
     to_review_version: str
+    counted_total: str | None = None
 
 
 class TransactionCreateIn(_Input):
@@ -366,6 +374,39 @@ class TargetIn(_Input):
     month: Month
     amount: Quantity | None
     only_month: bool
+
+
+# Cash flow
+
+
+class FlowNodeOut(BaseModel):
+    """`column` is where it's drawn: a source, all of them, a group, or a place in it."""
+
+    id: str
+    label: str
+    value: str
+    column: int
+    query: str | None
+
+
+class FlowLinkOut(BaseModel):
+    source: str
+    target: str
+    value: str
+
+
+class FlowOut(BaseModel):
+    """`in`, `out` and `left` are as in a budget. The nodes and links have only positive values."""
+
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    since: str = Field(alias="from")
+    until: str = Field(alias="to")
+    money_in: TotalOut = Field(alias="in")
+    money_out: TotalOut = Field(alias="out")
+    left: TotalOut
+    nodes: list[FlowNodeOut]
+    links: list[FlowLinkOut]
 
 
 # What changed
