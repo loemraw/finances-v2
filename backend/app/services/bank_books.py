@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Mapping, Sequence, Set
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -401,7 +401,8 @@ class _Work:
         named = {line.entry for line in earlier} | {
             sent.entry for sent in self._journal.transactions() if sent.account == link.reference
         }
-        for entry_id, asset, amount, day in self._listed(link, [sent for sent, _ in unsure]):
+        listed, transfers = self._listed(link, [sent for sent, _ in unsure])
+        for entry_id, asset, amount, day in listed:
             if entry_id in named:
                 continue
             entry_of["entry", entry_id] = entry_id
@@ -411,6 +412,9 @@ class _Work:
                 if not is_day_known:
                     off = sent.posted - day
                     is_near = timedelta(0) <= off <= MOST_DAYS_TO_POST
+                elif sent.day >= link.progress.since and entry_id not in transfers:
+                    # It may as well be another purchase like that one.
+                    continue
                 if is_near and (sent.asset, sent.amount) == (asset, amount):
                     fitting.append((abs(off), sent.number, ("entry", entry_id)))
         sent_as = {sent.number: sent for sent, _ in unsure}
@@ -426,16 +430,17 @@ class _Work:
 
     def _listed(
         self, link: Link, unsure: Sequence[Sent]
-    ) -> Iterator[tuple[str, str, Decimal, date]]:
-        """How much each transaction around these moved in an account, by asset."""
+    ) -> tuple[list[tuple[str, str, Decimal, date]], set[str]]:
+        """How much each transaction around these moved in an account, by asset, and on which day.
+
+        Also which of them are only between the person's own accounts.
+        """
         first = min(sent.day for sent in unsure) - MOST_DAYS_TO_POST
         last = max(sent.day for sent in unsure) + MOST_DAYS_TO_POST
-        exact = ["-E", "-O", "csv", *exactly(self._assets.values())]
-        [listed] = self._draft.outputs(
-            [
-                *("register", exact_account(link.id), "--pivot", "id", *exact),
-                *("-b", str(first), "-e", str(last)),
-            ]
+        options = ["--pivot", "id", "-E", "-O", "csv", "-b", str(first), "-e", str(last)]
+        listed, others = self._draft.outputs(
+            ["register", exact_account(link.id), *options, *exactly(self._assets.values())],
+            ["register", f"not:acct:{OWNED}", *options],
         )
         day_of: dict[str, date] = {}
         moved: defaultdict[tuple[str, str], Decimal] = defaultdict(Decimal)
@@ -444,8 +449,11 @@ class _Work:
             day_of.setdefault(entry_id, date.fromisoformat(row["date"]))
             for asset, amount in amounts_of(row["amount"]).items():
                 moved[entry_id, asset] += amount
-        for (entry_id, asset), amount in moved.items():
-            yield entry_id, asset, amount, day_of[entry_id]
+        with_others = {row["account"].strip("()[]") for row in table(others)}
+        return [
+            (entry_id, asset, amount, day_of[entry_id])
+            for (entry_id, asset), amount in moved.items()
+        ], day_of.keys() - with_others
 
     def write_entries(self) -> None:
         pairs = _pairs([*self._new, *self._older_halves()])
@@ -453,12 +461,14 @@ class _Work:
         singles = [
             half for half in self._new if half.link.account.is_everyday and id(half) not in in_moves
         ]
-        halves = [*singles, *(half for pair in pairs for half in pair)]
-        late = days_after_updates(self._draft, [(half.sent, half.link.id) for half in halves])
-        for left, arrived in pairs:
-            self._write_move(left, arrived, late)
-        for half in singles:
-            self._write_single(half, late.get(half.sent.number, half.sent.day))
+        groups = [*pairs, *((half,) for half in singles)]
+        days = days_to_write(
+            self._draft, [[(half.sent, half.link.id) for half in group] for group in groups]
+        )
+        for (left, arrived), day in zip(pairs, days, strict=False):
+            self._write_move(left, arrived, day)
+        for half, day in zip(singles, days[len(pairs) :], strict=True):
+            self._write_single(half, day)
             self.counts.added += 1
 
     def _older_halves(self) -> list[_Half]:
@@ -508,12 +518,7 @@ class _Work:
         self._journal.became(half.sent, entry_id, fingerprint(text, half.link.id))
         self._sample(entry_id, half.link, day, half.sent.amount, half.sent.asset)
 
-    def _write_move(self, left: _Half, arrived: _Half, late: Mapping[int, date]) -> None:
-        numbers = (left.sent.number, arrived.sent.number)
-        day = max(
-            (late[number] for number in numbers if number in late),
-            default=min(left.sent.day, arrived.sent.day),
-        )
+    def _write_move(self, left: _Half, arrived: _Half, day: date) -> None:
         names = [half.link.account.name for half in (left, arrived)]
         if names[0] == names[1]:
             names = [half.link.account.title for half in (left, arrived)]
@@ -546,7 +551,8 @@ class _Work:
         has = read_quantities(said)
         for link, at in opening:
             asset, holds = self._money(at.asset), _signed(link, at)
-            amount = holds - has.get(link.id, {}).get(asset, Decimal(0))
+            # What hledger says has many zeros at its end.
+            amount = Decimal(plain(holds - has.get(link.id, {}).get(asset, Decimal(0))))
             day = link.progress.since - timedelta(days=1)
             entry_id = self._draft.add(
                 f"{day} Opening balance\n"
@@ -745,28 +751,41 @@ def _pairs(halves: Sequence[_Half]) -> list[tuple[_Half, _Half]]:
 # Texts
 
 
-def days_after_updates(draft: Draft, sent_to: Sequence[tuple[Sent, str]]) -> dict[int, date]:
-    """The day to write instead of the one it happened, by the number of its line.
+def days_to_write(draft: Draft, groups: Sequence[Sequence[tuple[Sent, str]]]) -> list[date]:
+    """The day for each transaction, given what became of it at the bank and in which account.
 
-    It's for what someone couldn't know of yet when they wrote what the account had. On the day it
-    happened it would be before that `= amount`, and change nothing.
+    That's when it happened, or for a move when the first half did. But if one of its accounts has
+    an update from then up to the day before that half posted, nobody could know of it yet when
+    they wrote what the account had. Before that `= amount` it would change nothing, so it gets the
+    day it posted.
     """
-    slow = [(sent, account_id) for sent, account_id in sent_to if sent.day < sent.posted]
+    first_days = [min(sent.day for sent, _ in group) for group in groups]
+    slow = [
+        (first, sent, account_id)
+        for first, group in zip(first_days, groups, strict=True)
+        for sent, account_id in group
+        if first < sent.posted
+    ]
     if not slow:
-        return {}
-    first = min(sent.day for sent, _ in slow)
-    last = max(sent.posted for sent, _ in slow)
-    accounts = {exact_account(account_id) for _, account_id in slow}
+        return first_days
+    accounts = {exact_account(account_id) for _, _, account_id in slow}
+    first = min(day for day, _, _ in slow)
+    last = max(sent.posted for _, sent, _ in slow)
     period = ["-b", str(first), "-e", str(last)]
     [printed] = draft.outputs(["print", "-O", "json", *sorted(accounts), *period])
     updates: defaultdict[tuple[str, str], set[date]] = defaultdict(set)
     for update in read_updates(printed):
         updates[update.account, update.asset].add(date.fromisoformat(update.day))
-    return {
-        sent.number: min(sent.posted, date.today())
-        for sent, account_id in slow
-        if any(sent.day <= day < sent.posted for day in updates[account_id, sent.asset])
-    }
+
+    def day_for(first: date, group: Sequence[tuple[Sent, str]]) -> date:
+        late = [
+            min(sent.posted, date.today())
+            for sent, account_id in group
+            if any(first <= day < sent.posted for day in updates[account_id, sent.asset])
+        ]
+        return max(late, default=first)
+
+    return list(map(day_for, first_days, groups))
 
 
 def compose(
