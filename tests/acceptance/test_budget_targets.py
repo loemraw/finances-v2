@@ -48,10 +48,11 @@ TAGS = {
     LOAN: "  ; kind:loan, bank:Wells + Fargo (US)",
     SIMILAR: "  ; kind:loan, bank:Wells + Fargo (US)",
 }
+TAGS_OF_SAVINGS = "kind:savings, bank:Ally Bank"
 ACCOUNTS = (
     f"{ASSETS}commodity 1,000.00 EUR\n"
     f"account {CHECKING}  ; kind:checking, bank:Ally Bank, everyday:\n"
-    f"account {SAVINGS}  ; kind:savings, bank:Ally Bank\n"
+    f"account {SAVINGS}  ; {TAGS_OF_SAVINGS}\n"
     + "".join(f"account {place}{TAGS.get(place, '')}\n" for place in PLACES)
     + f"account {UNEXPLAINED}\n"
 )
@@ -856,6 +857,99 @@ def test_an_everyday_account_is_not_shown_under_a_category(
     app.undo(app.changes()[0]["id"])
     assert books.files() == files
     assert app.account(LOAN)["budget_under"] == MORTGAGE
+
+
+SAVED = f"""\
+2024-11-02 Paycheck
+    {CHECKING}  900 USD
+    {SALARY}
+
+2024-11-03 Market
+    {GROCERIES}  250 USD
+    {CHECKING}
+
+2024-11-04 To savings
+    {SAVINGS}  200 USD
+    {CHECKING}
+
+2024-11-05 Something is missing
+    {SAVINGS}  -3 USD
+    {UNEXPLAINED}
+"""
+
+
+@pytest.mark.parametrize("other_side", [CHECKING, f"{CHECKING}  -400 USD"])
+def test_the_other_side_of_a_rule_is_not_a_target(
+    app: App, books: Folder, other_side: str
+) -> None:
+    """People who write a rule for hledger usually have it balance, like a transaction."""
+    books.fill(
+        accounts=ACCOUNTS,
+        entries=SAVED,
+        budget=f"~ monthly from 2024-10\n    {FOOD}  400 USD\n    {other_side}\n",
+    )
+
+    budget = read(app, "2024-11")
+    lines = lines_of(budget)
+    assert set(lines) == {FOOD, SALARY, SAVINGS}
+    with_target = {place: ln for place, ln in lines.items() if ln["target"]}
+    assert set(with_target) == {FOOD}
+    assert target(lines[FOOD]) == ("USD", Decimal(-400), False, True)
+    assert value(lines[FOOD]["actual"]) == usd("-250")
+
+
+def check_idle(app: App, month: str, amount: str) -> None:
+    """The target of savings is listed, and nothing counts toward it."""
+    budget = read(app, month)
+    line = lines_of(budget)[SAVINGS]
+    assert target(line) == ("USD", Decimal(amount), False, False)
+    assert value(line["actual"]) == usd("0")
+    assert line["parts"] == []
+    assert SAVINGS not in budget["targetable"]
+    refused(app, SAVINGS, month, "-5", 422)
+
+
+def test_a_rule_for_an_everyday_account_alone(app: App, books: Folder) -> None:
+    everyday = TAGS_OF_SAVINGS.replace("kind:savings", "kind:savings, everyday:")
+    books.fill(
+        accounts=ACCOUNTS.replace(TAGS_OF_SAVINGS, everyday),
+        entries=SAVED,
+        budget=f"~ monthly from 2024-10\n    ({SAVINGS})  10 USD\n",
+    )
+
+    check_idle(app, "2024-11", "-10")
+
+
+def test_the_target_of_an_account_that_became_an_everyday_one(
+    app: App, books: Folder
+) -> None:
+    books.fill(accounts=ACCOUNTS, entries=SAVED)
+    put(app, SAVINGS, "2024-10", "-100")
+    line = lines_of(read(app, "2024-11"))[SAVINGS]
+    assert value(line["actual"]) == usd("-200")
+    app.send("PATCH", "/api/account", {"everyday": True}, id=SAVINGS)
+
+    for month in ("2024-10", "2024-11", "2024-12"):
+        check_idle(app, month, "-100")
+    with_target = read(app, "2024-11")
+
+    # It can be removed for one month, and from one on. That changes nothing else.
+    def listed() -> list[bool]:
+        return [SAVINGS in lines_of(app.get("/api/budget", month=m)) for m in MONTHS]
+
+    assert listed() == [False, False, *[True] * 7]
+    put(app, SAVINGS, "2024-11", None, only=True)
+    assert listed() == [False, False, True, False, *[True] * 5]
+    without = read(app, "2024-11")
+    for total in ("in", "out", "left", "unexplained", "not_shown"):
+        assert with_target[total] == without[total], total
+    assert value(without["in"]) == usd("900")
+    assert value(without["out"]) == usd("-250")
+    assert value(without["unexplained"]) == usd("-3")
+    others = [line for line in with_target["lines"] if line["id"] != SAVINGS]
+    assert without["lines"] == others
+    put(app, SAVINGS, "2024-12", None)
+    assert listed() == [False, False, True, *[False] * 6]
 
 
 def test_a_category_with_a_comma_in_its_name(app: App, books: Folder) -> None:
