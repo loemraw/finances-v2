@@ -271,7 +271,7 @@ class Books:
         recorded = store.git.files(store.head) if store.head else files
         seen = self._seen
         if seen is None or seen.files != files:
-            seen = self._look_at(files)
+            seen = self._look_at(files, recorded)
         if seen.accepted and seen.accepted.files != recorded:
             by_hand = files != recorded
             message = "Changed by hand" if by_hand else "Added missing ids"
@@ -284,10 +284,11 @@ class Books:
         self._seen = seen
         self._last_accepted = seen.accepted or self._last_accepted
 
-    def _look_at(self, files: Snapshot) -> _Seen:
+    def _look_at(self, files: Snapshot, recorded: Snapshot) -> _Seen:
         with self._store.scratch() as scratch:
             try:
-                accepted = accept(files, Workspace(scratch, self._hledger), self._last_accepted)
+                workspace = Workspace(scratch, self._hledger)
+                accepted = accept(files, workspace, self._last_accepted, recorded)
                 return _Seen(files, accepted, "")
             except DomainValidationError as exc:
                 return _Seen(files, None, str(exc))
