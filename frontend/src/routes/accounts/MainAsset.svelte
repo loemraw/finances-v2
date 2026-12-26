@@ -7,6 +7,7 @@
 		Button,
 		focusFirstInvalid,
 		Notice,
+		Reason,
 		SavingNote,
 		SelectField,
 		startOn,
@@ -79,8 +80,14 @@
 				api.PUT('/api/book/main', { body: { symbol, name: (isNew && name.trim()) || null } })
 			);
 		} catch (err) {
-			error = reasonFor(err);
+			const reason = reasonFor(err);
 			saving = false;
+			if (isNew && reason.startsWith('The code ')) {
+				errors = { code: reason };
+				void focusFirstInvalid(form);
+			} else {
+				error = reason;
+			}
 			return;
 		}
 		if (!isGone) {
@@ -126,7 +133,7 @@
 					</div>
 				{/if}
 				{#if error}
-					<Notice tone="error">{error}</Notice>
+					<Notice tone="error"><Reason reason={error} /></Notice>
 				{/if}
 				<div class="ui-form__actions">
 					<Button type="submit" variant="primary">Save main asset</Button>

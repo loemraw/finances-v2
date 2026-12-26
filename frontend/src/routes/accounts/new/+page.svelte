@@ -12,6 +12,7 @@
 		LoadProblem,
 		Notice,
 		PageHeader,
+		Reason,
 		SavingNote
 	} from '$lib/ui';
 	import { AccountDraft } from '../account-draft.svelte';
@@ -69,7 +70,7 @@
 	<form class="ui-form" novalidate onsubmit={save} bind:this={form}>
 		<AccountFields {draft} />
 		{#if error}
-			<Notice tone="error">{error}</Notice>
+			<Notice tone="error"><Reason reason={error} /></Notice>
 		{/if}
 		<div class="ui-form__actions">
 			<Button type="submit" variant="primary">Add account</Button>

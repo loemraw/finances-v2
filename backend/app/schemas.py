@@ -206,6 +206,7 @@ class ChangeOut(BaseModel):
     at: datetime
     message: str
     diff: str
+    undone: bool
     can_undo: bool
 
 

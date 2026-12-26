@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
@@ -34,7 +35,14 @@ _ONE_OF = "One of each asset"
 _NO_BANK = "-"
 _EVERYTHING = "..."
 
+# Someone may have the page open from before that.
+NO_ACCOUNT = "There's no such account. It may have been renamed."
+
 Tags = Mapping[str, str]
+
+
+def titled(name: str, bank: str | None) -> str:
+    return f"{name} at {bank}" if bank else name
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,10 @@ class Identity:
         return self.id.split(":", 2 if self.has_bank_in_id else 1)[-1]
 
     @property
+    def title(self) -> str:
+        return titled(self.name, self.bank)
+
+    @property
     def order(self) -> tuple[bool, str, str, str, str]:
         """By bank, with those without one last, and then by name."""
         bank = self.bank or ""
@@ -98,6 +110,11 @@ def identities(names: Iterable[str], declared: Mapping[str, Tags]) -> dict[str, 
     return {identity.id: identity for identity in sorted(found, key=lambda i: i.order)}
 
 
+def is_owned(name: str) -> bool:
+    """Whether an account counts as the person's own. Like hledger's queries, whatever capitals."""
+    return re.match(OWNED, name, re.IGNORECASE) is not None
+
+
 def main_asset(assets: Mapping[str, Tags]) -> str | None:
     return next((symbol for symbol, tags in assets.items() if "main" in tags), None)
 
@@ -112,7 +129,7 @@ class Overview:
     def account(self, account_id: str) -> AccountOut:
         found = next((a for a in self.accounts.accounts if a.id == account_id), None)
         if found is None:
-            raise NotFoundError("There's no such account.")
+            raise NotFoundError(NO_ACCOUNT)
         return found
 
 

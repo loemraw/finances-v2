@@ -4,7 +4,7 @@
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { formatDate, formatList, formatMoney, formatPrice, formatQuantity } from '$lib/format';
 	import { accountAddress } from '$lib/navigation';
-	import { Button, Figure, LinkButton, Notice, PageHeader, Table } from '$lib/ui';
+	import { Button, Figure, LinkButton, Notice, PageHeader, Reason, Table } from '$lib/ui';
 	import AddHoldingForm from './AddHoldingForm.svelte';
 	import { assetName, isZero, loadRegister, type Holding, type RegisterEntry } from './data';
 	import History from './History.svelte';
@@ -243,13 +243,6 @@
 	}
 
 	async function finishDelete(entry: RegisterEntry) {
-		// An open form would still show the figure from before.
-		openForm = null;
-		const { history } = loaded;
-		if (history?.entries) {
-			const entries = history.entries.filter((e) => e.id !== entry.id);
-			loaded = { ...loaded, history: { ...history, entries } };
-		}
 		const date = formatDate(entry.date);
 		const result: Status = {
 			at: 'history',
@@ -257,6 +250,13 @@
 			stale: `Saved. The entry for ${date} was deleted, but the page couldn't refresh.`
 		};
 		await report(result);
+		// An open form would still show the figure from before.
+		openForm = null;
+		const { history } = loaded;
+		if (isStale && history?.entries) {
+			const entries = history.entries.filter((e) => e.id !== entry.id);
+			loaded = { ...loaded, history: { ...history, entries } };
+		}
 		if (account.holdings.length === 0) {
 			// The history went away with the last entry.
 			status = { ...result, at: 'holdings' };
@@ -351,7 +351,7 @@
 				</div>
 			</Notice>
 			{#if actionError}
-				<Notice tone="error">{actionError}</Notice>
+				<Notice tone="error"><Reason reason={actionError} /></Notice>
 			{/if}
 		</div>
 	{/if}
@@ -408,7 +408,7 @@
 							data-fold={main === null ? 'figure' : 'detail'}
 							data-unit={name === asset ? undefined : asset}
 						>
-							{formatQuantity(quantity)}
+							{formatQuantity(quantity, asset)}
 						</td>
 						{#if main !== null}
 							{#if price !== null}

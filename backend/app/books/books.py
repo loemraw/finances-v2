@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from sys import getsizeof
@@ -25,7 +25,7 @@ from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
 from .records import Change, Entry, Snapshot
 from .store import Store
-from .undo import added_declarations, undo
+from .undo import added_declarations, standings, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -173,9 +173,12 @@ class Books:
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""
         self._notice_changes(also_commits=True)
-        ids = self._store.git.history()
+        history = self._store.git.history()
+        ids = list(history)
         start = 0 if before is None else self._position(ids, before) + 1
-        return self._changes(ids[start : start + max(limit, 0)])
+        standing = standings(history)
+        changes = self._changes(ids[start : start + max(limit, 0)])
+        return [replace(change, undone=standing[change.id].undone) for change in changes]
 
     # Writing
 
@@ -195,16 +198,20 @@ class Books:
                     self._remember(_Seen(result.files, result, ""))
 
     def undo(self, change_id: str) -> Change:
-        """Put back what one change touched, as a new change."""
+        """Put back what one change touched, as a new change. Undoing that one redoes it."""
         with self._store.writing():
             start = self._accepted()
             git = self._store.git
-            ids = git.history()
-            [commit] = git.commits([ids[self._position(ids, change_id)]])
+            history = git.history()
+            self._position(list(history), change_id)
+            standing = standings(history)[change_id]
+            [commit, original] = git.commits([change_id, standing.original])
             if commit.parent is None:
                 raise ConflictError(
                     "The first change is where the books begin. It can't be undone."
                 )
+            if standing.undone:
+                raise ConflictError("This change is undone already.")
             before, after = git.files(commit.parent), git.files(commit.id)
             files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
@@ -219,9 +226,10 @@ class Books:
                     result = accept(files, workspace, start)
                 except DomainValidationError as exc:
                     raise ConflictError(
-                        f"The books wouldn't be right any more without this change: {exc}"
+                        f"The books wouldn't be right any more without this change:\n{exc}"
                     ) from exc
-            undone = self._store.apply(start.files, result.files, f"Undo: {commit.message}")
+            message = f"{'Redo' if standing.takes_back else 'Undo'}: {original.message}"
+            undone = self._store.apply(start.files, result.files, message, undoes=commit.id)
             self._remember(_Seen(result.files, result, ""))
             return self._changes([undone])[0]
 

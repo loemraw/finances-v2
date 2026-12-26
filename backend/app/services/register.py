@@ -6,11 +6,11 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, amount_of, exact_name, exactly, table
+from ..books import Books, amount_of, exact_name, exactly, parse_report, table
 from ..money import plain
 from ..schemas import EntryOut, RegisterEntryOut, RegisterOut
 from .errors import NotFoundError
-from .overview import OWNED, UNEXPLAINED
+from .overview import NO_ACCOUNT, OWNED, UNEXPLAINED, identities, is_owned
 from .unmoved import Unmoved, read_unmoved, unmoved_command
 
 
@@ -30,7 +30,7 @@ def read_register(
         unmoved_command(exact_name(account_id), *until),
     )
     if account_id not in known.splitlines():
-        raise NotFoundError("There's no such account.")
+        raise NotFoundError(NO_ACCOUNT)
     lines = ""
     if holding in found.splitlines():  # asked about anything else, `aregister` fails
         only = [exact_name(holding), f"not:acct:{exact_name(holding).removesuffix('$')}:"]
@@ -111,6 +111,17 @@ def read_entry(books: Books, entry_id: str) -> EntryOut:
 
 def delete_entry(books: Books, entry_id: str, *, expected: str) -> None:
     with books.write("Delete a transaction") as draft:
-        header = draft.entry(entry_id).text.split("\n")[0]
-        draft.message = f"Delete {header.partition(';')[0].strip()}"
+        draft.entry(entry_id)  # raises if it's gone
+        accounts = identities(draft.names().accounts, draft.accounts())
+
+        def describe(answers: list[str]) -> None:
+            for entry in parse_report(answers[0]):
+                named = {posting["paccount"]: None for posting in entry["tpostings"]}
+                owned = [accounts[name].title for name in named if is_owned(name)]
+                what = entry["tdescription"] or "the entry"
+                where = f" from {' and '.join(owned)}" if owned else ""
+                draft.message = f"Delete {what} of {entry['tdate']}{where}"
+
+        query = f"tag:^id$={exact_name(entry_id)}"
+        draft.confirm(["print", query, "-O", "json"], judge=describe)
         draft.delete(entry_id, expected=expected)

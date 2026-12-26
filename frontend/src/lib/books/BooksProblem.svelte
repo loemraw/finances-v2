@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { reload } from '$lib/moves';
-	import { Button, Notice } from '$lib/ui';
+	import { Button, Notice, Reason } from '$lib/ui';
 
 	/** What hledger says is wrong, or null if nothing is. */
 	let { problem }: { problem: string | null } = $props();
@@ -15,7 +15,7 @@
 		<Notice tone="error">
 			<div class="ui-stack ui-stack--sm">
 				<p>{EXPLANATION}</p>
-				<pre class="ui-code">{problem}</pre>
+				<Reason reason={problem} />
 				<div><Button onclick={reload}>Check again</Button></div>
 			</div>
 		</Notice>

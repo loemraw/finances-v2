@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Set
 from contextlib import suppress
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from ..services.errors import ConflictError, DomainValidationError
@@ -24,6 +25,29 @@ _CHANGED_SINCE = (
 _Key = tuple[str, ...]  # see `Block.key`
 # What makes two blocks the same version of the same entry.
 _Token = tuple[_Key | None, str]
+
+
+@dataclass(frozen=True)
+class Standing:
+    """Where a change stands among those that took it back and brought it back again."""
+
+    original: str  # the change that all of them are about, which may be this one
+    takes_back: bool  # as opposed to making or redoing it
+    undone: bool
+
+
+def standings(history: Mapping[str, str | None]) -> dict[str, Standing]:
+    """For each change, given newest first with the one it undid."""
+    found: dict[str, tuple[str, bool]] = {}
+    is_back: dict[str, bool] = {}  # whether the last one about it took it back
+    for change, undid in reversed(list(history.items())):
+        original, took_back = found.get(undid, (change, True)) if undid else (change, True)
+        found[change] = original, not took_back
+        is_back[original] = not took_back
+    return {
+        change: Standing(original, takes_back, undone=takes_back != is_back[original])
+        for change, (original, takes_back) in found.items()
+    }
 
 
 def added_declarations(before: Snapshot, after: Snapshot) -> set[_Key]:
