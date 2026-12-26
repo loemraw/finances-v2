@@ -46,7 +46,8 @@ export function line(name: string): HTMLElement {
 	const rows = screen
 		.getAllByRole('row')
 		.filter(
-			(row) => textOf(row).startsWith(name) && !/^([:\w]| itself)/.test(textOf(row).slice(name.length))
+			(row) =>
+				textOf(row).startsWith(name) && !/^([:\w]| itself)/.test(textOf(row).slice(name.length))
 		);
 	expect(rows, `the row of ${name}`).toHaveLength(1);
 	return rows[0]!;
