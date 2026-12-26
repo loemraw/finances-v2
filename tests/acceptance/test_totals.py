@@ -178,8 +178,9 @@ def test_prices_and_the_date_behind_a_value(app: App, books: Folder) -> None:
     # Tomorrow's price doesn't count yet, and the older one no longer does.
     assert price(BROKERAGE, "VTI") == (Decimal(295), books.day(-3))
     assert price(DRAWER, "EUR") == (Decimal(2), books.day(-30))
-    assert price(HOME, "House")[0] == Decimal("300002.5")
+    assert price(HOME, "House") == (Decimal("300002.5"), books.day(-5))  # through BTC
     assert price(SAVINGS, "Painting") == (None, None)
+    assert number(holding(accounts[SAVINGS], "Bike")["quantity"]) == 0  # still listed
     assert price(CHECKING, "USD")[0] is None  # the main asset has none
     assert number(holding(accounts[BROKERAGE], "USD")["value"]) == Decimal("1850.75")
     assert number(holding(accounts[BROKERAGE], "VTI")["value"]) == Decimal("12426.875")
@@ -236,6 +237,13 @@ def test_what_the_books_say_about_an_account(app: App, books: Folder) -> None:
     assert book["problem"] is None
     # Including the bank that only a closed account uses.
     assert book["banks"] == ["Ally Bank", "Chase", "Gone Bank", "Vanguard"]
+
+
+def test_a_bank_that_the_name_does_not_repeat(app: App, books: Folder) -> None:
+    books.fill(accounts=f"{ASSETS}account Assets:Ally:Checking  ; bank:Ally Bank\n")
+
+    account = app.account("Assets:Ally:Checking")
+    assert (account["name"], account["bank"]) == ("Ally:Checking", "Ally Bank")
 
 
 def test_by_asset(app: App, books: Folder) -> None:
@@ -297,11 +305,30 @@ def test_without_a_main_asset_there_are_quantities_but_no_values(
     nodes = [overview, *overview["banks"], *overview["accounts"]]
     assert [n["total"]["value"] for n in nodes] == [None] * len(nodes)
     for account in overview["accounts"]:
+        assert total(account)[1] == sorted(held(account))
         for item in account["holdings"]:
             assert item["price"] is item["value"] is None
+    assert total(overview)[1] == ["EUR", "House", "Painting", "USD", "VTI"]
     quantities = {a["asset"]: number(a["quantity"]) for a in overview["assets"]}
     assert quantities["VTI"] == Decimal("52.125")
     assert {a["value"] for a in overview["assets"]} == {None}
+
+    # Nor can a price be recorded, because there's nothing to give it in.
+    update = {"asset": "VTI", "quantity": "1", "price": "2", "date": books.day()}
+    app.refused("POST", "/api/account/updates", update, status=422, id=BROKERAGE)
+    app.update(BROKERAGE, asset="VTI", quantity="1")
+    assert books.balance(BROKERAGE)["VTI"] == 1
+
+
+def test_an_account_with_nothing_in_it(app: App, books: Folder) -> None:
+    for assets, value in (
+        (ASSETS, Decimal(0)),
+        (ASSETS.replace("  ; main:", ""), None),
+    ):
+        books.fill(accounts=f"{assets}account {CHECKING}  ; bank:Ally Bank\n")
+        account = app.account(CHECKING)
+        assert (total(account), account["holdings"]) == ((value, []), [])
+        assert account["updated"] is None
 
 
 def test_choosing_the_main_asset(app: App, books: Folder) -> None:

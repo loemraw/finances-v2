@@ -319,6 +319,7 @@ def test_a_rename_never_merges_two_accounts(app: App, books: Folder) -> None:
 BREAKS_A_NAME = ["", "  ", "a\nb", "a\r\nb", "a\rb", "a;b", "a ; b", "a  b", "a:b"]
 BREAKS_A_BANK = ["a\nb", "a\rb", "a;b", "a  b", "a:b", "a,b", "Ally, everyday"]
 BREAKS_DIGITS = ["1\n2", "1\r2", "1;2", "1  2", "1,2"]
+TOO_LONG = [("name", "n" * 121), ("bank", "b" * 121), ("last4", "1" * 17)]
 
 
 def test_names_that_would_break_the_file_are_refused(app: App, books: Folder) -> None:
@@ -333,14 +334,21 @@ def test_names_that_would_break_the_file_are_refused(app: App, books: Folder) ->
         *(("last4", text) for text in BREAKS_DIGITS),
         ("name", "x\naccount Assets:Sneaked in"),
         ("bank", "x\n\ninclude /etc/hosts"),
+        *TOO_LONG,
+        ("surprise", "a field the app doesn't know"),
     ]
 
     for field, text in cases:
         body = {"name": "New", "bank": "Chase", "last4": "1", "kind": "other"}
-        app.refused("POST", "/api/accounts", {**body, field: text})
-        app.refused("PATCH", "/api/account", {field: text}, id=CHECKING)
+        app.refused("POST", "/api/accounts", {**body, field: text}, status=422)
+        app.refused("PATCH", "/api/account", {field: text}, status=422, id=CHECKING)
 
     assert list(app.accounts()) == [CHECKING]
+
+    # The longest that fit.
+    longest = {field: text[1:] for field, text in TOO_LONG}
+    account = app.send("POST", "/api/accounts", {**longest, "kind": "other"})
+    assert {field: account[field] for field in longest} == longest
 
 
 def test_assets_that_would_break_the_file_are_refused(app: App, books: Folder) -> None:
@@ -350,9 +358,15 @@ def test_assets_that_would_break_the_file_are_refused(app: App, books: Folder) -
     for symbol in ("", 'V"TI', "VT;I", "VT\nI", "X\naccount Assets:Sneaked in"):
         body = {**update, "asset": symbol}
         app.refused("POST", "/api/account/updates", body, id=CHECKING)
-    for name in ("A\nB", "A\naccount Assets:Sneaked in"):
+    for name in ("A\nB", "A;B", "A  B", "Gold, main:", "A\naccount Assets:Sneaked in"):
         body = {**update, "asset": "GOLD", "asset_name": name}
-        app.refused("POST", "/api/account/updates", body, id=CHECKING)
+        app.refused("POST", "/api/account/updates", body, status=422, id=CHECKING)
+
+    body = {**update, "asset": "GOLD", "asset_name": "Gold: one ounce"}
+    app.update(CHECKING, **body)
+    names = {a["symbol"]: a["name"] for a in app.get("/api/book")["assets"]}
+    assert names["GOLD"] == "Gold: one ounce"
+    assert app.get("/api/book")["main"] == "USD"
 
 
 def test_unusual_names_work_everywhere(app: App, books: Folder) -> None:

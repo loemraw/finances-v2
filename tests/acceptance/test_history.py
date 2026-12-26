@@ -18,7 +18,7 @@ def start(books: Folder) -> None:
     books.fill(
         accounts=f"{ASSETS}account {SAVINGS}  ; kind:savings, bank:Ally Bank, everyday:\n"
         f"account {CHECKING}  ; kind:checking, bank:Ally Bank, everyday:\n"
-        "account Equity:Start\naccount Equity:Unexplained changes\n",
+        "account Equity:Start\n",
         entries=f"{books.day(-9)} Start  ; id:start\n"
         f"    {SAVINGS}  100 USD\n    Equity:Start",
     )
@@ -71,23 +71,31 @@ def test_every_change_is_listed_newest_first(app: App, books: Folder) -> None:
 
 def test_undo_leaves_later_changes_alone(app: App, books: Folder) -> None:
     start(books)
-    app.update(SAVINGS, asset="USD", quantity="120", date=books.day(-5))
+    # The first update ever, of something new. What it declares is used by the next ones.
+    when = books.day(-5)
+    app.update(SAVINGS, asset="SOL", quantity="3", price="20", date=when)
     first = app.changes()[0]
-    app.update(CHECKING, asset="USD", quantity="30", date=books.day(-5))
-    app.update(CHECKING, asset="VTI", quantity="2", price="295")
+    app.update(CHECKING, asset="SOL", quantity="2", date=when)
+    app.update(CHECKING, asset="USD", quantity="30", date=when)
+    assert total(app.get("/api/accounts")) == (Decimal(230), [])  # 100 + 5 * 20 + 30
 
     app.undo(first["id"])
 
-    assert held(app.account(SAVINGS)) == {"USD": Decimal(100)}
-    amounts = {"USD": Decimal(30), "VTI": Decimal(2)}
+    # Its entry and its price are gone, and the later ones are as they were.
+    assert held(app.account(SAVINGS)) == books.balance(SAVINGS) == {"USD": Decimal(100)}
+    amounts = {"USD": Decimal(30), "SOL": Decimal(2)}
     assert held(app.account(CHECKING)) == books.balance(CHECKING) == amounts
-    assert total(app.get("/api/accounts")) == (Decimal(720), [])
+    unexplained = {"USD": Decimal(-30), "SOL": Decimal(-2)}
+    assert books.balance("Equity:Unexplained changes") == unexplained
+    assert books.prices() == set()
+    assert total(app.get("/api/accounts")) == (Decimal(130), ["SOL"])
 
     # An undo is a change like any other.
     undone = app.changes()[0]
     assert undone["can_undo"] is True
     app.undo(undone["id"])
-    assert held(app.account(SAVINGS)) == {"USD": Decimal(120)}
+    assert held(app.account(SAVINGS)) == {"USD": Decimal(100), "SOL": Decimal(3)}
+    assert total(app.get("/api/accounts")) == (Decimal(230), [])
 
 
 def test_undo_is_refused_once_something_later_depends_on_it(

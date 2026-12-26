@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 from .driver import ASSETS, App, Folder, held, holding, number, optional, total
 
@@ -123,6 +124,8 @@ def test_a_debt_keeps_the_sign_that_was_typed(app: App, books: Folder) -> None:
     # Paid off: nothing is held or owed.
     account = app.update(CARD, asset="USD", quantity="0")["account"]
     assert held(account) == {} == books.balance(CARD)
+    assert number(holding(account, "USD")["quantity"]) == 0
+    assert total(account) == (Decimal(0), [])
 
 
 def test_the_latest_of_one_day_counts(app: App, books: Folder) -> None:
@@ -194,11 +197,10 @@ def test_an_earlier_price_does_not_replace_the_current_one(
 ) -> None:
     start(books)
 
-    account = app.update(BROKERAGE, asset="VTI", price="1", date=books.day(-41))[
-        "account"
-    ]
+    answer = app.update(BROKERAGE, asset="VTI", price="1", date=books.day(-41))
 
-    vti = holding(account, "VTI")
+    assert answer["newer"] is True
+    vti = holding(answer["account"], "VTI")
     assert (optional(vti["price"]), vti["price_date"]) == (Decimal(200), books.day(-40))
     assert (books.day(-41), "VTI", Decimal(1), "USD") in books.prices()
 
@@ -261,17 +263,49 @@ def test_what_is_not_an_amount_or_a_date_is_refused(app: App, books: Folder) -> 
     start(books)
     valid = {"asset": "VTI", "quantity": "1", "price": "2", "date": books.day()}
 
-    for text in ("", "abc", "1,5", "NaN", "Infinity", "1 USD", "1; x", "1\n2", "--1"):
-        for field in ("quantity", "price"):
-            body = {**valid, field: text}
-            app.refused("POST", "/api/account/updates", body, id=BROKERAGE)
-    for text in ("", "yesterday", "2026-02-30", "2026-01-01 x"):
-        body = {**valid, "date": text}
-        app.refused("POST", "/api/account/updates", body, id=BROKERAGE)
+    def refused(body: dict[str, Any]) -> None:
+        app.refused("POST", "/api/account/updates", body, status=422, id=BROKERAGE)
 
-    # Nothing to record.
-    body = {"asset": "VTI", "date": books.day()}
-    app.refused("POST", "/api/account/updates", body, id=BROKERAGE)
+    not_amounts = ["", "abc", "1,5", "NaN", "Infinity", "1 USD", "1; x", "1\n2", "--1"]
+    for text in (*not_amounts, "1e-7", "0.0000000000000000001"):  # 19 decimals
+        for field in ("quantity", "price"):
+            refused({**valid, field: text})
+    for text in ("", "yesterday", "2026-02-30", "2026-01-01 x"):
+        refused({**valid, "date": text})
+
+    refused({"asset": "VTI", "date": books.day()})  # nothing to record
+    refused({**valid, "price": "-2"})
+    refused({**valid, "asset": "USD"})  # a price for the main asset itself
+    refused({**valid, "surprise": "1"})
+    refused({**valid, "asset": "V" * 33})
+
+
+def test_a_date_can_be_one_day_ahead(app: App, books: Folder) -> None:
+    """A browser can be a day ahead of the server, but not two."""
+    start(books)
+    body = {"asset": "USD", "quantity": "77", "date": books.day(2)}
+    app.refused("POST", "/api/account/updates", body, status=422, id=SAVINGS)
+
+    account = app.update(SAVINGS, asset="USD", quantity="77", date=books.day(1))
+
+    # It's in the books, and counts from tomorrow.
+    assert held(account["account"]) == {"USD": Decimal(90)}
+    assert books.entries()[-1]["tdate"] == books.day(1)
+    tomorrow = books.hledger(
+        "balance", "-N", "-O", "csv", "--layout=bare", f"^{SAVINGS}$"
+    )
+    assert tomorrow.splitlines()[1:] == [f'"{SAVINGS}","USD","77.00"']
+
+
+def test_a_closed_account_is_not_updated(app: App, books: Folder) -> None:
+    start(books)
+    app.send("PATCH", "/api/account", {"closed": books.day()}, id=SAVINGS)
+    body = {"asset": "USD", "quantity": "1", "date": books.day()}
+
+    app.refused("POST", "/api/account/updates", body, status=409, id=SAVINGS)
+
+    app.send("PATCH", "/api/account", {"closed": None}, id=SAVINGS)
+    assert held(app.update(SAVINGS, **body)["account"]) == {"USD": Decimal(1)}
 
 
 def test_a_note_cannot_add_anything_to_the_books(app: App, books: Folder) -> None:
