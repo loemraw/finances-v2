@@ -183,13 +183,15 @@
 			} catch (err) {
 				const failure = { ...readFailure(err), reason: reasonFor(err) };
 				const attempt = { title, done: 'taken apart' };
-				tellFailure(isGone, attempt, failure, (reason) => (problem = reason));
+				tellFailure(isGone, attempt, failure, ({ what, reason }) => {
+					problem = failure.isUnclear ? `${what} ${reason}` : reason;
+				});
 				if (failure.isUnclear) {
-					void onsaved(describeOutcome(failure));
+					void onsaved(outcomeOf(failure));
 				}
 				return;
 			}
-			await onsaved(`${title} is two transactions now.`);
+			await onsaved({ text: `${title} is two transactions now`, isSaved: true });
 			if (!isGone) {
 				await onclose();
 			}
