@@ -5,24 +5,43 @@
 	import { reload } from '$lib/moves';
 	import { Button, LoadProblem, Notice, PageHeader } from '$lib/ui';
 	import ChangeItem from './ChangeItem.svelte';
-	import { loadChanges, type Change, type Changes } from './changes';
+	import { loadChanges, loadHistoryPage, type Change, type Changes } from './changes';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 
+	/** What the page shows. It refreshes itself after an undo. */
+	let page = $derived(data);
 	/** The newest changes, and the older ones that were asked for since. */
-	let list = $derived<Changes | null>(data.state === 'ready' ? data.list : null);
+	let list = $derived<Changes | null>(page.state === 'ready' ? page.list : null);
 	let undoing = $state<string | null>(null);
 	/** Why the last undo failed, at the change it was for. */
 	let undoError = $state.raw<{ id: string; reason: string } | null>(null);
+	/** What was undone. */
 	let done = $state<string | null>(null);
+	/** The load after an undo failed, so the page still shows the history from before it. */
+	let isStale = $state(false);
 	let loadingOlder = $state(false);
 	let olderError = $state<string | null>(null);
 	let body: HTMLElement | undefined = $state();
 	let isGone = false;
 
+	/** Load the history again after an undo, keeping what is shown if that fails. */
+	async function refresh() {
+		const next = await loadHistoryPage();
+		if (isGone) {
+			return;
+		}
+		isStale = next.state === 'failed';
+		if (!isStale) {
+			page = next;
+		}
+		await tick();
+		body?.querySelector<HTMLElement>('[data-result]')?.focus();
+	}
+
 	async function undo(change: Change) {
-		if (undoing !== null) {
+		if (undoing !== null || isStale) {
 			return;
 		}
 		undoing = change.id;
@@ -32,18 +51,16 @@
 			await unwrap(
 				api.POST('/api/history/{change_id}/undo', { params: { path: { change_id: change.id } } })
 			);
-			if (isGone) {
-				return;
-			}
-			await reload();
-			done = `Undone: ${change.message}`;
-			await tick();
-			body?.querySelector<HTMLElement>('[data-result]')?.focus();
 		} catch (err) {
 			undoError = { id: change.id, reason: reasonFor(err) };
-		} finally {
 			undoing = null;
+			return;
 		}
+		if (!isGone) {
+			done = change.message;
+			await refresh();
+		}
+		undoing = null;
 	}
 
 	async function showOlder() {
@@ -72,16 +89,27 @@
 <div bind:this={body}>
 	<PageHeader title="History" lead="Every change to your books, newest first." />
 
-	<BooksProblem problem={data.problem} />
+	<BooksProblem problem={page.problem} />
 
-	{#if data.state === 'failed'}
-		{#if data.reason !== data.problem}
-			<LoadProblem reason={data.reason} onretry={reload} />
+	{#if page.state === 'failed'}
+		{#if page.reason !== page.problem}
+			<LoadProblem reason={page.reason} onretry={reload} />
 		{/if}
 	{:else if list}
 		{#if done !== null}
 			<div class="ui-section" tabindex="-1" data-result>
-				<Notice tone="status">{done}</Notice>
+				<Notice tone="status">
+					{#if isStale}
+						<div class="ui-stack ui-stack--sm">
+							<p>
+								Undone: {done}, but the page couldn't refresh. The changes shown are from before.
+							</p>
+							<div><Button onclick={refresh}>Try again</Button></div>
+						</div>
+					{:else}
+						Undone: {done}
+					{/if}
+				</Notice>
 			</div>
 		{/if}
 		<ol class="ui-changes">
@@ -89,7 +117,7 @@
 				<ChangeItem
 					{change}
 					undoing={undoing === change.id}
-					disabled={undoing !== null}
+					disabled={undoing !== null || isStale}
 					error={undoError?.id === change.id ? undoError.reason : null}
 					onundo={() => undo(change)}
 				/>
@@ -100,7 +128,9 @@
 		{/if}
 		{#if list.next !== null}
 			<div class="ui-table-footer">
-				<Button disabled={loadingOlder || undoing !== null} onclick={showOlder}>Show older</Button>
+				<Button disabled={loadingOlder || undoing !== null || isStale} onclick={showOlder}
+					>Show older</Button
+				>
 			</div>
 		{/if}
 	{/if}

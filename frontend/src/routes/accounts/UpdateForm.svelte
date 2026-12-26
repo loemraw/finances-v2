@@ -85,9 +85,8 @@
 		const typedQuantity = parseQuantity(quantity);
 		const typedPrice = isPriced ? parseAmount(newPrice) : null;
 		const price = typedPrice === opened.price ? null : typedPrice;
-		const typedNote = note.trim() || null;
-		// A note is kept with a quantity. Saving without a change says that it's still right.
-		const isOnlyPrice = price !== null && typedQuantity === opened.quantity && !typedNote;
+		// Saving without any change says that the quantity is still right.
+		const isOnlyPrice = price !== null && typedQuantity === opened.quantity;
 		const savedDay = day;
 
 		busy = saving = true;
@@ -95,10 +94,10 @@
 		try {
 			const { newer } = await saveUpdate(accountId, {
 				asset: holding.asset,
-				quantity: isOnlyPrice ? null : typedQuantity,
-				price,
+				quantity: isOnlyPrice ? undefined : (typedQuantity ?? undefined),
+				price: price ?? undefined,
 				date: savedDay,
-				note: typedNote
+				note: note.trim() || undefined
 			});
 			if (!isGone) {
 				onsaved({ day: savedDay, newer });
