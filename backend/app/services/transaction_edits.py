@@ -1,0 +1,224 @@
+"""Adding and changing transactions. Each function is one entry in the books' history."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from decimal import Decimal
+
+from ..books import Books, Draft, Names, posted_accounts
+from ..money import plain
+from ..schemas import (
+    EntryOut,
+    Review,
+    TransactionCreateIn,
+    TransactionOut,
+    TransactionUpdateIn,
+)
+from .accounts import _checked as checked
+from .errors import ConflictError, DomainValidationError
+from .overview import main_asset
+from .search import TO_REVIEW, search_terms
+from .transactions import categories_among, is_owned, read_transaction, transaction_commands
+
+_MARKS = {Review.TO_REVIEW: "!", Review.REVIEWED: "*", None: ""}
+_ROOT_RE = re.compile("^(Income|Expenses):")
+_ANOTHER_WAY = (
+    "hledger reads this transaction differently than the app, because of something else in the "
+    "books, such as an alias or a `decimal-mark` line. Change its text instead."
+)
+
+
+def add_transaction(books: Books, body: TransactionCreateIn) -> TransactionOut:
+    payee = checked(_single_spaced(body.payee), "The payee")
+    note = checked(_single_spaced(body.note), "The note") if body.note else None
+    if "|" in payee:
+        raise DomainValidationError("The payee can't contain “|”, because the note starts there.")
+    if payee.startswith("("):
+        raise DomainValidationError("The payee can't start with a bracket.")
+    if (body.category is None) == (body.to_account is None):
+        raise DomainValidationError("Choose either a category or a second account.")
+    amount = Decimal(body.amount)
+    if body.to_account is not None:
+        if amount < 0:
+            raise DomainValidationError(
+                "The amount of a move can't be negative. Switch the accounts instead."
+            )
+        if body.to_account == body.account:
+            raise DomainValidationError("Choose two different accounts.")
+        amount = -amount
+
+    with books.write(f"Add {payee} ({body.date})") as draft:
+        names = draft.names()
+        for account in filter(None, (body.account, body.to_account)):
+            if not is_owned(account) or account not in names.accounts:
+                raise DomainValidationError(f"There's no account called {account}.")
+        if body.category is not None:
+            _known_category(names, body.category)
+        asset = body.asset or main_asset(draft.assets())
+        if asset is None:
+            raise DomainValidationError("Choose your main asset first, or say which asset it is.")
+        if asset not in names.assets:
+            raise DomainValidationError(f"There's no asset called {asset}.")
+        entry_id = draft.add(
+            f"{body.date} * {payee}{f' | {note}' if note else ''}\n"
+            f"    {body.account}    {draft.amount(amount, asset)}\n"
+            f"    {body.category or body.to_account}"
+        )
+
+        def is_as_meant(found: TransactionOut) -> bool:
+            first = found.postings[0].amount
+            return (
+                (found.payee, found.note, found.review) == (payee, note, Review.REVIEWED)
+                and [posting.account for posting in found.postings]
+                == [body.account, body.category or body.to_account]
+                and (first.asset, first.quantity) == (asset, plain(amount))
+            )
+
+        added = _confirm(draft, names.assets, entry_id, is_as_meant)
+    return added[0]
+
+
+def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -> TransactionOut:
+    """Change the category, the mark, or both. All else in the transaction's text stays."""
+    given = body.model_fields_set
+    if body.category is not None and body.new_category is not None:
+        raise DomainValidationError("Choose a category or name a new one, not both.")
+    has_category = body.category is not None or body.new_category is not None
+    if not has_category and "review" not in given:
+        raise DomainValidationError("Say what to change: the category, or the review mark.")
+
+    with books.write("Change a transaction") as draft:
+        text = draft.unchanged(entry_id, body.expected).text
+        payee = _titled(text)
+        names = draft.names()
+        accounts = posted_accounts(text)
+        if has_category:
+            old = _only_category(accounts)
+            category = (
+                _known_category(names, body.category)
+                if body.category is not None
+                else _new_category(names, body.new_category or "")
+            )
+            draft.declare_account(category)
+            draft.set_account(entry_id, old, category)
+            accounts = [category if name == old else name for name in accounts]
+            draft.message = f"Put {payee} in {_shown(category)}"
+        if "review" in given:
+            draft.set_mark([entry_id], _MARKS[body.review])
+        if not has_category:
+            draft.message = {
+                Review.TO_REVIEW: f"Mark {payee} as to review",
+                Review.REVIEWED: f"Mark {payee} as reviewed",
+                None: f"Take the review mark off {payee}",
+            }[body.review]
+
+        def is_as_meant(found: TransactionOut) -> bool:
+            # A posting that takes what's left over is listed once for each asset.
+            posted = [posting.account for posting in found.postings]
+            return _in_turn(posted) == _in_turn(accounts) and (
+                "review" not in given or found.review == body.review
+            )
+
+        changed = _confirm(draft, names.assets, entry_id, is_as_meant)
+    return changed[0]
+
+
+def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> EntryOut:
+    with books.write("Edit a transaction") as draft:
+        draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
+        draft.replace(entry_id, text, expected=expected)
+    entry = books.entry(entry_id)
+    return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
+
+
+def review_all(books: Books, *, q: str, count: int) -> None:
+    """Mark everything to review that a search finds as reviewed."""
+    terms = search_terms(q)
+    list_ids = ["tags", "^id$", "--values", "--parsed"]
+    with books.write("Mark as reviewed") as draft:
+        [output] = draft.outputs([*list_ids, *terms, TO_REVIEW])
+        # A posting can have an id as well, which isn't one of a transaction.
+        found = set(output.splitlines()) & draft.days().keys()
+        if len(found) != count:
+            raise ConflictError(
+                f"There are {len(found)} to review now, not {count}. Look at them again first."
+            )
+        draft.message = f"Mark {count} transactions as reviewed"
+        if count == 1:
+            draft.message = f"Mark {_titled(draft.entry(next(iter(found))).text)} as reviewed"
+        draft.set_mark(found, "*")
+
+        def judge(answers: list[str]) -> None:
+            if found & set(answers[0].splitlines()):
+                raise DomainValidationError(_ANOTHER_WAY)
+
+        draft.confirm([*list_ids, TO_REVIEW], judge=judge)
+
+
+def _confirm(
+    draft: Draft,
+    assets: Sequence[str],
+    entry_id: str,
+    is_as_meant: Callable[[TransactionOut], bool],
+) -> list[TransactionOut]:
+    """Have hledger say how it reads the transaction. The list has it once the draft is saved."""
+    found: list[TransactionOut] = []
+
+    def judge(answers: list[str]) -> None:
+        transaction = read_transaction(answers, entry_id)
+        if not is_as_meant(transaction):
+            raise DomainValidationError(_ANOTHER_WAY)
+        found.append(transaction)
+
+    draft.confirm(*transaction_commands(assets, entry_id), judge=judge)
+    return found
+
+
+def _only_category(accounts: Sequence[str]) -> str:
+    others = [name for name in accounts if not is_owned(name)]
+    if not others:
+        raise DomainValidationError("This only moves between your own accounts, so it has none.")
+    if len(others) > 1:
+        raise DomainValidationError(
+            "This is split into several parts. Change their categories in its text."
+        )
+    return others[0]
+
+
+def _known_category(names: Names, category: str) -> str:
+    if category not in categories_among(names.declared_accounts):
+        raise DomainValidationError(f"There's no category called {category}.")
+    return category
+
+
+def _new_category(names: Names, category: str) -> str:
+    """The new category, or the one that's there already, however its capitals are typed."""
+    checked(category, "The category")
+    if not _ROOT_RE.match(category):
+        raise DomainValidationError("A new category goes under Income or Expenses.")
+    known = categories_among(names.declared_accounts)
+    if category not in known:
+        same = (name for name in known if name.casefold() == category.casefold())
+        category = next(same, category)
+    return category
+
+
+def _in_turn(names: Sequence[str]) -> list[str]:
+    return [name for i, name in enumerate(names) if i == 0 or names[i - 1] != name]
+
+
+def _single_spaced(text: str) -> str:
+    return re.sub(" +", " ", text)
+
+
+def _shown(category: str) -> str:
+    return category.partition(":")[2].replace(":", ": ")
+
+
+def _titled(text: str) -> str:
+    """The payee and the day, as the history names a transaction."""
+    header = text.split("\n")[0].partition(";")[0]
+    found = re.match(r"([^\s=]+)(?:=\S+)?\s*(?:[*!]\s*)?(?:\([^)]*\)\s*)?([^|]*)", header)
+    day, payee = (found[1], found[2].strip()) if found else (header, "")
+    return f"{payee} ({day})" if payee else day
