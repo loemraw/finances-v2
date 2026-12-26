@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Query, Response, status
 from ..schemas import (
     AccountCreateIn,
     AccountOut,
+    AccountsValuationOut,
     AccountUpdateIn,
     AssetCreateIn,
     AssetOut,
@@ -20,6 +21,7 @@ from ..schemas import (
     HoldingUpdateIn,
     UnknownAssetEnsureIn,
 )
+from ..services import account_valuation as account_valuation_service
 from ..services import accounts as accounts_service
 from ..services.errors import DomainError
 from .deps import DbSession, raise_http_for_domain_error
@@ -107,6 +109,17 @@ def list_accounts(
 def create_account(body: AccountCreateIn, db: DbSession) -> AccountOut:
     try:
         return accounts_service.create_account(db, body)
+    except DomainError as exc:
+        _raise_http(exc)
+
+
+@router.get("/accounts/valuation", response_model=AccountsValuationOut, tags=["accounts"])
+def value_accounts(
+    db: DbSession,
+    include_archived: Annotated[bool, Query()] = False,
+) -> AccountsValuationOut:
+    try:
+        return account_valuation_service.value_accounts(db, include_archived=include_archived)
     except DomainError as exc:
         _raise_http(exc)
 

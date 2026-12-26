@@ -22,6 +22,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/accounts/valuation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Value Accounts */
+        get: operations["value_accounts_api_accounts_valuation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/accounts/{account_id}": {
         parameters: {
             query?: never;
@@ -1061,6 +1078,40 @@ export interface components {
             /** Status */
             status?: ("active" | "archived") | null;
         };
+        /** AccountValuationOut */
+        AccountValuationOut: {
+            /** Account Id */
+            account_id: number;
+            /** As Of */
+            as_of: string | null;
+            /** Holdings */
+            holdings: components["schemas"]["HoldingValuationOut"][];
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+            /** Valued Total */
+            valued_total: string;
+        };
+        /** AccountsValuationOut */
+        AccountsValuationOut: {
+            /** Accounts */
+            accounts: components["schemas"]["AccountValuationOut"][];
+            /** Institutions */
+            institutions: components["schemas"]["InstitutionValuationOut"][];
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Quote Asset Id */
+            quote_asset_id: number;
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+            /** Valued Total */
+            valued_total: string;
+        };
         /** AllocationEdgeOut */
         AllocationEdgeOut: {
             /** Asset Id */
@@ -1790,6 +1841,19 @@ export interface components {
              */
             reason: string;
         };
+        /** HoldingValuationOut */
+        HoldingValuationOut: {
+            /** Asset Id */
+            asset_id: number;
+            /** Holding Id */
+            holding_id: number;
+            /** Rate */
+            rate: string | null;
+            /** Rate As Of */
+            rate_as_of: string | null;
+            /** Value */
+            value: string | null;
+        };
         /** InitialHoldingIn */
         InitialHoldingIn: {
             /** As Of */
@@ -1802,6 +1866,19 @@ export interface components {
             notes?: string | null;
             /** Quantity */
             quantity: string;
+        };
+        /** InstitutionValuationOut */
+        InstitutionValuationOut: {
+            /** Institution Name */
+            institution_name: string | null;
+            /** Is Valuation Complete */
+            is_valuation_complete: boolean;
+            /** Missing Rate Asset Ids */
+            missing_rate_asset_ids: number[];
+            /** Unknown Asset Ids */
+            unknown_asset_ids: number[];
+            /** Valued Total */
+            valued_total: string;
         };
         /** LedgerCommitOut */
         LedgerCommitOut: {
@@ -2636,6 +2713,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    value_accounts_api_accounts_valuation_get: {
+        parameters: {
+            query?: {
+                include_archived?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountsValuationOut"];
                 };
             };
             /** @description Validation Error */

@@ -134,6 +134,38 @@
 		--surface-border-color: var(--color-border);
 		--surface-padding: var(--space-4);
 		--surface-radius: var(--radius-none);
+
+		/* Fields */
+		--field-bg: var(--color-surface);
+		--field-ink: var(--color-ink);
+		--field-border-color: var(--color-border-strong);
+		--field-error-ink: var(--color-danger);
+		--field-hint-ink: var(--color-ink-muted);
+		--field-radius: var(--radius-sm);
+		--field-font-size: 1rem; /* A smaller one makes phones zoom in when a field gets focus. */
+		--field-width: 12.5rem;
+		--field-width-short: 11.25rem;
+		--form-max-width: 30rem;
+
+		/* Table */
+		--table-bg: var(--color-surface);
+		--table-group-bg: var(--color-surface-subtle);
+		--table-border-color: var(--color-border);
+		--table-head-ink: var(--color-ink-muted);
+		--table-aside-ink: var(--color-ink-muted);
+		--table-warning-ink: var(--color-warning);
+		--table-padding-y: 0.5625rem;
+		--table-padding-x: var(--space-4);
+
+		/* Panel */
+		--panel-bg: var(--color-surface);
+		--panel-border-color: var(--color-border);
+		--panel-rule-color: var(--color-border-strong);
+		--panel-padding: var(--space-4);
+
+		/* Figure */
+		--figure-value-size: var(--text-2xl);
+		--figure-notes-ink: var(--color-ink-muted);
 	}
 
 	/* Dark — "Warm Charcoal" (OS preference unless light is explicitly forced) */
