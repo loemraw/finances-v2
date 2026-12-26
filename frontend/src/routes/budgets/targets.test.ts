@@ -224,7 +224,7 @@ describe('removing a target', () => {
 });
 
 describe('what a target can be added for', () => {
-	it('leaves out what is inside something that has one', async () => {
+	it('leaves out what is inside or around something that has one', async () => {
 		addMonth();
 		budget.spend(DECEMBER, {
 			'Expenses:Home:Mortgage:Interest': '-900',
@@ -242,12 +242,13 @@ describe('what a target can be added for', () => {
 		const now = await offered('December');
 		expect(now).not.toContain('Home: Mortgage: Interest');
 		expect(now).not.toContain('Home: Mortgage');
+		expect(now).not.toContain('Home');
 		expect(now).toEqual(expect.arrayContaining(['Home: Mortgage insurance', 'Home: Repairs']));
 
 		// It had none yet in September.
 		await openBudget('/budgets?month=2026-09', 'September 2026');
 		expect(await offered('September')).toEqual(
-			expect.arrayContaining(['Home: Mortgage', 'Home: Mortgage: Interest'])
+			expect.arrayContaining(['Home', 'Home: Mortgage', 'Home: Mortgage: Interest'])
 		);
 	});
 });
@@ -279,6 +280,18 @@ describe('an account with a target that becomes an everyday one', () => {
 		expect(backend.sent).toHaveLength(1);
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(document.activeElement, 'its button is gone').not.toBe(document.body);
+	});
+
+	it('keeps one written by hand, which can only be changed there', async () => {
+		addMonth();
+		budget.addTarget(BROKERAGE, '-400', '2026-10', { by_hand: true });
+		backend.accountCalled('Brokerage')!.everyday = true;
+		await openBudget();
+
+		expect(listed('Targets', ['Brokerage'])).toEqual(['Brokerage']);
+		expect(words('Brokerage')).toContain('Set in budget.journal');
+		expect(within(line('Brokerage')).queryByRole('button')).toBeNull();
+		expect(textOf(table('Targets'))).toMatch(/\bcounts?\b/i);
 	});
 });
 
