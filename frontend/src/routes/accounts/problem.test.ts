@@ -1,5 +1,6 @@
 import { screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
+import { diffOf } from './testing/fake-backend';
 import { PAGES } from './testing/fake-kit.svelte';
 import {
 	backend,
@@ -9,6 +10,7 @@ import {
 	field,
 	fillInMain,
 	findAlert,
+	findAlertAsWritten,
 	findField,
 	open,
 	openMainForm,
@@ -177,5 +179,57 @@ describe('a save while the books have a problem', () => {
 		await fillInMain(form, 'EUR', 'Euro');
 
 		await expectRefused(async () => submitOf(form).click());
+	});
+
+	it.each<{ where: string; path: string; prepare: () => Promise<void>; button: string }>([
+		...SAVES.map(({ what, path, fill, button }) => ({
+			...{ where: `the form for ${what}`, path, button },
+			prepare: fill
+		})),
+		{
+			where: 'the question whether to delete an entry',
+			path: ACCOUNT,
+			prepare: () => press('Delete entry for Dec 15, 2026'),
+			button: 'Delete entry'
+		}
+	])(
+		'shows the message as hledger wrote it, at $where',
+		async ({ path, prepare: before, button }) => {
+			addAccount();
+			await open(path);
+			await before();
+			await screen.findByRole('button', { name: button });
+			await settle();
+			backend.problem = PROBLEM;
+
+			await press(button);
+
+			await findAlertAsWritten(PROBLEM);
+			expect(backend.saved).toEqual([]);
+		}
+	);
+
+	it('shows the message as hledger wrote it, at the main asset', async () => {
+		await open('/accounts');
+		const form = await openMainForm();
+		await fillInMain(form, 'EUR', 'Euro');
+		backend.problem = PROBLEM;
+
+		submitOf(form).click();
+
+		await findAlertAsWritten(PROBLEM);
+	});
+
+	it('shows the message as hledger wrote it, when undoing a change', async () => {
+		const diff = diffOf('2026.journal', { added: ['2026-12-24 Statement'] });
+		backend.addChange({ at: '2026-12-24T12:00:00Z', message: 'Update Checking', diff });
+		await open('/history');
+		const undo = await screen.findByRole('button', { name: /^undo/i });
+		backend.problem = PROBLEM;
+
+		undo.click();
+
+		await findAlertAsWritten(PROBLEM);
+		expect(backend.saved).toEqual([]);
 	});
 });

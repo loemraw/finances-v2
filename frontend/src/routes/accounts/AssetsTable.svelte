@@ -39,7 +39,7 @@
 						class="ui-table__number ui-table__quantity"
 						data-fold={main === null ? 'figure' : 'detail'}
 					>
-						{formatQuantity(quantity)}
+						{formatQuantity(quantity, asset)}
 					</td>
 					{#if main !== null}
 						{#if price !== null}
@@ -72,11 +72,11 @@
 							{#if account?.bank}<span class="ui-table__aside">{account.bank}</span>{/if}
 						</th>
 						<td class="ui-table__number" data-fold={main === null ? 'figure' : 'detail'}>
-							{formatQuantity(share.quantity)}
+							{formatQuantity(share.quantity, asset)}
 						</td>
 						{#if main !== null}
 							<td class="ui-table__number" data-fold="hide"></td>
-							<td class="ui-table__number" data-fold={share.value === null ? 'hide' : 'figure'}>
+							<td class="ui-table__number" data-fold="figure">
 								{share.value === null ? '—' : formatMoney(share.value, main)}
 							</td>
 						{/if}

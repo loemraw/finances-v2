@@ -31,7 +31,11 @@ _LIST_NAMES = [
 ]
 # Stands between the output of two commands. No line of a report is just this.
 _BREAK = "=== next ==="
-_EXACT_PLACES = 18
+EXACT_PLACES = 18
+# A comma may be part of an asset's name, so the next amount starts at one before a number.
+_AMOUNT_RE = re.compile(r'(-?[\d.]+)(?: (?:"([^"]*)"|(.+?)))?(?:, (?=-?\d)|$)')
+# Shares bought at a price can be in a level of their own, such as Broker:{2026-01-31, 100 USD}.
+_LOT_RE = re.compile(r":\{.*\}$")
 _PRICE_LINE_RE = re.compile(
     r'P (\S+) (?:"([^"]*)"|(\S+)) [^"\w]*[\d.,\s]*(?:"([^"]*)"|([^\s\d.,"+-]+))[-\d.,\s]*'
 )
@@ -239,9 +243,20 @@ def table(output: str) -> list[dict[str, str]]:
     return list(csv.DictReader(io.StringIO(output, newline="")))
 
 
-def amount_of(text: str) -> Decimal:
-    """The number of an amount in a CSV report made with `exactly`, such as 1.50 USD."""
-    return Decimal(text.partition(" ")[0])
+def amounts_of(text: str) -> dict[str, Decimal]:
+    """The amounts in a field such as "1.50 USD, -3.00 VTI" of a CSV report made with `exactly`.
+
+    What has no asset is under an empty name, also a 0 that stands for nothing of anything.
+    """
+    found: dict[str, Decimal] = {}
+    position = 0
+    while position < len(text):
+        amount = _AMOUNT_RE.match(text, position)
+        if not amount:
+            raise DomainValidationError(f"The app can't read an amount in the books: {text}")
+        found[amount[2] or amount[3] or ""] = Decimal(amount[1])
+        position = amount.end()
+    return found
 
 
 def priced(output: str) -> list[tuple[str, str, str]]:
@@ -250,18 +265,28 @@ def priced(output: str) -> list[tuple[str, str, str]]:
     return [(m[1], m[2] or m[3], m[4] or m[5]) for m in found if m]
 
 
-def exactly(symbols: Iterable[str]) -> list[str]:
+def exactly(symbols: Iterable[str], *, places: int = EXACT_PLACES) -> list[str]:
     """Options that keep a CSV report from rounding amounts of these assets to how they're shown.
 
     18 decimals are what a token on a blockchain has. hledger rounds anything smaller.
     """
-    number = f"1.{'0' * _EXACT_PLACES}"
+    number = f"1.{'0' * places}"
     return [part for symbol in symbols for part in ("-c", f'{number} "{symbol}"')]
 
 
 def exact_name(name: str) -> str:
     """A pattern for a query that only this account or asset fits, capitals aside."""
     return f"^{re.sub(r'([][\\^$.|?*+(){}])', r'\\\1', name)}$"
+
+
+def without_lot(name: str) -> str:
+    """The account that hledger keeps a lot in, or the name itself if it isn't that of a lot."""
+    return _LOT_RE.sub("", name)
+
+
+def exact_account(name: str) -> str:
+    """Like `exact_name`, for all postings of an account, those to its lots included."""
+    return f"{exact_name(name).removesuffix('$')}(:[{{].*)?$"
 
 
 def query_terms(text: str) -> list[str]:

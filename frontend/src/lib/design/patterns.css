@@ -74,8 +74,7 @@
 	code,
 	kbd,
 	pre,
-	samp,
-	.ui-mono {
+	samp {
 		font-family: var(--font-mono);
 		font-variant-numeric: tabular-nums;
 	}
@@ -512,9 +511,7 @@
 		background-color: var(--notice-status-accent);
 	}
 
-	/* An error from hledger has several lines. */
 	.ui-notice[data-tone='error'] {
-		white-space: pre-line;
 		overflow-wrap: anywhere;
 	}
 
@@ -975,8 +972,14 @@
 			content: '× ';
 		}
 
-		.ui-table__change::before {
-			content: '· ';
+		/* Goes on to the right edge, unless there's a button. */
+		tr:not(:has([data-fold='action'] > *)) > .ui-table__balance {
+			grid-column: 2 / -1;
+		}
+
+		.ui-table__balance::before {
+			content: '· Balance ';
+			font-family: var(--font-sans);
 		}
 
 		.ui-figure__notes p + p {
@@ -1316,10 +1319,6 @@
 		gap: var(--space-2);
 	}
 
-	.ui-stack--lg {
-		gap: var(--space-6);
-	}
-
 	.ui-panel {
 		background-color: var(--panel-bg);
 		border: var(--border-thin) solid var(--panel-border-color);
@@ -1393,7 +1392,10 @@
 		gap: var(--space-4);
 	}
 
-	.ui-compare__now {
+	/* Next to a field, which wraps its text as well. */
+	.ui-code.ui-compare__now {
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
 		padding: var(--space-2) var(--space-3);
 		background-color: var(--table-group-bg);
 		border: var(--border-thin) solid var(--table-border-color);
@@ -1427,12 +1429,18 @@
 		text-decoration: none;
 	}
 
-	/* Text from a file, with its own line breaks. */
+	/* Lines that mark places in each other. They scroll sideways instead of wrapping. */
 	.ui-code {
+		min-width: 0;
 		margin: 0;
+		overflow-x: auto;
 		font-size: var(--text-sm);
-		overflow-wrap: anywhere;
-		white-space: pre-wrap;
+		overflow-wrap: normal;
+		white-space: pre;
+	}
+
+	.ui-code:focus-visible {
+		outline: var(--border-strong) solid var(--color-ink);
 	}
 
 	.ui-changes {
@@ -1461,6 +1469,7 @@
 	}
 
 	.ui-changes__what {
+		flex: 1;
 		min-width: 0;
 		overflow-wrap: anywhere;
 	}
@@ -1468,6 +1477,11 @@
 	.ui-changes__title {
 		font-size: var(--text-base);
 		line-height: var(--leading-base);
+	}
+
+	.ui-changes__undone {
+		font-size: var(--text-sm);
+		color: var(--table-aside-ink);
 	}
 
 	.ui-changes__time {
@@ -1487,10 +1501,6 @@
 		border-bottom: var(--border-thin) solid var(--table-border-color);
 		font-family: var(--font-mono);
 		overflow-wrap: anywhere;
-	}
-
-	.ui-diff__file:last-child {
-		border-bottom: 0;
 	}
 
 	.ui-diff__lines {
@@ -1515,6 +1525,7 @@
 		background-color: var(--diff-removed-bg);
 	}
 
+	.ui-diff__line[data-kind='same'],
 	.ui-diff__line[data-kind='gap'] {
 		color: var(--table-aside-ink);
 	}

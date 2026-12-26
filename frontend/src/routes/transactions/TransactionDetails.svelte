@@ -1,7 +1,15 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { api, unwrap } from '$lib/api/client';
-	import { Button, KeyValueList, LoadProblem, Notice, SavingNote, TextField } from '$lib/ui';
+	import {
+		Button,
+		KeyValueList,
+		LoadProblem,
+		Notice,
+		Reason,
+		SavingNote,
+		TextField
+	} from '$lib/ui';
 	import {
 		describeParts,
 		loadEntry,
@@ -11,7 +19,6 @@
 		type Names,
 		type Transaction
 	} from './data';
-	import Reason from './Reason.svelte';
 	import { tellFailure } from './unsaved.svelte';
 
 	interface Props {
@@ -165,7 +172,7 @@
 			</div>
 			{#if problem}
 				<Notice tone="error">
-					<Reason text={problem} />
+					<Reason reason={problem} />
 					{#if isBehind}<p>Saving again keeps what you typed.</p>{/if}
 				</Notice>
 			{/if}
