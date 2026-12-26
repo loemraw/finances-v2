@@ -13,15 +13,18 @@ from ..money import plain
 from ..schemas import (
     AccountOut,
     AccountsOut,
+    AmountOut,
     AssetOut,
     AssetShareOut,
     AssetTotalOut,
+    BankSaysOut,
     BankTotalOut,
     BookOut,
     HoldingOut,
     Kind,
     TotalOut,
 )
+from .connections import KeptAccount
 from .errors import DomainValidationError, NotFoundError
 from .unmoved import read_unmoved, unmoved_command
 
@@ -35,6 +38,8 @@ _NO_BANK = "-"
 _EVERYTHING = "..."
 
 Tags = Mapping[str, str]
+# What the banks last said about each account they keep, by what its `synced:` tag says.
+BanksSaid = Mapping[str, KeptAccount]
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,11 @@ class Identity:
     @property
     def is_everyday(self) -> bool:
         return "everyday" in self.tags
+
+    @property
+    def is_owed_as_positive(self) -> bool:
+        """Whether its bank gives what's owed as a positive number."""
+        return "owed" in self.tags
 
     @property
     def closed(self) -> str | None:
@@ -116,9 +126,9 @@ class Overview:
         return found
 
 
-def read_overview(books: Books) -> Overview:
+def read_overview(books: Books, said: BanksSaid) -> Overview:
     """Everything the list and the account pages show, as of today."""
-    reports = _Reports(books)
+    reports = _Reports(books, said)
     listed = [reports.account(account) for account in reports.accounts.values()]
     active = [account for account in listed if account.closed is None]
 
@@ -157,12 +167,19 @@ def read_overview(books: Books) -> Overview:
 class _Reports:
     """What hledger says about today, by account and asset."""
 
-    def __init__(self, books: Books) -> None:
+    def __init__(self, books: Books, banks_said: BanksSaid) -> None:
         self._declared = books.assets()
         self.main = main_asset(self._declared)
         symbols = books.names().assets
+        accounts = books.accounts()
+        # An account's own tag, because the accounts under it would have it as well.
+        self._bank_says = {
+            name: banks_said[tags["synced"]]
+            for name, tags in accounts.items()
+            if tags.get("synced") in banks_said
+        }
         self._said = self._ask(books, symbols)
-        self.accounts = identities(self._said["names"].splitlines(), books.accounts())
+        self.accounts = identities(self._said["names"].splitlines(), accounts)
         self._known = set(symbols) | self._declared.keys()
 
         self._quantities: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
@@ -223,6 +240,9 @@ class _Reports:
                 "prices": [*balance, f"^{_ONE_OF}:", *until],
             }
             commands |= {name: [*c, f"--value=end,{self.main}"] for name, c in worth.items()}
+        for day in {account.day for account in self._bank_says.values()} - {str(today)}:
+            end = str(date.fromisoformat(day) + timedelta(days=1))
+            commands[f"holdings on {day}"] = [*balance, "--pivot", "acct:cur", OWNED, "-e", end]
         one_of_each = [f'  {_ONE_OF}:{number}  1 "{s}"' for number, s in enumerate(symbols)]
         also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
         answers = books.outputs(*commands.values(), also=also)
@@ -230,7 +250,7 @@ class _Reports:
 
     def amounts(self, report: str) -> dict[str, Decimal]:
         """The amounts of a report. Of values, only what could be given in the main asset."""
-        is_valued = report not in ("holdings", "assets")
+        is_valued = not report.startswith(("holdings", "assets"))
         return {
             row["account"]: Decimal(row["balance"])
             for row in table(self._said.get(report, ""))
@@ -289,6 +309,26 @@ class _Reports:
             updated=max(filter(None, days), default=None),
             total=self.total(self._account_values.get(identity.id), holdings),
             holdings=holdings,
+            bank_says=self._bank_balance(identity),
+        )
+
+    def _bank_balance(self, identity: Identity) -> BankSaysOut | None:
+        """What the bank says an account has, with its sign as in the books."""
+        said = self._bank_says.get(identity.id)
+        if said is None:
+            return None
+        balance = -said.balance if identity.is_owed_as_positive else said.balance
+        found = [s for s in self._known if s.casefold() == said.asset.casefold()]
+        asset = said.asset if said.asset in found or not found else found[0]
+        # Something may have happened since the day that the bank speaks of.
+        had = [self._quantities[identity.id].get(asset)]
+        if (on_that_day := f"holdings on {said.day}") in self._said:
+            had.append(self.amounts(on_that_day).get(f"{identity.id}:{asset}"))
+        return BankSaysOut(
+            balance=AmountOut(asset=asset, quantity=plain(balance)),
+            date=said.day,
+            differs=identity.is_everyday
+            and all((quantity or Decimal(0)) != balance for quantity in had),
         )
 
     def assets(self, held: Set[str]) -> list[AssetOut]:
@@ -333,7 +373,7 @@ def read_book(books: Books) -> BookOut:
     """The main asset, the assets and the banks, also of books that hledger can't read."""
     problem = books.problem()
     try:
-        return read_overview(books).book.model_copy(update={"problem": problem})
+        return read_overview(books, {}).book.model_copy(update={"problem": problem})
     except DomainValidationError as exc:
         # Someone may have broken them right after the first look.
         problem = books.problem() or str(exc)
