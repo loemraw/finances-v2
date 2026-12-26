@@ -68,12 +68,13 @@ def test_a_first_positive_balance_waits(bank: Bank, before: str) -> None:
     }
     assert bank.books.total(LOAN, value_in="USD").get("USD", 0) == old
     assert not differs(bank, CARD)
-    assert set(bank.problems().values()) == {None}
+    assert shown(bank, "Checking")["problem"] is None
 
     answer(bank, "Card", owed=True)
     answer(bank, "Loan", owed=True)
     bank.sync()
 
+    assert list(bank.problems().values()) == [None] * 3
     assert bank.books.balance(LOAN) == {"USD": Decimal(-900)}
     says = bank.app.account(CARD)["bank_says"]
     assert number(says["balance"]["quantity"]) == -50
