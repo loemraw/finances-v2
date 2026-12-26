@@ -1,0 +1,391 @@
+/**
+ * The transactions of the fake backend, and the endpoints about them. As in the real books, the
+ * hledger text is all that is kept, and everything else is read from it. They don't count in what
+ * `FakeBackend` says an account holds.
+ */
+
+import {
+	compare,
+	day,
+	decimal,
+	only,
+	parseDecimal,
+	printDecimal,
+	Refusal,
+	required,
+	STALE,
+	text,
+	today,
+	type Answer,
+	type Body,
+	type FakeBackend
+} from '../../accounts/testing/fake-backend';
+
+export interface Amount {
+	asset: string;
+	quantity: string;
+}
+
+export interface Posting {
+	account: string;
+	amount: Amount;
+	cost: Amount | null;
+	note: string | null;
+}
+
+export interface Transaction {
+	id: string;
+	date: string;
+	payee: string;
+	note: string | null;
+	/** As it is in the books. */
+	text: string;
+	review: 'to_review' | 'reviewed' | null;
+	upcoming: boolean;
+	kind: 'spending' | 'income' | 'move' | 'trade' | 'other';
+	change: Amount[];
+	accounts: string[];
+	categories: string[];
+	postings: Posting[];
+}
+
+interface Stored {
+	id: string;
+	text: string;
+}
+
+/** What hledger says about a search with a date that isn't one. */
+export const BAD_DATE = 'hledger: Error: This query is invalid: date:nonsense. Expected a date.';
+/** What hledger says about a text that doesn't add up. */
+export const UNBALANCED = 'This transaction is unbalanced.';
+/** What is said when something else needs a look than what the list showed. */
+export const LIST_CHANGED = 'What there is to review changed since you opened it.';
+
+const isOwn = (account: string) => /^(Assets|Liabilities):/.test(account);
+const isCategory = (account: string) => /^(Income|Expenses):/.test(account);
+const unique = (names: string[]) => [...new Set(names)];
+
+function refuse(why: string): never {
+	throw new Refusal(422, `hledger: Error: -:1-3:\n1 | the text\n\n${why}`);
+}
+
+function readAmount(typed: string): { amount: Amount; cost: Amount | null } {
+	const [quantity = '', asset = '', ...rest] = typed.replaceAll(',', '').split(' ');
+	if (!/^-?\d+(\.\d+)?$/.test(quantity) || !asset) refuse(`unexpected '${typed}'`);
+	const amount = { asset, quantity: printDecimal(parseDecimal(quantity)) };
+	if (rest.length === 0) return { amount, cost: null };
+	if (rest[0] !== '@@') refuse(`unexpected '${rest[0]}'`); // `@` is nothing the tests need
+	return { amount, cost: readAmount(rest.slice(1).join(' ')).amount };
+}
+
+/** What amounts add up to in each asset, without those that add up to nothing. */
+function sum(amounts: Amount[]): Amount[] {
+	const totals = new Map<string, bigint>();
+	for (const { asset, quantity } of amounts) {
+		totals.set(asset, (totals.get(asset) ?? 0n) + parseDecimal(quantity));
+	}
+	return [...totals]
+		.filter(([, total]) => total !== 0n)
+		.map(([asset, total]) => ({ asset, quantity: printDecimal(total) }));
+}
+
+/** What a posting counts as when the whole must add up to nothing. */
+function weight({ amount, cost }: Pick<Posting, 'amount' | 'cost'>): Amount {
+	if (cost === null || !amount.quantity.startsWith('-')) return cost ?? amount;
+	return { asset: cost.asset, quantity: `-${cost.quantity}` };
+}
+
+function readPostings(lines: string[]): Posting[] {
+	const parts = lines.map((line) => {
+		const [said = '', ...comment] = line.split(';');
+		const [account = '', ...typed] = said.trim().split(/ {2,}/);
+		const note = comment.join(';').trim() || null;
+		return { account, typed: typed.join(' '), note };
+	});
+	const known = parts.flatMap(({ typed }) => (typed ? [readAmount(typed)] : []));
+	const rest = sum(known.map(weight));
+	const blanks = parts.length - known.length;
+	if (parts.length < 2 || blanks > 1 || rest.length > blanks) refuse(UNBALANCED);
+	return parts.map(({ account, typed, note }) => {
+		if (typed) return { account, ...readAmount(typed), note };
+		const { asset, quantity } = rest[0] ?? { asset: 'USD', quantity: '0' };
+		const amount = { asset, quantity: printDecimal(-parseDecimal(quantity)) };
+		return { account, amount, cost: null, note };
+	});
+}
+
+function kindOf(postings: Posting[], change: Amount[]): Transaction['kind'] {
+	const others = postings.map(({ account }) => account).filter((account) => !isOwn(account));
+	if (others.length === 0) return change.length === 0 ? 'move' : 'trade';
+	if (change.length !== 1 || !others.some(isCategory)) return 'other';
+	return change[0]!.quantity.startsWith('-') ? 'spending' : 'income';
+}
+
+function read({ id, text: whole }: Stored): Transaction {
+	const [first = '', ...lines] = whole.split('\n');
+	const header = /^(\d{4}-\d\d-\d\d) (?:([!*]) )?([^;]*)/.exec(first);
+	if (!header) refuse(`unexpected '${first.slice(0, 1)}'`);
+	const [, date = '', mark, description = ''] = header;
+	const [payee = '', ...note] = description.split('|').map((part) => part.trim());
+	const postings = readPostings(lines.filter((line) => /^\s+[^\s;]/.test(line)));
+	const own = postings.filter(({ account }) => isOwn(account));
+	const change = sum(own.map(({ amount }) => amount));
+	const names = unique(postings.map(({ account }) => account));
+	return {
+		...{ id, date, payee, text: whole, change, postings },
+		note: note.join('|') || null,
+		review: mark === '!' ? 'to_review' : mark === '*' ? 'reviewed' : null,
+		upcoming: date > today(),
+		kind: kindOf(postings, change),
+		accounts: names.filter(isOwn),
+		categories: names.filter((name) => !isOwn(name))
+	};
+}
+
+export class FakeTransactions {
+	/** In the order of the books. */
+	private stored: Stored[] = [];
+	/** Every category in `accounts.journal`. */
+	private declared = new Set<string>();
+	/** Everything there was to review in some list. Its version is its place here. */
+	private versions: string[] = [];
+	private lastId = 0;
+
+	constructor(private readonly backend: FakeBackend) {
+		backend.serve([
+			['GET', /^\/api\/transactions$/, (query) => this.list(query)],
+			['GET', /^\/api\/categories$/, () => ({ status: 200, body: this.categories() })],
+			['POST', /^\/api\/transactions$/, (_, body) => this.create(body)],
+			['POST', /^\/api\/transactions\/review$/, (_, body) => this.markAll(body)],
+			['PATCH', /^\/api\/transactions\/([^/]+)$/, (_, body, id) => this.change(id, body)],
+			['GET', /^\/api\/entries\/([^/]+)$/, (_, __, id) => this.entry(id)],
+			['PUT', /^\/api\/entries\/([^/]+)$/, (_, body, id) => this.replace(id, body)],
+			['DELETE', /^\/api\/entries\/([^/]+)$/, (_, body, id) => this.remove(id, body)]
+		]);
+	}
+
+	// Setting up a scenario, and looking at the books
+
+	/** Adds a transaction at the end of the books, and returns its id. */
+	add(entry: string): string {
+		const id = `t${++this.lastId}`;
+		this.stored.push({ id, text: '' });
+		this.edit(id, entry);
+		return id;
+	}
+
+	/** Changes a transaction as someone else would, who keeps its id. */
+	edit(id: string, entry: string): void {
+		const text = entry.includes(`id:${id}`) ? entry : entry.replace(/$/m, `  ; id:${id}`);
+		const { categories } = read({ id, text });
+		this.find(id).text = text;
+		for (const name of categories.filter(isCategory)) this.declared.add(name);
+	}
+
+	/** Adds categories that no transaction uses. */
+	declare(...categories: string[]): void {
+		for (const category of categories) this.declared.add(category);
+	}
+
+	textOf(id: string): string {
+		return this.find(id).text;
+	}
+
+	get(id: string): Transaction {
+		return read(this.find(id));
+	}
+
+	/** Every transaction, in the order of the books. */
+	get all(): Transaction[] {
+		return this.stored.map(read);
+	}
+
+	// Answering
+
+	private find(id: string): Stored {
+		const found = this.stored.find((stored) => stored.id === id);
+		if (!found) throw new Refusal(404, 'There is no such entry');
+		return found;
+	}
+
+	private has(id: string): boolean {
+		return this.stored.some((stored) => stored.id === id);
+	}
+
+	/** The transaction someone wants to change, if it is still as they saw it. */
+	private expected(id: string, body: Body): Stored {
+		const stored = this.find(id);
+		if (typeof body.expected !== 'string') throw new Refusal(422, 'expected must be given');
+		if (body.expected !== stored.text) throw new Refusal(409, STALE);
+		return stored;
+	}
+
+	/** What a search finds, newest first, and on one day the last one in the books first. */
+	private search(q: string): Transaction[] {
+		const terms = q.match(/(?:[^\s"]|"[^"]*")+/g) ?? [];
+		return this.all
+			.map((transaction, order) => ({ transaction, order }))
+			.filter(({ transaction }) => terms.every((term) => this.fits(transaction, term)))
+			.sort((a, b) => compare(b.transaction.date, a.transaction.date) || b.order - a.order)
+			.map(({ transaction }) => transaction);
+	}
+
+	private fits(transaction: Transaction, term: string): boolean {
+		if (term.startsWith('not:')) return !this.fits(transaction, term.slice(4));
+		const { payee, note, review, postings } = transaction;
+		const [, prefix, words = ''] = /^(?:(\w+):)?(.*)$/.exec(term.replaceAll('"', '')) ?? [];
+		const description = note === null ? payee : `${payee} | ${note}`;
+		const accounts = postings.map(({ account }) => account);
+		const has = (texts: string[]) =>
+			texts.some((said) => said.toLowerCase().includes(words.toLowerCase()));
+		if (prefix === undefined) return has([description, ...accounts]);
+		if (prefix === 'acct') return has(accounts);
+		if (prefix === 'desc') return has([description]);
+		if (prefix === 'status' && words === '!') return review === 'to_review';
+		if (term === 'date:nonsense') throw new Refusal(422, BAD_DATE);
+		this.backend.mistakes.push(`the fake backend doesn't know the search "${term}"`);
+		return false;
+	}
+
+	private list(query: URLSearchParams): Answer {
+		only(Object.fromEntries(query), ['q', 'before', 'limit']);
+		if (Number(query.get('limit') ?? 1) > 1000) throw new Refusal(422, 'limit is too high');
+		const found = this.search(query.get('q') ?? '');
+		const { page, next } = this.backend.page(found, query, 100);
+		const count = (some: Transaction[]) => some.filter((t) => t.review === 'to_review').length;
+		const counts = { to_review: count(this.all), to_review_found: count(found) };
+		const version = this.versionOf(query.get('q') ?? '');
+		return {
+			status: 200,
+			body: { transactions: page, next, ...counts, to_review_version: version }
+		};
+	}
+
+	/** Another one as soon as a search finds others to review, or one of them has another text. */
+	versionOf(q: string): string {
+		const found = JSON.stringify(this.toReview(q).map(({ id, text }) => [id, text]));
+		if (!this.versions.includes(found)) this.versions.push(found);
+		return `version-${this.versions.indexOf(found)}`;
+	}
+
+	private toReview(q: string): Transaction[] {
+		return this.search(q).filter(({ review }) => review === 'to_review');
+	}
+
+	private categories() {
+		const postings = this.all.flatMap((transaction) => transaction.postings);
+		const categories = [...this.declared].sort(compare).map((id) => ({
+			id,
+			used: postings.filter(({ account }) => account === id).length
+		}));
+		return { categories };
+	}
+
+	private knownCategory(id: string): string {
+		if (!this.declared.has(id)) throw new Refusal(422, `There is no category called ${id}`);
+		return id;
+	}
+
+	private ownAccount(id: string): string {
+		if (!this.backend.accounts.some((account) => account.id === id && account.closed === null)) {
+			throw new Refusal(422, `There is no account called ${id}`);
+		}
+		return id;
+	}
+
+	private create(body: Body): Answer {
+		only(body, [
+			...['date', 'payee', 'note', 'amount', 'asset', 'account', 'category', 'to_account']
+		]);
+		const [category, to] = [text(body, 'category'), text(body, 'to_account')];
+		if ((category === null) === (to === null)) {
+			throw new Refusal(422, 'Give either a category or a second account');
+		}
+		const amount = decimal(body, 'amount');
+		if (to !== null && amount.startsWith('-')) {
+			throw new Refusal(422, "The amount of a move can't be negative");
+		}
+		const asset = text(body, 'asset') ?? this.backend.main;
+		if (asset === null) throw new Refusal(422, 'There is no main asset');
+		const other = to === null ? this.knownCategory(category!) : this.ownAccount(to);
+		const note = text(body, 'note');
+		const entry = [
+			`${day(body, 'date')} * ${required(body, 'payee')}${note === null ? '' : ` | ${note}`}`,
+			`    ${this.ownAccount(required(body, 'account'))}  ${to === null ? '' : '-'}${amount} ${asset}`,
+			`    ${other}`
+		].join('\n');
+		return this.backend.write(`Add ${required(body, 'payee')}`, () => ({
+			status: 201,
+			body: this.get(this.add(entry))
+		}));
+	}
+
+	/** Changes the name of the category, the mark, or both, and no other character. */
+	private change(id: string, body: Body): Answer {
+		only(body, ['expected', 'category', 'new_category', 'review']);
+		const stored = this.expected(id, body);
+		const [category, created] = [text(body, 'category'), text(body, 'new_category')];
+		if (category !== null && created !== null) throw new Refusal(422, 'Give only one category');
+		if (created !== null && !isCategory(created)) {
+			throw new Refusal(422, 'A category is under Income or Expenses');
+		}
+		let changed = stored.text;
+		const name = created ?? (category === null ? null : this.knownCategory(category));
+		if (name !== null) {
+			const parts = this.get(id).postings.filter(({ account }) => !isOwn(account));
+			if (parts.length !== 1) throw new Refusal(422, 'It has no single category');
+			const { account } = parts[0]!;
+			changed = changed.replace(/\n[^]*$/, (lines) =>
+				lines.replace(`    ${account}`, `    ${name}`)
+			);
+		}
+		if (body.review !== undefined) {
+			if (body.review !== 'reviewed' && body.review !== 'to_review') {
+				throw new Refusal(422, 'review is not known');
+			}
+			const mark = body.review === 'reviewed' ? '*' : '!';
+			changed = changed.replace(/^(\S+) (?:[!*] )?/, `$1 ${mark} `);
+		}
+		return this.backend.write(`Change ${this.get(id).payee}`, () => {
+			this.edit(id, changed);
+			return { status: 200, body: this.get(id) };
+		});
+	}
+
+	private markAll(body: Body): Answer {
+		only(body, ['q', 'version']);
+		if (typeof body.q !== 'string') throw new Refusal(422, 'q must be given');
+		if (body.version !== this.versionOf(body.q)) throw new Refusal(409, LIST_CHANGED);
+		const found = this.toReview(body.q);
+		return this.backend.write(`Mark ${found.length} as reviewed`, () => {
+			for (const { id } of found) this.edit(id, this.textOf(id).replace(' ! ', ' * '));
+			return { status: 204 };
+		});
+	}
+
+	private entry(id: string): Answer | null {
+		if (!this.has(id)) return null;
+		return { status: 200, body: { id, text: this.textOf(id), file: '2026.journal', line: 12 } };
+	}
+
+	private replace(id: string, body: Body): Answer {
+		only(body, ['expected', 'text']);
+		this.expected(id, body);
+		const entry = required(body, 'text');
+		read({ id, text: entry });
+		return this.backend.write(`Edit ${this.get(id).payee}`, () => {
+			this.edit(id, entry);
+			return this.entry(id)!;
+		});
+	}
+
+	private remove(id: string, body: Body): Answer | null {
+		if (!this.has(id)) return null;
+		only(body, ['expected']);
+		const stored = this.expected(id, body);
+		return this.backend.write(`Delete ${this.get(id).payee}`, () => {
+			this.stored.splice(this.stored.indexOf(stored), 1);
+			return { status: 204 };
+		});
+	}
+}

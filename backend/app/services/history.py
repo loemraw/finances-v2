@@ -4,20 +4,22 @@ from __future__ import annotations
 
 from ..books import Books
 from ..schemas import ChangeOut, HistoryOut
+from .budget import refuse_added_up_targets
 
 
 def read_history(books: Books, *, before: str | None, limit: int) -> HistoryOut:
     changes = books.history(limit=limit + 1, before=before)
     shown, has_more = changes[:limit], len(changes) > limit
     return HistoryOut(
-        # Only the very first change, which began the books, has none before it.
         changes=[
             ChangeOut(
                 id=change.id,
                 at=change.at,
                 message=change.message,
                 diff=change.diff,
-                can_undo=has_more or change is not shown[-1],
+                undone=change.undone,
+                # Only the very first change, which began the books, has none before it.
+                can_undo=not change.undone and (has_more or change is not shown[-1]),
             )
             for change in shown
         ],
@@ -26,4 +28,4 @@ def read_history(books: Books, *, before: str | None, limit: int) -> HistoryOut:
 
 
 def undo_change(books: Books, change_id: str) -> None:
-    books.undo(change_id)
+    books.undo(change_id, judge=refuse_added_up_targets)

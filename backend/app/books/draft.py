@@ -17,9 +17,11 @@ from .journal import (
     Document,
     declared,
     new_id,
+    shown_decimals,
     single_transaction,
     transaction_id,
     with_id,
+    with_mark,
     with_renamed_account,
     with_tags,
     writable,
@@ -45,6 +47,11 @@ def find_entry(documents: dict[str, Document], entry_id: str) -> tuple[Document,
             line = next(line for i, (line, _) in enumerate(document.lines()) if i == index)
             return document, index, Entry(entry_id, text, file, line)
     raise NotFoundError("There's no such transaction.")
+
+
+def texts_of(documents: dict[str, Document]) -> dict[str, str]:
+    blocks = (block for document in documents.values() for block in document.blocks)
+    return {block.id: block.text for block in blocks if block.id}
 
 
 def _declared(names: Names) -> dict[str, set[str]]:
@@ -74,6 +81,7 @@ class Draft:
         self._declared: dict[str, set[str]] | None = _declared(start.names)
         self._threads = ThreadPoolExecutor()
         self._confirmations: list[Callable[[], None]] = []
+        self._foreseen: list[Callable[[], None]] = []
 
     def close(self) -> None:
         self._threads.shutdown()
@@ -98,6 +106,10 @@ class Draft:
         self._workspace.show(files)
         return self._workspace.names()
 
+    def symbols(self) -> list[str]:
+        """The assets of the books, and those that the draft declares. This doesn't ask hledger."""
+        return list(dict.fromkeys([*self._start.names.assets, *self.assets()]))
+
     def confirm(
         self, *commands: Sequence[str], judge: Callable[[list[str]], None], also: str = ""
     ) -> None:
@@ -109,8 +121,24 @@ class Draft:
         answers = self._ask(commands, also)
         self._confirmations.append(lambda: judge(answers.result()))
 
+    def foresee(
+        self, *commands: Sequence[str], read: Callable[[list[str]], None], also: str = ""
+    ) -> None:
+        """Have `read` look at what hledger will say once the draft, as it is now, is saved.
+
+        It's for what comes after a save, such as the answer to it. This way nothing has to be read
+        when the save counts already, and if `read` raises, nothing is saved. It's called once
+        the draft is accepted, and hledger answers in the meantime.
+        """
+        answers = self._ask(commands, also)
+        self._foreseen.append(lambda: read(answers.result()))
+
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents, entry_id)[2]
+
+    def texts(self) -> dict[str, str]:
+        """The text of each transaction by its id."""
+        return texts_of(self._documents)
 
     def add(self, text: str) -> str:
         """Add one transaction to the file of its year, and return its id."""
@@ -133,6 +161,26 @@ class Draft:
         document, index = self._expected_entry(entry_id, expected)
         document.replace(index, document.in_own_newlines(text))
 
+    def unchanged(self, entry_id: str, expected: str) -> Entry:
+        """A transaction that's still the text the person saw. Raises if it isn't."""
+        entry = self.entry(entry_id)
+        if not _same_text(entry.text, expected):
+            raise ConflictError("This changed since you opened it. Look at it again first.")
+        return entry
+
+    def set_mark(self, ids: Collection[str], mark: str) -> None:
+        """Mark transactions with `!` or `*`, or with nothing. All else in them stays."""
+        for file, document in list(self._documents.items()):
+            for index, block in enumerate(document.blocks):
+                if block.id in ids and (text := with_mark(block.text, mark)) != block.text:
+                    self._editable(file).replace(index, text)
+
+    def set_account(self, entry_id: str, old: str, new: str) -> None:
+        """Give what one transaction books to an account to another. All else in it stays."""
+        document, index, entry = find_entry(self._documents, entry_id)
+        text = with_renamed_account(document.blocks[index], old, account_name(new), ())
+        self._editable(entry.file).replace(index, text)
+
     def delete(self, entry_id: str, *, expected: str) -> None:
         document, index = self._expected_entry(entry_id, expected)
         document.remove(index)
@@ -152,6 +200,10 @@ class Draft:
     def assets(self) -> dict[str, dict[str, str]]:
         """The assets declared in accounts.journal, with their tags."""
         return declared(self._documents, "commodity")
+
+    def decimals(self) -> dict[str, int]:
+        """How many decimals accounts.journal shows of each asset."""
+        return shown_decimals(self._documents)
 
     def tag_account(self, name: str, tags: Mapping[str, str | None]) -> None:
         """Set or (with None) remove tags of an account. All else on its line stays."""
@@ -236,6 +288,7 @@ class Draft:
         files = self._current_files()
         if files == self._start.files:
             self._confirm()
+            self._foresee()
             return self._start
         try:
             accepted = accept(files, self._workspace, self._start)
@@ -245,11 +298,16 @@ class Draft:
         if unread := sorted(self._changed - accepted.views.keys()):
             raise DomainValidationError(f"main.journal doesn't include {', '.join(unread)}.")
         self._confirm()
+        self._foresee()
         return accepted
 
     def _confirm(self) -> None:
         for confirm in self._confirmations:
             confirm()
+
+    def _foresee(self) -> None:
+        for foresee in self._foreseen:
+            foresee()
 
     def _ask(self, commands: Sequence[Sequence[str]], also: str = "") -> Future[list[str]]:
         """hledger's answers about the draft as it is now, while the draft goes on."""
@@ -258,9 +316,8 @@ class Draft:
 
     def _expected_entry(self, entry_id: str, expected: str) -> tuple[Document, int]:
         """Where to change a transaction, if it's still the text the person saw."""
+        self.unchanged(entry_id, expected)
         _, index, entry = find_entry(self._documents, entry_id)
-        if not _same_text(entry.text, expected):
-            raise ConflictError("This changed since you opened it. Look at it again first.")
         return self._editable(entry.file), index
 
     def _has(self, entry_id: str) -> bool:

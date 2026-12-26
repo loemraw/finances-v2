@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { formatMoney, formatMonth } from '$lib/format';
 	import { Button, Notice } from '$lib/ui';
+	import { refreshAfter, show } from '../transactions/shown';
 	import {
 		loadBudgetPage,
 		searchAddress,
@@ -28,12 +29,13 @@
 	let busy = $state(false);
 	/** What was saved. */
 	let done = $state<string | null>(null);
-	/** The load after a save failed, so the page still shows the figures from before it. */
-	let isStale = $state(false);
+	/** What was saved before a load failed, so the page still shows the figures from before it. */
+	let stale = $state<string | null>(null);
 	let body: HTMLElement | undefined = $state();
-	let isGone = false;
+	let started = 0;
 
 	const id = $props.id();
+	const isStale = $derived(stale !== null);
 	const budget = $derived(loaded.budget);
 	const withTarget = $derived(budget.lines.filter((line) => line.target !== null));
 	const others = $derived(budget.lines.filter((line) => line.target === null));
@@ -73,20 +75,23 @@
 		);
 	}
 
-	/** Get the month again after a save, keeping what is shown if that fails. */
-	async function refresh() {
+	/** Get the month again after a save, here or elsewhere. If that fails, what's shown stays. */
+	async function refresh(saved: string) {
+		const refreshing = ++started;
 		const next = await loadBudgetPage(budget.month);
-		if (isGone) {
-			return;
+		if (refreshing !== started) {
+			return; // a later one has all that this one has
 		}
-		isStale = next.state !== 'ready';
 		if (next.state === 'ready') {
 			loaded = next;
+			stale = null;
+		} else {
+			stale = saved.replace(/\.$/, '');
 		}
 	}
 
 	async function finish(place: string, message: string) {
-		await refresh();
+		await refreshAfter(`Saved. ${message}.`);
 		done = message;
 		busy = false;
 		openForm = null;
@@ -95,14 +100,12 @@
 
 	async function refreshAgain() {
 		busy = true;
-		await refresh();
+		await refresh(stale ?? '');
 		busy = false;
 		await focusOn('[data-result]');
 	}
 
-	onDestroy(() => {
-		isGone = true;
-	});
+	onMount(() => show(refresh, initial.askedAt));
 </script>
 
 {#snippet form(line: Line | null)}
@@ -156,13 +159,24 @@
 		</div>
 	{/if}
 
-	{#if done !== null}
+	{#if budget.not_shown}
+		{@const { value, missing } = budget.not_shown}
+		<div class="ui-section">
+			<p>
+				{value === null ? "There's more that" : `${formatMoney(value, loaded.main)} more`}
+				isn't in these figures. It's in transactions whose parts have different dates or don't balance.
+				<MissingPrices {missing} assets={loaded.assets} />
+			</p>
+		</div>
+	{/if}
+
+	{#if done !== null || stale !== null}
 		<div class="ui-section" tabindex="-1" data-result>
 			<Notice tone="status">
-				{#if isStale}
+				{#if stale !== null}
 					<div class="ui-stack ui-stack--sm">
 						<p>
-							Saved. {done}, but the page couldn't refresh. The figures shown may be from before.
+							{stale}, but the page couldn't refresh. The figures shown may be from before.
 						</p>
 						<div><Button disabled={busy} onclick={refreshAgain}>Try again</Button></div>
 					</div>

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { reasonFor } from '$lib/api/client';
-	import { Button, focusFirstInvalid, Notice, SavingNote, startOn } from '$lib/ui';
+	import { Button, focusFirstInvalid, Notice, Reason, SavingNote, startOn } from '$lib/ui';
 	import { saveUpdate } from './data';
 	import type { HoldingDraft } from './holding-draft.svelte';
 	import HoldingFields from './HoldingFields.svelte';
@@ -65,7 +65,7 @@
 		<h2 id="{id}-title" class="ui-panel__title">Add holding</h2>
 		<HoldingFields {draft} />
 		{#if error}
-			<Notice tone="error">{error}</Notice>
+			<Notice tone="error"><Reason reason={error} /></Notice>
 		{/if}
 		<div class="ui-form__actions">
 			<Button type="submit" variant="primary" disabled={busy && !saving}>Save holding</Button>

@@ -104,6 +104,8 @@ interface Change {
 	diff: string;
 	/** Why it can't be undone, if it can't. */
 	refusal?: string;
+	/** The id of the change it undid. Undoing an undo brings that change back. */
+	undoes?: string;
 	/** The books before it, for a change that was made here. */
 	before?: Books;
 }
@@ -298,6 +300,8 @@ export class FakeBackend {
 	offline = false;
 	/** Goes offline as soon as the next write is carried out. */
 	offlineAfterSave = false;
+	/** Loses the answer to the next write that is carried out, as when the connection breaks. */
+	losesAnswer = false;
 	/** How many requests are waiting for an answer. */
 	pending = 0;
 
@@ -475,6 +479,10 @@ export class FakeBackend {
 		if (method !== 'GET' && answer.status < 300) {
 			this.saved.push(write);
 			this.offline = this.offlineAfterSave;
+			if (this.losesAnswer) {
+				this.losesAnswer = false;
+				throw new TypeError('Failed to fetch');
+			}
 		}
 		if (answer.status === 204) return new Response(null, { status: 204 });
 		return new Response(JSON.stringify(answer.body), {
@@ -653,7 +661,8 @@ export class FakeBackend {
 				const first = this.changes.at(-1);
 				const changes = this.changes.map((change) => {
 					const { id, at, message, diff } = change;
-					return { id, at, message, diff, can_undo: change !== first };
+					const undone = this.isUndone(change);
+					return { id, at, message, diff, undone, can_undo: change !== first && !undone };
 				});
 				const { page, next } = this.page(changes, query, 50);
 				return { status: 200, body: { changes: page, next } };
@@ -668,19 +677,23 @@ export class FakeBackend {
 				if (change === this.changes.at(-1)) {
 					throw new Refusal(409, "The first entry can't be undone");
 				}
+				if (this.isUndone(change)) throw new Refusal(409, 'This was undone already');
 				const isBuiltOn = change.before !== undefined && change !== this.changes[0];
 				const refusal = change.refusal ?? (isBuiltOn && 'A later change builds on this one');
 				if (refusal) throw new Refusal(409, refusal);
-				return this.write(`Undo: ${change.message}`, () => {
+				const [, verb, what] = /^(Undo|Redo): (.*)$/.exec(change.message) ?? [];
+				const message = `${verb === 'Undo' ? 'Redo' : 'Undo'}: ${what ?? change.message}`;
+				const undo = () => {
 					if (change.before) Object.assign(this, change.before);
 					return { status: 204 };
-				});
+				};
+				return this.write(message, undo, id);
 			}
 		]
 	];
 
 	/** Changes the books, as one entry in the history, unless they have a problem already. */
-	write(message: string, change: () => Answer): Answer {
+	write(message: string, change: () => Answer, undoes?: string): Answer {
 		if (this.problem !== null) throw new Refusal(422, this.problem);
 		const before = {
 			main: this.main,
@@ -690,8 +703,12 @@ export class FakeBackend {
 		const answer = change();
 		const id = this.nextId('c');
 		const diff = diffOf('2026.journal', { added: [`; Change ${id}`] });
-		this.changes.unshift({ id, at: utc(Date.now()), message, diff, before });
+		this.changes.unshift({ id, at: utc(Date.now()), message, diff, undoes, before });
 		return answer;
+	}
+
+	private isUndone(change: Change): boolean {
+		return this.changes.some((other) => other.undoes === change.id && !this.isUndone(other));
 	}
 
 	/** The part of a list that was asked for, and where the next one starts. */

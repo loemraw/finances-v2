@@ -20,9 +20,11 @@ ACCOUNTS = "accounts.journal"
 # Some Windows editors start a file with it. hledger skips it.
 _BYTE_ORDER_MARK = "\ufeff"
 
-_FULL_DATE_RE = re.compile(r"(\d{4})[-/.]\d{1,2}[-/.]\d{1,2}(?=[\s=]|$)")
+_FULL_DATE_RE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=[\s=]|$)")
 # The part of a transaction's first line in which a semicolon doesn't start a comment.
 _BEFORE_COMMENT_RE = re.compile(r"[^\s;]+[^\S\n]*[*!]?[^\S\n]*(?:\([^)\n]*\))?")
+# Its date, and the mark after that.
+_MARK_RE = re.compile(r"([^\s;*!]+)([^\S\n]*)(?:([*!])([^\S\n]?))?")
 _EMPTY_COMMENT_RE = re.compile(r"\s*;\s*?(?=\r?$)")
 _GIVEN_ID_RE = re.compile(r"(?:  ; |, | )id:[0-9a-f]{12}$")
 
@@ -31,7 +33,7 @@ _PRICE_RE = re.compile(r'P\s+(\S+)(?:\s+\d{1,2}:\S+)?\s+(?:"([^"]*)"|([^\s\d.,;+
 _ACCOUNT_RE = re.compile(r"account\s+(.*?)(?:\s{2,}|\t|$)")
 _SYMBOL_RE = re.compile(r'"([^"]*)"|([^\s\d.,;+-]+)')
 _QUOTED_RE = re.compile(r'"[^"]*"')
-_DECLARED_RE = re.compile(r"^(account\s+)(.*?)(?=\s{2,}|\t|\s*$)")
+_DECLARED_RE = re.compile(r"^(account\s+)(\S.*?)(?=\s{2,}|\t|\s*$)")
 # On a posting's line, after a mark such as `!`. A virtual posting has it in brackets.
 _POSTED_RE = re.compile(r"^(\s+(?:[*!]\s*)?)([^\s;].*?)(?=\s{2,}|\t|\s*$)")
 _COMMODITY_RE = re.compile(r'commodity\s+(?:[^";]*"([^"]*)"|([^;]*))')
@@ -96,6 +98,11 @@ def transaction_id(text: str) -> str | None:
     return next((tag.value for tag in _tags(text) if tag.name == "id" and tag.value), None)
 
 
+def id_in_comment(comment: str) -> str | None:
+    """The id in a transaction's comment, as hledger's CSV has it without the semicolons."""
+    return transaction_id("0 ;" + comment.replace("\n", "\n;"))
+
+
 def with_id(text: str, entry_id: str) -> str:
     """The transaction with this id, in place of the one it has or added to its first line."""
     lines = text.split("\n")
@@ -153,6 +160,25 @@ def _with_comment(line: str, text: str) -> str:
     return f"{header}{separator}{text}{ending}"
 
 
+def with_mark(text: str, mark: str) -> str:
+    """The transaction with this mark after its date: `!`, `*`, or none if it's empty."""
+    found = _MARK_RE.match(text)
+    if not found:
+        return text
+    date, space, old, after = found.groups(default="")
+    if old:
+        start = f"{date}{space}{mark}{after}" if mark else f"{date}{space}"
+    else:
+        start = f"{date} {mark}{space}" if mark else f"{date}{space}"
+    return start + text[found.end() :]
+
+
+def posted_accounts(text: str) -> list[str]:
+    """The account of each posting, as it's written there, without the brackets of a virtual one."""
+    found = map(_POSTED_RE.match, text.split("\n")[1:])
+    return [_in_brackets(match[2])[1] for match in found if match]
+
+
 def without_given_id(text: str) -> str:
     """Undoes `with_id` for a transaction that had no id, apart from spaces at the line's end."""
     header, *rest = text.split("\n")
@@ -178,6 +204,12 @@ class Block:
         return transaction_id(self.text) if self.is_transaction else None
 
     @cached_property
+    def date(self) -> str | None:
+        """The day of a transaction, such as 2026-01-31. None if its year is left out."""
+        found = _FULL_DATE_RE.match(self.text) if self.is_transaction else None
+        return f"{found[1]}-{found[2]:0>2}-{found[3]:0>2}" if found else None
+
+    @cached_property
     def id_values(self) -> tuple[str, ...]:
         """Every id in it that an hledger query finds, one on a posting included."""
         if not self.is_transaction:
@@ -196,7 +228,9 @@ class Block:
         if match := _ACCOUNT_RE.match(header):
             return ("account", match[1])
         if match := _COMMODITY_RE.match(header):
-            return ("commodity", match[1] or re.sub(r"[\d\s.,+-]", "", match[2]))
+            quoted, plain = match.groups()
+            symbol = re.sub(r"[\d\s.,+-]", "", plain) if quoted is None else quoted
+            return ("commodity", symbol)
         if header[:1] in ("~", "="):
             postings = (line.strip() for line in lines)
             accounts = [re.split(r"\s{2,}|\t", line)[0] for line in postings if line[:1] != ";"]
@@ -214,19 +248,51 @@ class Block:
     @property
     def has_decimal_comma(self) -> bool:
         """Whether a `commodity` directive's example has one, such as in 1.000,00 EUR."""
-        example = _QUOTED_RE.sub("", re.sub(";.*", "", self.text))
-        marks = re.findall(r"(?<=\d)[.,]", example)
+        marks = [mark for mark, _ in self._marks]
         # A mark that's there more than once groups the thousands, so the other one is for decimals.
         return bool(marks) and (marks[-1] == ",") == (marks.count(marks[-1]) == 1)
 
+    @property
+    def has_example(self) -> bool:
+        """Whether a `commodity` directive shows an amount. hledger wants a point or comma in it."""
+        return bool(self._marks)
+
+    @property
+    def decimals(self) -> int:
+        """How many of them a `commodity` directive's example has."""
+        marks = [mark for mark, _ in self._marks]
+        return len(self._marks[-1][1]) if marks and marks.count(marks[-1]) == 1 else 0
+
+    @property
+    def _marks(self) -> list[tuple[str, str]]:
+        """The points and commas in a `commodity` directive's example, with the digits after."""
+        example = _QUOTED_RE.sub("", re.sub(";.*", "", self.text))
+        return re.findall(r"(?<=\d)([.,])(\d*)", example)
+
 
 def declared(documents: Mapping[str, Document], kind: str) -> dict[str, dict[str, str]]:
-    """What the `account` or `commodity` directives in accounts.journal declare, with tags."""
+    """What the `account` or `commodity` directives in accounts.journal declare, with tags.
+
+    A name can be missing: `commodity ""` lets hledger accept amounts that don't say of what.
+    """
     found: dict[str, dict[str, str]] = {}
     for block in documents[ACCOUNTS].blocks if ACCOUNTS in documents else ():
-        if block.key and block.key[0] == kind:
+        if block.key and block.key[0] == kind and block.key[1]:
             found[block.key[1]] = tags(block.text) | found.get(block.key[1], {})
     return found
+
+
+def shown_decimals(documents: Mapping[str, Document]) -> dict[str, int]:
+    """How many decimals the `commodity` directives in accounts.journal show of each asset.
+
+    One without an example, such as `commodity USD`, doesn't say.
+    """
+    blocks = documents[ACCOUNTS].blocks if ACCOUNTS in documents else ()
+    return {
+        block.key[1]: block.decimals
+        for block in blocks
+        if block.key and block.key[0] == "commodity" and block.has_example
+    }
 
 
 def with_renamed_account(block: Block, old: str, new: str, keep: Collection[str]) -> str:
@@ -240,9 +306,8 @@ def with_renamed_account(block: Block, old: str, new: str, keep: Collection[str]
         return name == account or name.startswith(f"{account}:")
 
     def renamed(match: re.Match[str]) -> str:
-        before, name, after = match[1], match[2], ""
-        if name[0] in "([" and name[-1] in ")]":
-            before, name, after = before + name[0], name[1:-1], name[-1]
+        opening, name, after = _in_brackets(match[2])
+        before = match[1] + opening
         if is_under(name, old) and not any(is_under(name, account) for account in keep):
             name = new + name[len(old) :]
         return before + name + after
@@ -253,6 +318,13 @@ def with_renamed_account(block: Block, old: str, new: str, keep: Collection[str]
     elif block.is_transaction or header[:1] in ("~", "="):
         lines = [_POSTED_RE.sub(renamed, line) for line in lines]
     return "\n".join([header, *lines])
+
+
+def _in_brackets(name: str) -> tuple[str, str, str]:
+    """The name in a virtual posting's `(name)` or `[name]`, with what's around it."""
+    if name[0] in "([" and name[-1] in ")]":
+        return name[0], name[1:-1], name[-1]
+    return "", name, ""
 
 
 def _split(text: str) -> Iterator[Block]:

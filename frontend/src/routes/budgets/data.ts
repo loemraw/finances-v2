@@ -24,6 +24,8 @@ export interface BudgetData {
 	main: string;
 	assets: Asset[];
 	accounts: Account[];
+	/** When this was asked for, on the browser's own clock. */
+	askedAt: number;
 }
 
 /** There is nothing to show without a main asset, or without an everyday account. */
@@ -34,6 +36,7 @@ export type BudgetPage =
 	| Failed;
 
 export function loadBudgetPage(month: string | null, fetch?: Fetch): Promise<BudgetPage> {
+	const askedAt = performance.now();
 	return withBook<BudgetPage>(fetch, async (loading) => {
 		// The backend refuses to give a budget without a main asset, so that is known first.
 		const budget = loading.then(({ main }) => (main === null ? null : loadBudget(month, fetch)));
@@ -48,7 +51,7 @@ export function loadBudgetPage(month: string | null, fetch?: Fetch): Promise<Bud
 		if (!accounts.some((account) => account.everyday)) {
 			return { state: 'no-everyday', problem };
 		}
-		return { state: 'ready', problem, budget: loaded, main, assets, accounts };
+		return { state: 'ready', problem, budget: loaded, main, assets, accounts, askedAt };
 	});
 }
 
@@ -121,7 +124,7 @@ export function groupPlaces(ids: string[], accounts: Account[]): SelectGroup[] {
 		group('Money out', (id) => isCategory(id) && !isIncome(id)),
 		group('Money in', isIncome),
 		group('Accounts', (id) => !isCategory(id))
-	];
+	].filter(({ options }) => options.length > 0);
 }
 
 /** Without its sign. */

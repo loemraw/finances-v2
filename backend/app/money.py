@@ -92,9 +92,9 @@ def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> s
     return f"{prefix}0.{'0' * (-split)}{digit_str}"
 
 
-def canonicalize_quantity(raw: object) -> str:
+def canonicalize_quantity(raw: object, *, field: str = "quantity") -> str:
     """Canonicalize a signed exact decimal quantity string."""
-    return _canonicalize_decimal(raw, field="quantity", allow_negative=True)
+    return _canonicalize_decimal(raw, field=field, allow_negative=True)
 
 
 def canonicalize_rate(raw: object, *, field: str = "rate") -> str:
@@ -113,3 +113,11 @@ def plain(number: Decimal) -> str:
 def difference(number: Decimal, other: Decimal) -> Decimal:
     """What's left of a number without another one, with every digit."""
     return _EXACT.subtract(number, other)
+
+
+def grouped(number: Decimal, decimals: int) -> str:
+    """For people: with commas between the thousands, and at least so many decimals."""
+    whole, _, fraction = plain(number).partition(".")
+    fraction = fraction.ljust(decimals, "0")
+    sign = "-" if whole.startswith("-") else ""
+    return f"{sign}{int(whole.lstrip('-')):,}" + (f".{fraction}" if fraction else "")

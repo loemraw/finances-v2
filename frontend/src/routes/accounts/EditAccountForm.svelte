@@ -5,7 +5,7 @@
 	import { today } from '$lib/input';
 	import { goOn } from '$lib/moves';
 	import { accountAddress, upFrom } from '$lib/navigation';
-	import { Button, focusFirstInvalid, LinkButton, Notice, SavingNote } from '$lib/ui';
+	import { Button, focusFirstInvalid, LinkButton, Notice, Reason, SavingNote } from '$lib/ui';
 	import { AccountDraft } from './account-draft.svelte';
 	import AccountFields from './AccountFields.svelte';
 	import type { Account } from './data';
@@ -69,7 +69,7 @@
 <form class="ui-form" novalidate onsubmit={save} bind:this={form}>
 	<AccountFields {draft} {categories} />
 	{#if error}
-		<Notice tone="error">{error}</Notice>
+		<Notice tone="error"><Reason reason={error} /></Notice>
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary" disabled={running === 'archive'}>Save changes</Button>

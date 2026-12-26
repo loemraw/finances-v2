@@ -65,6 +65,11 @@ export async function unwrap<T>(
 	return data as T;
 }
 
+/** Whether no answer came, so nobody knows if a save was made. */
+export function isUnanswered(err: unknown): boolean {
+	return !(err instanceof ApiError) || err.message === UNREACHABLE;
+}
+
 /** What to tell people about a failed request. */
 export function reasonFor(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);

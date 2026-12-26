@@ -687,9 +687,11 @@ def test_a_change_by_hand_after_a_kill_is_kept(home: Home, many_files: Books) ->
         del numbers[edited]
         [number] = set().union(*numbers.values())
         assert number in (highest - 1, highest)
+        # The edit is elsewhere in the file, so it doesn't keep the write out of it.
+        assert numbers_written(home)[edited] == {number}
         assert home.messages().count(f"Write {highest}") == (number == highest)
         assert home.is_clean()
-        # The edited file is as the person left it, or has the write as well.
+        # Nothing else in the edited file is different from how the person left it.
         assert re.sub(rb"write \d+", b"", by_hand) == re.sub(
             rb"write \d+", b"", (home.path / edited).read_bytes()
         )
@@ -1034,23 +1036,111 @@ def test_a_copy_gets_its_own_id(home: Home, books: Books) -> None:
     assert tags(home.transactions()[2]) == tags(original)
 
 
-@pytest.mark.parametrize("place", ["below it", "in a later file"])
-def test_the_original_keeps_its_id_when_the_copy_has_an_earlier_date(
-    home: Home, lunch_books: Books, place: str
+@pytest.mark.parametrize("reopened", [False, True])
+@pytest.mark.parametrize("place", ["below", "above", "2025", "2027"])
+def test_the_original_keeps_its_id_wherever_a_copy_is_put(
+    home: Home, lunch_books: Books, place: str, reopened: bool
 ) -> None:
     original = lunch_books.entry("lunch")
     copy = original.text.replace("2026-01-05 Lunch", "2025-12-31 Copy")
-    if place == "below it":
+    path = home.path / original.file
+    if place == "below":
         home.append(original.file, f"\n{copy}\n")
+    elif place == "above":
+        path.write_text(f"{copy}\n\n{path.read_text()}")
     else:
-        (home.path / "transactions" / "2027.journal").write_text(f"{copy}\n")
+        (home.path / "transactions" / f"{place}.journal").write_text(f"{copy}\n")
 
-    lunch_books.history()
+    books = home.open() if reopened else lunch_books
+    found = books.entry("lunch")
+    assert (found.file, found.text) == (original.file, original.text)
 
+    books.history()
     ids = {description: entry_id for entry_id, description in home.entries()}
     assert ids["Lunch"] == "lunch"
     assert ids["Copy"] != "lunch"
-    assert lunch_books.entry("lunch").text == original.text
+    assert "Copy" in books.entry(ids["Copy"]).text
+    assert books.entry("lunch") == found
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+@pytest.mark.parametrize("year", ["2025", "2027"])
+def test_the_original_keeps_its_id_when_it_is_edited_while_copied(
+    home: Home, lunch_books: Books, year: str, reopened: bool
+) -> None:
+    original = lunch_books.entry("lunch")
+    # The copy has the text that the original had, so the text alone would mislead.
+    copy = home.path / "transactions" / f"{year}.journal"
+    copy.write_text(f"{original.text}\n")
+    home.edit(original.file, "Lunch", "Brunch")
+
+    books = home.open() if reopened else lunch_books
+    found = books.entry("lunch")
+    assert found.file == original.file
+    assert found.text == original.text.replace("Lunch", "Brunch")
+
+    books.history()
+    ids = {description: entry_id for entry_id, description in home.entries()}
+    assert ids["Brunch"] == "lunch"
+    assert ids["Lunch"] != "lunch"
+
+
+@pytest.mark.parametrize("copy_in", ["the same file", "a later file"])
+def test_the_first_of_two_keeps_the_id_when_nothing_else_tells(
+    home: Home, copy_in: str
+) -> None:
+    # Nothing was accepted before, and the copy has the earlier date.
+    first = tx("First  ; id:same", date="2026-01-05")
+    second = tx("Second  ; id:same", date="2025-12-31")
+    if copy_in == "the same file":
+        files = {"transactions/2026.journal": f"{first}\n\n{second}\n"}
+    else:
+        files = {
+            "transactions/2026.journal": f"{first}\n",
+            "transactions/2027.journal": f"{second}\n",
+        }
+    write_by_hand(home.path, {**FOUND, **files})
+
+    books = home.open()
+    assert "First" in books.entry("same").text
+
+    ids = {description: entry_id for entry_id, description in home.entries()}
+    assert ids["First"] == "same"
+    assert ids["Second"] != "same"
+
+
+def test_a_long_file_without_ids_opens_about_as_fast_as_short_ones(
+    tmp_path: Path, hledger: str
+) -> None:
+    """The same 3,000 transactions, once in 30 files and once in one.
+
+    Going through the whole file for every transaction in it makes the long one take many times
+    longer. Only this process's own computing time counts, so that neither a slow machine nor
+    a busy one matters.
+    """
+
+    def seconds_to_open(name: str, transactions: dict[str, list[str]]) -> float:
+        home = Home(tmp_path / name, hledger)
+        files = {
+            f"transactions/{year}.journal": "\n\n".join(texts) + "\n"
+            for year, texts in transactions.items()
+        }
+        write_by_hand(home.path, {**FOUND, **files})
+        began = time.process_time()
+        books = home.open()
+        books.history(limit=1)
+        duration = time.process_time() - began
+        assert len({*home.ids()}) == 3001  # with the one in FOUND
+        return duration
+
+    short = {
+        str(year): [tx(f"Number {n}", date=f"{year}-01-05") for n in range(100)]
+        for year in range(1990, 2020)
+    }
+    long = {"2019": [text for texts in short.values() for text in texts]}
+
+    in_short_files = seconds_to_open("short", short)
+    assert seconds_to_open("long", long) < 3 * in_short_files
 
 
 # Changes made by hand
@@ -1544,6 +1634,11 @@ def adds(name: str) -> DraftChange:
     return lambda draft: draft.add(tx(f"{name}  ; id:{name}"))
 
 
+def adds_in_another_year(name: str) -> DraftChange:
+    text = tx(f"{name}  ; id:{name}", date="2019-01-05")
+    return lambda draft: draft.add(text)
+
+
 def edits(entry_id: str, old: str, new: str) -> DraftChange:
     def change(draft: Any) -> None:
         text = draft.entry(entry_id).text
@@ -1711,6 +1806,7 @@ def test_undo_leaves_later_entries_next_to_it_alone_in_other_files(
         (writes(adds("D")), writes(renames("D", "2"))),
         (writes(renames("B", "2")), writes(edits("B", "5.00 USD", "6.00 USD"))),
         (writes(renames("B", "2")), writes(deletes("B"))),
+        (writes(deletes("B")), writes(adds_in_another_year("B"))),
         (writes(edits("B", "5.00 USD", "6.00 USD")), edits_by_hand),
         (SEVERAL, writes(puts("prices.journal", "112", "122"))),
         (
@@ -1722,6 +1818,7 @@ def test_undo_leaves_later_entries_next_to_it_alone_in_other_files(
         "added, then edited",
         "edited on another line",
         "edited, then deleted",
+        "deleted, then added again in another year",
         "edited, then edited by hand",
         "price of several",
         "undone already",

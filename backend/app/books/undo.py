@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Set
 from contextlib import suppress
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from ..services.errors import ConflictError, DomainValidationError
@@ -26,6 +27,29 @@ _Key = tuple[str, ...]  # see `Block.key`
 _Token = tuple[_Key | None, str]
 
 
+@dataclass(frozen=True)
+class Standing:
+    """Where a change stands among those that took it back and brought it back again."""
+
+    original: str  # the change that all of them are about, which may be this one
+    takes_back: bool  # as opposed to making or redoing it
+    undone: bool
+
+
+def standings(history: Mapping[str, str | None]) -> dict[str, Standing]:
+    """For each change, given newest first with the one it undid."""
+    found: dict[str, tuple[str, bool]] = {}
+    is_back: dict[str, bool] = {}  # whether the last one about it took it back
+    for change, undid in reversed(list(history.items())):
+        original, took_back = found.get(undid, (change, True)) if undid else (change, True)
+        found[change] = original, not took_back
+        is_back[original] = not took_back
+    return {
+        change: Standing(original, takes_back, undone=takes_back != is_back[original])
+        for change, (original, takes_back) in found.items()
+    }
+
+
 def added_declarations(before: Snapshot, after: Snapshot) -> set[_Key]:
     """The accounts and assets that are declared in `after` and not yet in `before`."""
 
@@ -35,6 +59,21 @@ def added_declarations(before: Snapshot, after: Snapshot) -> set[_Key]:
         return {key for key in keys if key and key[0] in ("account", "commodity")}
 
     return declared(after, before) - declared(before, after)
+
+
+def has_newer_account_under(names: Set[str], after: Snapshot, now: Snapshot) -> bool:
+    """Whether there's an account below one of these now that wasn't there in `after`.
+
+    The books are only accepted with every account declared, so the files say which there are.
+    """
+
+    def accounts(files: Snapshot) -> set[str]:
+        documents = (Document(decode(text)) for text in files.values() if b"account" in text)
+        keys = (block.key for document in documents for block in document.blocks)
+        return {key[1] for key in keys if key and key[0] == "account"}
+
+    newer = accounts(now) - accounts(after)
+    return any(account.startswith(f"{name}:") for account in newer for name in names)
 
 
 def undo(

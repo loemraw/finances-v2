@@ -15,6 +15,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from itertools import combinations
 
 from .journal import Block, Document, tags, with_tags
 
@@ -200,7 +201,7 @@ def set_monthly(
 
     From a month on, each later month that was set by itself keeps what it has. Without a target
     there's none in these months. Only this account's rules in the app's form change, and in those
-    only what has to.
+    only what has to. If all these months have this target already, nothing does.
     """
     only_month = months.end is not None
     own = [
@@ -214,6 +215,8 @@ def set_monthly(
         if not only_month and o.rule.only_month and o.rule.months.first > months.first
     ]
     changing = months.without(o.rule.months for o in kept)
+    if target and _is_set(own, changing, target):
+        return
     added: list[tuple[int, str]] = []  # each with its first month
     for one in own:
         if one not in kept:
@@ -252,10 +255,26 @@ class _Own:
         return self.rule.number, self.rule.asset
 
     @property
+    def has_comment(self) -> bool:
+        """Whether it has words of its own, besides the app's tag."""
+        return ";" in with_tags(self.text, {_ONLY_MONTH: None})
+
+    @property
     def new_text(self) -> str | None:
         if self.instead is not None or self.left is None:
             return self.instead
         return self.text if self.left == self.rule.months else with_months(self.text, self.left)
+
+
+def _is_set(own: Sequence[_Own], months: Sequence[Months], target: tuple[Decimal, str]) -> bool:
+    """Whether each of these months has this target already, and only once."""
+    about = [one for one in own if any(one.rule.months.overlaps(part) for part in months)]
+    covered = [one.rule.months for one in about]
+    return (
+        all(one.target == target for one in about)
+        and not any(part.without(covered) for part in months)
+        and not any(one.overlaps(other) for one, other in combinations(covered, 2))
+    )
 
 
 def _reuse(
@@ -265,18 +284,19 @@ def _reuse(
     only_month: bool,
     write_amount: Callable[[Decimal, str], str],
 ) -> bool:
-    """Have one of the rules say this, so that it takes no new one."""
+    """Have one of the rules say this, so that it takes no new one, and comments stay."""
     free = [
         one
         for one in own
-        if one.left is None and one.instead is None and one.rule.months.first == part.first
+        if one.left is None and one.instead is None and one.rule.months.overlaps(part)
     ]
+    free.sort(key=lambda o: (not o.has_comment, abs(o.rule.months.first - part.first)))
     alike = [o for o in own if o.target == target and not o.rule.only_month and not only_month]
     for one in alike:
         if one in free and one.rule.months == part:
             one.left = part  # it says so already
             return True
-    for one in alike:
+    for one in alike if not (free and free[0].has_comment) else ():
         if one.left and one.left.end == part.first:
             one.left = Months(one.left.first, part.end)  # it just goes on
             return True

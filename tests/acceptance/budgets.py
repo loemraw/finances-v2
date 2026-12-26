@@ -69,7 +69,11 @@ def read(app: App, month: str) -> dict[str, Any]:
     assert _add([budget["left"]]) == _add([budget["in"], budget["out"]])
 
     # The promise: this is what the everyday accounts changed by.
-    known, missing = _add([budget["in"], budget["out"], budget["unexplained"]])
+    shown = [budget["in"], budget["out"], budget["unexplained"]]
+    if budget["not_shown"] is not None:
+        assert value(budget["not_shown"]) != usd("0")
+        shown.append(budget["not_shown"])
+    known, missing = _add(shown)
     changed = everyday_change(app.books, month)
     assert (known, missing) == (changed.pop("USD", Decimal(0)), sorted(changed))
     return budget
@@ -151,11 +155,16 @@ def _is_above(place: str, others: Iterable[str]) -> bool:
 def found_by(books: Folder, query: str) -> list[str]:
     """The descriptions of what the Transactions search finds, asking hledger as it does.
 
-    A term with a prefix goes to hledger as it is.
+    A term with a prefix goes to hledger as it is. It must find the same everywhere: in these
+    two time zones it's never the same day.
     """
     terms = query_terms(query)
     for term in terms:
         # A plain word would also find a payee of that name.
         assert re.match("[a-z]+:", term), f"{term} in {query}"
-    entries = json.loads(books.hledger("print", "-O", "json", *terms))
-    return sorted(entry["tdescription"] for entry in entries)
+    west, east = (
+        json.loads(books.hledger("print", "-O", "json", *terms, time_zone=zone))
+        for zone in ("Etc/GMT+12", "Etc/GMT-14")
+    )
+    assert west == east, f"{query} depends on the time zone"
+    return sorted(entry["tdescription"] for entry in west)
