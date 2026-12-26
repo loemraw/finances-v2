@@ -3,6 +3,7 @@ import { fireEvent, screen } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
+	banks,
 	choose,
 	field,
 	findAlert,
@@ -117,6 +118,25 @@ describe('every button has a box', () => {
 		addEverything();
 		await open('/history');
 		await settle();
+		expectBoxes();
+	});
+
+	it('on the page of the banks, with every form open', async () => {
+		const problem = { message: 'Log in again.', url: 'https://bridge.example' };
+		banks.addConnection([banks.accountAt('Chase', 'Sapphire', '450.25')], { problem });
+		await open('/banks');
+		for (const name of ['Use a new token', 'Disconnect', 'Connect SimpleFIN']) await press(name);
+		await screen.findByRole('button', { name: 'Keep it' });
+		await screen.findByRole('button', { name: 'Use this token' });
+		await screen.findByRole('button', { name: 'Connect' });
+		expectBoxes();
+	});
+
+	it("on an account's page when the bank disagrees", async () => {
+		const { account } = addEverything();
+		banks.addConnection([banks.accountAt('Vanguard', 'Brokerage', '7', { account })]);
+		await open(pathTo(account));
+		await screen.findByRole('button', { name: 'Record it' });
 		expectBoxes();
 	});
 

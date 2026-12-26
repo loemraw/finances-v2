@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
 import Host from './Host.svelte';
+import { FakeBanks } from '../../banks/testing/fake-banks';
 
 /**
  * Renders the real pages with only HTTP and SvelteKit's own modules faked.
@@ -41,6 +42,9 @@ export const destinations = kit.destinations;
 
 /** The address of the page that is open. */
 export const address = () => kit.normal(kit.page.url);
+
+/** The banks that are connected, and SimpleFIN behind them. */
+export let banks = new FakeBanks(backend);
 
 /** The address of an account's page, or of one below it such as `/edit`. */
 export function pathTo(account: StoredAccount | string, below = ''): string {
@@ -96,6 +100,7 @@ beforeEach(() => {
 	shown = null;
 	loading = false;
 	layouts = new Map();
+	banks = new FakeBanks(backend);
 });
 
 afterEach(async () => {
