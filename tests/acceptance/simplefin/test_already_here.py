@@ -201,6 +201,31 @@ def test_a_transfer_entered_by_hand(
     assert not bank.app.account(CARD)["bank_says"]["differs"]
 
 
+def test_a_move_from_before(bank: Bank) -> None:
+    """It has the day the money left, so the card continues before its half arrived."""
+    day = bank.day
+
+    def report(ids: tuple[str, str]) -> None:
+        sent = moved(ids[0], day(-3), "-10", "To card")
+        came = moved(ids[1], day(-2), "10", "Thanks", posted=midnight(day(-1)))
+        bank.reports(account("Checking", "90", sent), account("Card", "-5", came))
+
+    report(("1", "2"))
+    assert bank.start("Checking", "Card")["moves"] == 1
+    before = bank.listed()
+    path = f"/api/connections/{bank.connection()['id']}"
+    bank.app.without_content("DELETE", path, {})
+
+    report(("3", "4"))
+    assert bring_in(bank, "Checking", "Card") == 0
+    again = bank.sync()
+
+    assert (again["added"], again["moves"]) == (0, 0)
+    assert bank.listed() == before
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(90)}
+    assert bank.books.balance(CARD) == {"USD": Decimal(-5)}
+
+
 @pytest.mark.parametrize("continued", [False, True])
 def test_an_update_before_it_posts(bank: Bank, continued: bool) -> None:
     """The bank's balance didn't include it yet when someone recorded that."""
