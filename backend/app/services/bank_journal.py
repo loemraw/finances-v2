@@ -2,8 +2,9 @@
 
 Each line is a comment with JSON in it. One with an `id` is a transaction at the bank. One without
 says how far an account is: from which day on it takes transactions (`since`), when its last
-complete sync was (`synced`), which accounts at the bank it was before (`before`), and whether it
-had transactions already, so that someone may have entered what posts later (`continues`).
+complete sync was (`synced`), which accounts at the bank it was before (`before`), whether it had
+transactions already, so that someone may have entered what posts later (`continues`), and whether
+its opening balance waits until someone says what the bank's sign means (`unopened`).
 
 `account` is what the `synced:` tag of an account in the books says. As all of this is in the
 books, undoing a sync also undoes what the app knows about it.
@@ -13,16 +14,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .bank_answers import BankTransaction
+from .errors import ConflictError
 
 FILE = "bank.journal"
+# How long it may take, if the bank doesn't say when something happened.
+MOST_DAYS_TO_POST = timedelta(days=5)
 _COMMENT = "; "
 
 type _Line = dict[str, Any]
@@ -34,13 +38,17 @@ class Progress:
     synced: date | None = None
     before: tuple[str, ...] = ()
     continues: bool = False
+    unopened: bool = False
 
     def takes(self, sent: BankTransaction) -> bool:
         """Whether it's from the time that the bank keeps the account."""
-        # What posted before is in the opening balance of a new account. Another one may have it
-        # from the day it happened, entered by hand.
-        first = min(sent.day, sent.posted) if self.continues else sent.posted
-        return first >= self.since
+        return sent.posted >= self.since
+
+    def may_have(self, sent: BankTransaction) -> bool:
+        """Whether it may be in the books from the day it happened, though the bank is new."""
+        if sent.is_day_known:
+            return self.continues and sent.day < self.since
+        return self.continues and sent.posted < self.since + MOST_DAYS_TO_POST
 
 
 @dataclass(frozen=True)
@@ -51,12 +59,14 @@ class Sent:
     account: str
     id: str
     day: date
+    posted: date
     amount: Decimal
     asset: str
     payee: str
     description: str
     entry: str | None  # the transaction in the books that it became
-    written: str | None  # tells whether someone has changed that one since
+    # Tells whether someone has changed that one since. None if a sync didn't write it.
+    written: str | None
     is_apart: bool  # someone said that it isn't half of a move
 
 
@@ -89,6 +99,7 @@ class BankJournal:
                 synced=datetime.fromisoformat(synced).astimezone().date() if synced else None,
                 before=tuple(line.get("before", ())),
                 continues=bool(line.get("continues")),
+                unopened=bool(line.get("unopened")),
             )
         except (KeyError, TypeError, ValueError):
             return None  # someone has changed the line by hand
@@ -101,16 +112,19 @@ class BankJournal:
         synced: datetime | None,
         before: Iterable[str],
         continues: bool,
+        unopened: bool = False,
     ) -> None:
         line: _Line = {
             "account": account,
             "since": str(since),
-            "synced": synced.isoformat(timespec="seconds") if synced else None,
+            "synced": synced.isoformat() if synced else None,
         }
         if before := list(before):
             line["before"] = before
         if continues:
             line["continues"] = True
+        if unopened:
+            line["unopened"] = True
         self._put(self._progress.setdefault(account, len(self._lines)), line)
 
     def names_of(self, account: str) -> tuple[str, ...]:
@@ -126,6 +140,7 @@ class BankJournal:
             "account": account,
             "id": sent.id,
             "date": str(sent.day),
+            "posted": str(sent.posted),
             "amount": f"{sent.amount:f}",
             "asset": asset,
             "payee": sent.payee,
@@ -161,6 +176,7 @@ class BankJournal:
             sent
             for number, line in enumerate(self._lines)
             if line and line.get("entry") == entry_id and (sent := _sent(number, line))
+            if sent.written
         ]
         return found if len(found) == 2 else []
 
@@ -172,6 +188,20 @@ class BankJournal:
         else:
             self._lines[number] = line
             self._texts[number] = _COMMENT + text
+
+
+def refuse_twice(was: str, becomes: str) -> None:
+    """Raise if something from a bank would be in the books twice, and isn't already."""
+
+    def repeated(text: str) -> Counter[tuple[str, str]]:
+        lines = filter(None, map(_read, text.split("\n")))
+        found = Counter((line["account"], line["id"]) for line in lines if "id" in line)
+        return found - Counter(dict.fromkeys(found, 1))
+
+    if repeated(becomes) - repeated(was):
+        raise ConflictError(
+            "A later sync has brought in the same again, so this would have it in the books twice."
+        )
 
 
 def fingerprint(text: str, account_id: str) -> str:
@@ -199,6 +229,7 @@ def _sent(number: int, line: _Line) -> Sent | None:
             account=line["account"],
             id=line["id"],
             day=date.fromisoformat(line["date"]),
+            posted=date.fromisoformat(line["posted"]),
             amount=Decimal(line["amount"]),
             asset=line["asset"],
             payee=line["payee"],

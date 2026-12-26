@@ -242,6 +242,9 @@ class BankAccountOut(BaseModel):
     holdings: int
     account: str | None
     problem: ProblemOut | None
+    # Whether a positive balance is owed. Null if it's no card or loan, or not known yet.
+    owed: bool | None
+    asks_owed: bool  # a positive balance waits for that answer
 
 
 class ConnectionOut(BaseModel):
@@ -279,6 +282,10 @@ class BankAccountIn(_Input):
 class BankAccountsIn(_Input):
     since: Day
     accounts: Annotated[list[BankAccountIn], Field(min_length=1)]
+
+
+class OwedIn(_Input):
+    owed: bool
 
 
 class SyncOut(BaseModel):

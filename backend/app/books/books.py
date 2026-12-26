@@ -19,7 +19,7 @@ from ..services.errors import (
     ServiceUnavailableError,
 )
 from .accept import Accepted, Workspace, accept
-from .draft import Draft, find_entry, texts_of
+from .draft import BANK, Draft, find_entry, texts_of
 from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode
@@ -251,8 +251,14 @@ class Books:
             self._store.apply(start.files, result.files, message)
             self._remember(_Seen(result.files, result, ""))
 
-    def undo(self, change_id: str) -> Change:
-        """Put back what one change touched, as a new change. Undoing that one redoes it."""
+    def undo(
+        self, change_id: str, *, check_bank: Callable[[str, str], None] = lambda _was, _now: None
+    ) -> Change:
+        """Put back what one change touched, as a new change. Undoing that one redoes it.
+
+        `check_bank` gets the text of bank.journal as it is and as it would become, and raises if
+        that can't be.
+        """
         with self._store.writing():
             start = self._accepted()
             git = self._store.git
@@ -291,6 +297,7 @@ class Books:
                     raise ConflictError(
                         f"The books wouldn't be right any more without this change:\n{exc}"
                     ) from exc
+            check_bank(*(decode(f.get(BANK, b"")) for f in (start.files, result.files)))
             message = f"{'Redo' if standing.takes_back else 'Undo'}: {original.message}"
             undone = self._store.apply(start.files, result.files, message, undoes=commit.id)
             self._remember(_Seen(result.files, result, ""))

@@ -13,30 +13,37 @@ from ..books import parse_report, without_lot
 
 
 @dataclass(frozen=True)
-class Unmoved:
+class Update:
     account: str
     asset: str
     day: str
     transaction: int  # its number, as in hledger's CSV reports
     description: str
     other_accounts: frozenset[str]
+    has_moved: bool
 
 
 def unmoved_command(query: str, *until: str) -> list[str]:
     return ["print", "-O", "json", query, "amt:0", *until]
 
 
-def read_unmoved(output: str) -> Iterator[Unmoved]:
+def read_unmoved(output: str) -> Iterator[Update]:
+    return (update for update in read_updates(output) if not update.has_moved)
+
+
+def read_updates(output: str) -> Iterator[Update]:
+    """Every `= amount` in what hledger prints as JSON."""
     for entry in parse_report(output):
         for posting in entry["tpostings"]:
-            if posting["pamount"] or not posting["pbalanceassertion"]:
+            if not posting["pbalanceassertion"]:
                 continue
             account = without_lot(posting["paccount"])
-            yield Unmoved(
+            yield Update(
                 account=account,
                 asset=posting["pbalanceassertion"]["baamount"]["acommodity"],
                 day=posting["pdate"] or entry["tdate"],
                 transaction=entry["tindex"],
                 description=entry["tdescription"],
                 other_accounts=frozenset(p["paccount"] for p in entry["tpostings"]) - {account},
+                has_moved=bool(posting["pamount"]),
             )

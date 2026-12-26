@@ -193,6 +193,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/connections/{connection_id}/accounts/{account_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Say Owed */
+        put: operations["say_owed_api_connections__connection_id__accounts__account_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/connections/{connection_id}/sync": {
         parameters: {
             query?: never;
@@ -489,6 +506,8 @@ export interface components {
         BankAccountOut: {
             /** Account */
             account: string | null;
+            /** Asks Owed */
+            asks_owed: boolean;
             balance: components["schemas"]["AmountOut"] | null;
             /** Balance Date */
             balance_date: string | null;
@@ -500,6 +519,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Owed */
+            owed: boolean | null;
             problem: components["schemas"]["ProblemOut"] | null;
         };
         /** BankAccountsIn */
@@ -693,6 +714,11 @@ export interface components {
             name?: string | null;
             /** Symbol */
             symbol: string;
+        };
+        /** OwedIn */
+        OwedIn: {
+            /** Owed */
+            owed: boolean;
         };
         /**
          * PostingOut
@@ -1248,6 +1274,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    say_owed_api_connections__connection_id__accounts__account_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwedIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionOut"];
                 };
             };
             /** @description Validation Error */

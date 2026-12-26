@@ -72,6 +72,23 @@ export function needsOwed(kind: Kind | '', balance: string): boolean {
 }
 
 /**
+ * What was said about a positive balance of a card or a loan, or nothing yet. Null if the bank
+ * doesn't give one, so that there's nothing to say.
+ */
+export function owedAnswer({ balance, owed, asks_owed }: BankAccount): '' | 'yes' | 'no' | null {
+	if (asks_owed) {
+		return '';
+	}
+	const quantity = balance?.quantity ?? '0';
+	if (owed === null || quantity === '0') {
+		return null;
+	}
+	// The balance is shown as it is in the books, so it's turned around already if it's owed.
+	const isPositiveThere = quantity.startsWith('-') === owed;
+	return isPositiveThere ? (owed ? 'yes' : 'no') : null;
+}
+
+/**
  * Whether an account can be brought in. A bank can make a currency up, named by a web address, or
  * give a balance that can't be read.
  */

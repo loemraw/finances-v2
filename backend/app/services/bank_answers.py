@@ -13,7 +13,8 @@ from .connections import Problem
 @dataclass(frozen=True)
 class BankTransaction:
     id: str  # unique only within its account
-    day: date  # when it happened
+    day: date  # when it happened, or posted if the bank doesn't say
+    is_day_known: bool
     posted: date
     amount: Decimal  # negative if it leaves the account
     payee: str
@@ -58,3 +59,5 @@ class Answer:
     unreadable: Mapping[str, UnreadableAccount]
     missing: Mapping[str, Problem]  # accounts it had before, and why they aren't there
     problem: Problem | None
+    # Whether something may be missing for any account, because the problem isn't about one bank.
+    is_incomplete: bool
