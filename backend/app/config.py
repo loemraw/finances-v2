@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     plaid_base_url: str = "https://production.plaid.com"
     plaid_client_id_file: Path | None = None
     plaid_secret_file: Path | None = None
+    # How long bringing accounts in waits for a bank that's still sending its history.
+    plaid_history_wait_seconds: float = 120
 
     cors_origins: str = "http://127.0.0.1:5180,http://localhost:5180"
     web_dir: Path | None = None

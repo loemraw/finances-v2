@@ -26,10 +26,7 @@
 
 	const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
 
-	// The page makes a new form when other accounts are left out.
-	const choices = untrack(() =>
-		left.map((account) => new AccountChoice(account, banks, connection))
-	);
+	let choices = $state.raw<AccountChoice[]>([]);
 	let since = $state(dayOf(new Date(Date.now() - NINETY_DAYS)));
 	let sinceError = $state<string | undefined>();
 	let error = $state<string | null>(null);
@@ -38,21 +35,25 @@
 	let isGone = false;
 
 	$effect.pre(() => {
-		for (const at of left) {
-			const choice = choices.find((choice) => choice.at.id === at.id);
-			if (choice) {
-				choice.at = at;
-				if (!canBeHere(at)) {
-					choice.way = ''; // it has no picker any more
-				}
+		const before = untrack(() => new Map(choices.map((choice) => [choice.at.id, choice])));
+		// What was filled in stays, also when others have come in.
+		choices = left.map((at) => {
+			const choice = before.get(at.id) ?? new AccountChoice(at, banks, connection);
+			choice.at = at;
+			if (!canBeHere(at)) {
+				choice.way = ''; // it has no picker any more
 			}
-		}
+			return choice;
+		});
 	});
 
 	const id = $props.id();
 	const names = $derived(tellApart(choices.map(({ at }) => at)));
 	const freeNames = $derived(tellApart(free));
 	const chosen = $derived(choices.filter((choice) => choice.way !== ''));
+	const doing = $derived(
+		connection.provider === 'plaid' ? 'Waiting for your bank to send its history…' : 'Bringing in…'
+	);
 
 	async function bring(event: SubmitEvent) {
 		event.preventDefault();
@@ -159,7 +160,7 @@
 				<Button type="submit" variant="primary" disabled={busy || bringing || chosen.length === 0}>
 					Bring in
 				</Button>
-				<span class="ui-form__saving" aria-live="polite">{bringing ? 'Bringing in…' : ''}</span>
+				<span class="ui-form__saving" aria-live="polite">{bringing ? doing : ''}</span>
 			</div>
 		{/if}
 	</div>

@@ -8,7 +8,7 @@
 	import BankBalance from './BankBalance.svelte';
 	import BringInForm from './BringInForm.svelte';
 	import {
-		describeSync,
+		describeBringingIn,
 		owedAnswer,
 		tellApart,
 		type BankAccount,
@@ -113,7 +113,7 @@
 			const synced = await unwrap(
 				api.POST('/api/connections/{connection_id}/accounts', { params: path, body })
 			);
-			await ondone(describeSync(connection, synced), synced.connection);
+			await ondone(describeBringingIn(connection, synced, body), synced.connection);
 		});
 	}
 
@@ -323,8 +323,6 @@
 		</ul>
 	{/if}
 	{#if left.length > 0}
-		{#key left.map((at) => at.id).join(' ')}
-			<BringInForm {left} {connection} {free} {banks} busy={busy || isStale} onbring={bring} />
-		{/key}
+		<BringInForm {left} {connection} {free} {banks} busy={busy || isStale} onbring={bring} />
 	{/if}
 </section>

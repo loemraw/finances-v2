@@ -115,19 +115,18 @@ class Counts:
 
 def try_out(
     books: Books, prefix: str, since: date | None, choices: Sequence[Choice]
-) -> dict[str, Progress]:
-    """How far each account is, as if the choices were made already.
+) -> dict[str, Link]:
+    """The accounts of a connection, by reference, as if the choices were made already.
 
     Raises if one of them can't be made. That's better known before asking the bank.
     """
 
-    found: dict[str, Progress] = {}
+    found: dict[str, Link] = {}
 
     def work(draft: Draft) -> None:
         journal = BankJournal(draft.read(FILE))
         _choose(draft, journal, since, choices)
-        for reference, link in _links(draft, journal, prefix).items():
-            found[reference] = link.progress
+        found.update(_links(draft, journal, prefix))
 
     _only_try(books, work)
     return found
@@ -216,8 +215,12 @@ def _links(draft: Draft, journal: BankJournal, prefix: str = "") -> dict[str, Li
 
 def _choose(
     draft: Draft, journal: BankJournal, since: date | None, choices: Sequence[Choice]
-) -> None:
-    """Add the new accounts, and tell all of them which one they are at the bank."""
+) -> set[str]:
+    """Add the new accounts, and tell all of them which one they are at the bank.
+
+    Gives those that get an opening balance: the new ones, and others without any transactions.
+    """
+    opening: set[str] = set()
     already_here = accounts_in(draft) if choices else {}
     for choice in choices:
         asked, reference = choice.asked, choice.reference
@@ -242,9 +245,9 @@ def _choose(
                 raise DomainValidationError("Say whether its balance is what you owe.")
         except (ConflictError, DomainValidationError, NotFoundError) as exc:
             raise type(exc)(f"{for_a_line(choice.name)}: {exc}") from exc
-        # One without any transactions gets an opening balance, like a new one.
-        unopened = None if continued else "yes"
-        draft.tag_account(account_id, {"synced": reference, "unopened": unopened})
+        if continued is None:
+            opening.add(account_id)
+        draft.tag_account(account_id, {"synced": reference})
         if asks_owed and asked.owed is not None:
             say_owed(draft, account_id, asked.owed)
         journal.set_progress(
@@ -254,6 +257,7 @@ def _choose(
             before=before,
             continues=continued[1] if continued else None,
         )
+    return opening
 
 
 def say_owed(draft: Draft, account_id: str, owed: bool) -> None:
@@ -302,10 +306,11 @@ def bring_in(
     It may be called again with another draft, so it changes nothing else.
 
     `starts` says from which day on the bank was asked for each account. If the answer is
-    incomplete, something may be missing for any of them.
+    incomplete, something may be missing for any of them. An account that isn't whole can't be
+    among the choices, because its opening balance would be wrong.
     """
     journal = BankJournal(draft.read(FILE))
-    _choose(draft, journal, since, choices)
+    opening = _choose(draft, journal, since, choices)
     everywhere = _links(draft, journal)
     links = {ref: link for ref, link in everywhere.items() if ref.startswith(source.prefix)}
     if any(ref not in starts or first_day(links[ref].progress) < starts[ref] for ref in links):
@@ -315,15 +320,9 @@ def bring_in(
         )
     present = [(link, accounts[ref]) for ref, link in links.items() if ref in accounts]
     whole = {link.id for link, at in present if not (is_incomplete or at.problem)}
-    # A first sync that isn't complete would leave the opening balance wrong, so it waits.
-    ready = [(link, at) for link, at in present if link.progress.synced or link.id in whole]
-    unopened = {link.id for link, _ in ready if link.account.is_unopened}
-    # Until someone says what a positive balance means, what the account holds waits.
-    waiting = {link.id for link, at in ready if _asks_owed(link, at)}
-    settled = [(link, at) for link, at in ready if link.id in whole - waiting]
 
     work = _Work(draft, journal, everywhere)
-    for link, at in ready:
+    for link, at in present:
         first = link.progress.since
         if source.changes_ids:
             # An older one that isn't known may be in the place of one from before what was asked.
@@ -332,17 +331,19 @@ def bring_in(
                 work.take_replaced(link, at, first)
         work.take(link, at, first)
     work.write_entries()
-    work.open([(link, at) for link, at in settled if link.account.is_everyday], unopened)
-    kept = [(link, at) for link, at in settled if not link.account.is_everyday]
-    work.record_holdings(kept, unopened)
-    for link, _ in settled:
-        if link.id in unopened:
-            draft.tag_account(link.id, {"unopened": None})
+    work.open([(link, at) for link, at in present if link.id in opening])
+    kept = [
+        (link, at)
+        for link, at in present
+        # Until someone says what a positive balance means, what the account holds waits.
+        if link.id in whole and not link.account.is_everyday and not _asks_owed(link, at)
+    ]
+    work.record_holdings(kept, opening)
     work.confirm()
 
-    is_first = any(not link.progress.synced for link, _ in ready)
+    is_first = any(not link.progress.synced for link, _ in present)
     if choices or is_first or work.has_news:
-        for link, at in ready:
+        for link, at in present:
             if link.id in whole:
                 journal.set_progress(
                     link.reference,
@@ -628,37 +629,20 @@ class _Work:
 
     # What accounts hold
 
-    def open(self, everyday: Sequence[tuple[Link, BankAccount]], unopened: Set[str]) -> None:
-        """Start accounts so that they end at what the bank says.
-
-        What someone has entered meanwhile stays. An update leaves its account with the same
-        amount whatever came before, so what it changed doesn't tell how the account started.
-        """
-        opening = [(link, at) for link, at in everyday if link.id in unopened]
-        if not opening:
+    def open(self, opening: Sequence[tuple[Link, BankAccount]]) -> None:
+        """Start everyday accounts so that they end at what the bank says."""
+        everyday = [(link, at) for link, at in opening if link.account.is_everyday]
+        if not everyday:
             return
         self._draft.declare_account(OPENING)
         today = date.today()
-        said, printed = self._draft.outputs(
-            quantities_command(self._assets.values(), today),
-            [
-                *("print", "-O", "json", "-e", str(today + timedelta(days=1))),
-                *(exact_account(link.id) for link, _ in opening),
-            ],
-        )
+        [said] = self._draft.outputs(quantities_command(self._assets.values(), today))
         has = read_quantities(said)
-        updates = list(read_updates(printed))
-        for link, at in opening:
+        for link, at in everyday:
             asset, holds = self._money(at.asset), _signed(link, at)
             day = link.progress.since - timedelta(days=1)
-            changed = [
-                update.changed
-                for update in updates
-                if (update.account, update.asset) == (link.id, asset) and update.day > str(day)
-            ]
-            others = has.get(link.id, {}).get(asset, Decimal(0)) - sum(changed)
             # What hledger says has many zeros at its end.
-            amount = Decimal(plain(holds - others))
+            amount = Decimal(plain(holds - has.get(link.id, {}).get(asset, Decimal(0))))
             entry_id = self._draft.add(
                 f"{day} Opening balance\n"
                 f"    {link.id}    {self._draft.amount(amount, asset)}\n"
@@ -666,17 +650,16 @@ class _Work:
             )
             self.counts.balances.add(link.id)
             self._sample(entry_id, link, day, amount, asset)
-            if not changed:
-                self._questions.append(_ends_at(link.id, holds, asset, today))
+            self._questions.append(_ends_at(link.id, holds, asset, today))
 
-    def record_holdings(self, kept: Sequence[tuple[Link, BankAccount]], unopened: Set[str]) -> None:
+    def record_holdings(self, kept: Sequence[tuple[Link, BankAccount]], opening: Set[str]) -> None:
         """Record shares, prices and cash where the books have something else."""
         wanted = {link.id: self._wanted(link, at) for link, at in kept}
         prices = self._prices(kept)
         has, worth = self._as_it_is(kept, prices)
         for link, at in kept:
             want, unit = wanted[link.id], self._money(at.asset)
-            is_first = link.id in unopened
+            is_first = link.id in opening
             for asset in {**has[link.id], **want, unit: None}:
                 holds = want.get(asset, Decimal(0))
                 if holds != has[link.id].get(asset, 0):

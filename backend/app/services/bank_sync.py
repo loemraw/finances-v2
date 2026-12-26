@@ -24,8 +24,17 @@ from ..schemas import (
     SyncOut,
 )
 from .bank_answers import Answer, can_be_here
-from .bank_books import Choice, Counts, Source, bring_in, find_refused, first_day, say_owed, try_out
-from .bank_journal import Progress
+from .bank_books import (
+    Choice,
+    Counts,
+    Link,
+    Source,
+    bring_in,
+    find_refused,
+    first_day,
+    say_owed,
+    try_out,
+)
 from .bank_service import Asked, BankService, BankTroubleError
 from .bank_shown import TagsOf, remember, shown
 from .connections import Connection, Connections, Kept, Links, OpenLink, Problem
@@ -36,12 +45,15 @@ from .errors import (
     NotFoundError,
     ServiceUnavailableError,
 )
-from .overview import OWED_KINDS, BankSaid, BanksSaid, identities
+from .overview import OWED_KINDS, BanksSaid, identities
 from .plaid import Connected, LinkOverError, Plaid
 from .simplefin import SimpleFin
 
 # More than any sum of what a bank says has.
 _DIGITS = 100
+_SAY_OWED = Problem(
+    message="The bank gives a positive balance here now. Say whether that's what you owe."
+)
 
 
 class Banks:
@@ -58,13 +70,12 @@ class Banks:
 
     def said(self) -> BanksSaid:
         """What the banks last said about each account, by what its `synced:` tag says."""
-        said: dict[str, BankSaid] = {}
-        for connection_id in self._connections.ids():
-            kept = self._connections.kept(connection_id)
-            prefix = self._source(connection_id, kept).prefix
-            for key, account in kept.accounts.items():
-                said[f"{prefix}{key}"] = BankSaid(account, kept.problem)
-        return said
+        return {
+            f"{self._source(connection_id, kept).prefix}{key}": account
+            for connection_id in self._connections.ids()
+            for kept in [self._connections.kept(connection_id)]
+            for key, account in kept.accounts.items()
+        }
 
     def overview(self, books: Books) -> ConnectionsOut:
         tags_of = books.accounts()
@@ -254,7 +265,7 @@ class Banks:
         """What a new access leads to. It's stored by now, so a failure is only a problem."""
         connection.kept.problem = None
         try:
-            answer = self._ask(connection, tags_of, {})
+            answer = self._ask(connection, tags_of, {}, [])
         except BankTroubleError as exc:
             connection.kept.problem = exc.problem
         except DomainError as exc:
@@ -270,12 +281,15 @@ class Banks:
         if problem := books.problem():
             raise DomainValidationError(problem)
         prefix = self._source(connection.id, connection.kept).prefix
-        progress = try_out(books, prefix, since, choices)
-        starts = {reference: first_day(so_far) for reference, so_far in progress.items()}
+        links = try_out(books, prefix, since, choices)
+        starts = {reference: first_day(link.progress) for reference, link in links.items()}
+        for choice in choices:
+            connection.kept.accounts[choice.asked.id].problem = None  # it may be over
+        coming: list[Choice] = []
         counts = Counts()
         tags_of: TagsOf = books.accounts()
         try:
-            answer = self._ask(connection, tags_of, progress)
+            answer = self._ask(connection, tags_of, links, choices)
         except BankTroubleError as exc:
             connection.kept.problem = exc.problem
         else:
@@ -283,6 +297,14 @@ class Banks:
             connection.kept.name = answer.name or connection.kept.name
             source = self._source(connection.id, connection.kept)
             title = f"Sync {source.title}"
+            for choice in choices:
+                at = accounts.get(choice.reference)
+                if at is None or answer.is_incomplete:
+                    continue
+                if links[choice.reference].account.asks_owed(at.balance, is_signed=at.is_signed):
+                    at.problem = at.problem or _SAY_OWED
+                if at.problem is None:
+                    coming.append(choice)
 
             def work(draft: Draft, some: Collection[str] = accounts) -> tuple[Counts, TagsOf]:
                 taken = {reference: accounts[reference] for reference in some}
@@ -293,7 +315,7 @@ class Banks:
                         taken,
                         starts,
                         since,
-                        choices,
+                        [choice for choice in coming if choice.reference in some],
                         is_incomplete=answer.is_incomplete,
                     )
                 return counts, draft.accounts()
@@ -310,10 +332,17 @@ class Banks:
                     raise
                 for reference, reason in refused.items():
                     accounts.pop(reference).problem = reason
+                coming = [choice for choice in coming if choice.reference in accounts]
                 counts, tags_of = books.prepare_and_write(title, work)
             remember(connection.kept, answer)
             if not (answer.is_incomplete and answer.problem and answer.problem.url):
                 connection.kept.synced = datetime.now(UTC)
+        for choice in choices:
+            if choice not in coming:
+                # It says why, and stays in the list so that it can be tried again.
+                account = connection.kept.accounts[choice.asked.id]
+                account.problem = account.problem or connection.kept.problem
+                account.is_listed = True
         _save_after(connection)
         return SyncOut(
             added=counts.added,
@@ -323,16 +352,21 @@ class Banks:
         )
 
     def _ask(
-        self, connection: Connection, tags_of: TagsOf, progress: Mapping[str, Progress]
+        self,
+        connection: Connection,
+        tags_of: TagsOf,
+        links: Mapping[str, Link],
+        choices: Sequence[Choice],
     ) -> Answer:
         prefix = self._source(connection.id, connection.kept).prefix
         linked = {tags.get("synced", "") for tags in tags_of.values()}
         known = {ref.removeprefix(prefix) for ref in linked if ref.startswith(prefix)}
-        so_far = {ref.removeprefix(prefix): how_far for ref, how_far in progress.items()}
+        so_far = {ref.removeprefix(prefix): link.progress for ref, link in links.items()}
         asked = Asked(
             name=connection.kept.name,
             starts={key: first_day(how_far) for key, how_far in so_far.items()},
             reached={key: how_far.synced for key, how_far in so_far.items() if how_far.synced},
+            new={choice.asked.id for choice in choices},
             known=known | so_far.keys(),
             unlikely={
                 key
@@ -349,7 +383,7 @@ class Banks:
         kept_by = {
             tags["synced"]: name
             for name, tags in books.accounts().items()
-            if (known := said.get(tags.get("synced", ""))) and known.account.is_listed
+            if (known := said.get(tags.get("synced", ""))) and known.is_listed
         }
         for item in asked:
             if name := kept_by.get(f"{prefix}{item.id}"):

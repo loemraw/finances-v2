@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from time import monotonic, sleep
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -38,6 +39,8 @@ _FURTHEST = timedelta(days=730)
 _AHEAD = timedelta(days=7)
 _MOST_IN_A_PAGE = 500
 _MOST_TRIES = 5
+# How long to wait before asking again whether a bank has sent its history.
+_PAUSE = 4
 _MOST_IN_A_MESSAGE = 500
 # What an access and the other secrets look like, for one that isn't known here.
 _SECRET_RE = re.compile(r"(access|public|link|processor)-(sandbox|development|production)-[\w-]+")
@@ -45,7 +48,7 @@ _SECRET_RE = re.compile(r"(access|public|link|processor)-(sandbox|development|pr
 _NOT_READY = "PRODUCT_NOT_READY"
 _COMPLETE = "HISTORICAL_UPDATE_COMPLETE"
 _NO_HISTORY_YET = Problem(
-    message="Your bank is still sending its history. Sync again in a few minutes."
+    message="Your bank is still sending its history. Try again in a few minutes."
 )
 
 _WANTS_LOGIN = {
@@ -126,6 +129,7 @@ class Plaid:
         self._base_url = settings.plaid_base_url.rstrip("/")
         self._client_id_file = settings.plaid_client_id_file
         self._secret_file = settings.plaid_secret_file
+        self._most_seconds = settings.plaid_history_wait_seconds
 
     @property
     def is_ready(self) -> bool:
@@ -240,16 +244,23 @@ class Plaid:
 
     def fetch(self, access: str, asked: Asked) -> Answer:
         name = asked.name
+        until = monotonic() + (self._most_seconds if asked.new else 0)
 
         def ask(path: str, **options: object) -> Json:
-            return self._ask(path, {"access_token": access, **options})
+            while True:
+                try:
+                    return self._ask(path, {"access_token": access, **options})
+                except PlaidError as exc:
+                    if exc.code != _NOT_READY or not _wait(until):
+                        raise
 
         try:
+            has_history = bool(asked.starts) and self._has_all_history(ask, until)
             about = ask("/item/get")
             item = about.get("item")
             if isinstance(item, dict):
                 name = one_line(text(item, "institution_name")) or name
-            if asked.starts and self._has_all_history(ask):
+            if has_history:
                 since = min(asked.starts.values()) - DAYS_TO_REPLACE
                 answer, transactions = self._transactions(ask, since)
                 is_waiting = False
@@ -297,15 +308,19 @@ class Plaid:
             is_incomplete=False,
         )
 
-    def _has_all_history(self, ask: Callable[..., Json]) -> bool:
+    def _has_all_history(self, ask: Callable[..., Json], until: float) -> bool:
         """`/transactions/get` doesn't say when it has only a part. Only this one does."""
-        try:
-            answer = ask("/transactions/sync", count=1)
-        except PlaidError as exc:
-            if exc.code == _NOT_READY:
+        while True:
+            try:
+                answer = ask("/transactions/sync", count=1)
+            except PlaidError as exc:
+                if exc.code == _NOT_READY:
+                    return False
+                raise
+            if text(answer, "transactions_update_status") == _COMPLETE:
+                return True
+            if not _wait(until):
                 return False
-            raise
-        return text(answer, "transactions_update_status") == _COMPLETE
 
     def _transactions(self, ask: Callable[..., Json], since: date) -> tuple[Json, list[Json]]:
         """One page after the other, all of them from the same state of things."""
@@ -384,6 +399,15 @@ def _connected(session: Json) -> Iterator[Connected]:
         name = one_line(text(bank, "name")) if isinstance(bank, dict) else ""
         if token := text(result, "public_token"):
             yield Connected(public_token=token, bank=name or "Your bank")
+
+
+def _wait(until: float) -> bool:
+    """Wait a little, but not past `until`. False if it's that late already."""
+    left = until - monotonic()
+    if left <= 0:
+        return False
+    sleep(min(left, _PAUSE))
+    return True
 
 
 def _problem(exc: PlaidError, bank: str) -> Problem | None:

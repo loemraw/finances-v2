@@ -59,6 +59,21 @@ export function describeSync(before: Connection, synced: SyncResult): string | n
 	return text || 'Nothing new';
 }
 
+/** The same for a sync that was to bring accounts in. Those that didn't come in say why. */
+export function describeBringingIn(
+	before: Connection,
+	synced: SyncResult,
+	{ accounts }: Schemas['BankAccountsIn']
+): string | null {
+	const { added, moves, balances, connection } = synced;
+	const isIn = connection.accounts.some(
+		(at) => at.account !== null && accounts.some(({ id }) => id === at.id)
+	);
+	return isIn || added + moves + balances > 0
+		? describeSync(before, synced)
+		: 'Nothing was brought in.';
+}
+
 /** What came of someone's visit to Plaid's page. */
 export function describeVisit(before: Connection | undefined, now: Connection): string {
 	if (before) {

@@ -29,6 +29,8 @@ class Asked:
     name: str  # what the connection was called last
     # From which day on the transactions are needed, for each account.
     starts: Mapping[str, date]
+    # Those that are only coming in now. What's missing for them is worth waiting for.
+    new: Set[str]
     # Up to which day each of those has everything.
     reached: Mapping[str, date]
     # Accounts that should be in the answer, and those for which older ones are hardly needed.

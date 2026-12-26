@@ -48,18 +48,8 @@ _PRICE_PLACES = 40
 NO_ACCOUNT = "There's no such account. It may have been renamed."
 
 Tags = Mapping[str, str]
-
-
-@dataclass(frozen=True)
-class BankSaid:
-    """What a bank last said about an account, and what's wrong with the connection to it."""
-
-    account: KeptAccount
-    problem: Problem | None
-
-
-# By what the `synced:` tag of each account says.
-BanksSaid = Mapping[str, BankSaid]
+# What the banks last said about each account they keep, by what its `synced:` tag says.
+BanksSaid = Mapping[str, KeptAccount]
 ASKS_OWED = Problem(
     message="The bank gives a positive balance here. Its balance waits until you say whether "
     "that's what you owe."
@@ -94,11 +84,6 @@ class Identity:
     @property
     def is_everyday(self) -> bool:
         return "everyday" in self.tags
-
-    @property
-    def is_unopened(self) -> bool:
-        """Whether its opening balance is still to come, from the first sync that works."""
-        return "unopened" in self.tags
 
     @property
     def owed(self) -> bool | None:
@@ -237,7 +222,7 @@ def foresee[T](draft: Draft, answer: Callable[[Overview], T], said: BanksSaid) -
     return lambda: found[0]
 
 
-def _bank_says(accounts: Mapping[str, Tags], said: BanksSaid) -> dict[str, BankSaid]:
+def _bank_says(accounts: Mapping[str, Tags], said: BanksSaid) -> dict[str, KeptAccount]:
     """What its bank says about each account, by the account's own tag, not one from above it."""
     return {
         name: said[tags["synced"]] for name, tags in accounts.items() if tags.get("synced") in said
@@ -312,12 +297,12 @@ class _Questions:
     """What to ask hledger about these assets, as of today."""
 
     def __init__(
-        self, symbols: Sequence[str], main: str | None, bank_says: Mapping[str, BankSaid]
+        self, symbols: Sequence[str], main: str | None, bank_says: Mapping[str, KeptAccount]
     ) -> None:
         self.symbols = symbols
         self.main = main
         self.bank_says = bank_says
-        self.bank_days = {said.account.day for said in bank_says.values() if said.account.day}
+        self.bank_days = {account.day for account in bank_says.values() if account.day}
         today = date.today()
         tomorrow = str(today + timedelta(days=1))
         until = ["-e", tomorrow]
@@ -439,6 +424,7 @@ class _Reports:
             )
         days = [self.last_moved.get((identity.id, holding.asset)) for holding in holdings]
         days += [holding.price_date for holding in filter(_is_real, holdings)]
+        said = self._bank_says.get(identity.id)
         return AccountOut(
             id=identity.id,
             name=identity.name,
@@ -452,22 +438,12 @@ class _Reports:
             total=self.total(holdings),
             holdings=holdings,
             bank_says=self._bank_balance(identity),
-            bank_problem=self._bank_problem(identity),
+            bank_problem=shown_problem(identity.problem_at(said)) if said else None,
         )
-
-    def _bank_problem(self, identity: Identity) -> ProblemOut | None:
-        said = self._bank_says.get(identity.id)
-        if said is None:
-            return None
-        problem = identity.problem_at(said.account)
-        if problem is None and identity.is_unopened:
-            problem = said.problem  # nothing else says why there's nothing in it
-        return shown_problem(problem)
 
     def _bank_balance(self, identity: Identity) -> BankSaysOut | None:
         """What the bank says an account has, with its sign as in the books."""
-        known = self._bank_says.get(identity.id)
-        said = known.account if known else None
+        said = self._bank_says.get(identity.id)
         if said is None or said.balance is None or said.day is None:
             return None
         balance = identity.has(said.balance, is_signed=said.is_signed)
@@ -479,7 +455,6 @@ class _Reports:
             balance=AmountOut(asset=asset, quantity=plain(balance)),
             date=said.day,
             differs=identity.is_everyday
-            and not identity.is_unopened
             and not identity.asks_owed(said.balance, is_signed=said.is_signed)
             and all(quantities.get(asset, 0) != balance for quantities in had),
         )
