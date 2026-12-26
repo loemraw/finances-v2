@@ -65,6 +65,8 @@ export const BAD_EXPRESSION = [
 	'unexpected end of input',
 	`expecting "and", "or", or ')'`
 ].join('\n');
+/** What hledger says about a month that there isn't. */
+export const NO_DATE = 'This is not a valid date, please fix it.';
 /** What hledger says about a text that doesn't add up. */
 export const UNBALANCED = 'This transaction is unbalanced.';
 /** What is said when something else needs a look than what the list showed. */
@@ -72,10 +74,21 @@ export const LIST_CHANGED = 'What there is to review changed since you opened it
 
 const isOwn = (account: string) => /^(Assets|Liabilities):/.test(account);
 const isCategory = (account: string) => /^(Income|Expenses):/.test(account);
+const isPosting = (line: string) => /^\s+[^\s;]/.test(line);
 const unique = (names: string[]) => [...new Set(names)];
 
-function refuse(why: string): never {
-	throw new Refusal(422, `hledger: Error: -:1-3:\n1 | the text\n\n${why}`);
+/** hledger's refusal, and the line it is about if it is a single one. */
+class Unreadable extends Refusal {
+	constructor(
+		why: string,
+		readonly line: number | null
+	) {
+		super(422, `hledger: Error: -:1-3:\n1 | the text\n\n${why}`);
+	}
+}
+
+function refuse(why: string, line: number | null = null): never {
+	throw new Unreadable(why, line);
 }
 
 function readAmount(typed: string): { amount: Amount; cost: Amount | null } {
@@ -133,10 +146,11 @@ function kindOf(postings: Posting[], change: Amount[]): Transaction['kind'] {
 function read({ id, text: whole }: Stored): Transaction {
 	const [first = '', ...lines] = whole.split('\n');
 	const header = /^(\d{4}-\d\d-\d\d) (?:([!*]) )?([^;]*)/.exec(first);
-	if (!header) refuse(`unexpected '${first.slice(0, 1)}'`);
+	if (!header) refuse(`unexpected '${first.slice(0, 1)}'`, 1);
+	if (Number(header[1]!.slice(5, 7)) > 12) refuse(NO_DATE, 1);
 	const [, date = '', mark, description = ''] = header;
 	const [payee = '', ...note] = description.split('|').map((part) => part.trim());
-	const postings = readPostings(lines.filter((line) => /^\s+[^\s;]/.test(line)));
+	const postings = readPostings(lines.filter(isPosting));
 	const own = postings.filter(({ account }) => isOwn(account));
 	const change = sum(own.map(({ amount }) => amount));
 	const names = unique(postings.map(({ account }) => account));
@@ -151,7 +165,25 @@ function read({ id, text: whole }: Stored): Transaction {
 	};
 }
 
+/** What hledger makes of a text, as the spec has it. */
+export interface Reading {
+	review: Transaction['review'];
+	parts: {
+		/** In the text, from 1. */
+		line: number;
+		account: string;
+		amounts: Amount[];
+		is_rest: boolean;
+		is_new: boolean;
+	}[];
+	problem: { message: string; line: number | null } | null;
+}
+
 export class FakeTransactions {
+	/** Every text that hledger was asked about without saving it. */
+	readonly asked: string[] = [];
+	/** Which transactions those texts would replace. */
+	readonly askedFor: unknown[] = [];
 	/** In the order of the books. */
 	private stored: Stored[] = [];
 	/** Every category in `accounts.journal`. */
@@ -165,8 +197,12 @@ export class FakeTransactions {
 			['GET', /^\/api\/transactions$/, (query) => this.list(query)],
 			['GET', /^\/api\/categories$/, () => ({ status: 200, body: this.categories() })],
 			['POST', /^\/api\/transactions$/, (_, body) => this.create(body)],
+			['GET', /^\/api\/payees$/, () => ({ status: 200, body: this.payees() })],
+			['GET', /^\/api\/transactions\/([^/]+)\/halves$/, (_, __, id) => this.halves(id)],
+			['POST', /^\/api\/transactions\/([^/]+)\/join$/, (_, body, id) => this.join(id, body)],
 			['POST', /^\/api\/transactions\/review$/, (_, body) => this.markAll(body)],
 			['PATCH', /^\/api\/transactions\/([^/]+)$/, (_, body, id) => this.change(id, body)],
+			['POST', /^\/api\/entries\/read$/, (_, body) => this.readUnsaved(body)],
 			['GET', /^\/api\/entries\/([^/]+)$/, (_, __, id) => this.entry(id)],
 			['PUT', /^\/api\/entries\/([^/]+)$/, (_, body, id) => this.replace(id, body)],
 			['DELETE', /^\/api\/entries\/([^/]+)$/, (_, body, id) => this.remove(id, body)]
@@ -305,6 +341,64 @@ export class FakeTransactions {
 		return { categories };
 	}
 
+	private isKnown(name: string): boolean {
+		return this.declared.has(name) || this.backend.accounts.some(({ id }) => id === name);
+	}
+
+	/** The most used first, and in the order of the alphabet if they are used as much. */
+	private payees() {
+		const names = this.all.map(({ payee }) => payee);
+		const payees = unique(names).map((name) => ({
+			name,
+			used: names.filter((other) => other === name).length
+		}));
+		return { payees: payees.sort((a, b) => b.used - a.used || compare(a.name, b.name)) };
+	}
+
+	/** Those that could be the other half of a move, the closest first. */
+	halvesOf(id: string): Transaction[] {
+		const one = this.get(id);
+		const isHalf = ({ accounts, categories, change }: Transaction) =>
+			accounts.length === 1 && categories.length === 1 && change.length === 1;
+		const days = ({ date }: Transaction) =>
+			Math.abs(Date.parse(date) - Date.parse(one.date)) / 86_400_000;
+		if (!isHalf(one)) return [];
+		return this.all
+			.filter((other) => isHalf(other) && other.accounts[0] !== one.accounts[0])
+			.filter(({ change }) => sum([...change, ...one.change]).length === 0)
+			.filter((other) => days(other) <= 10)
+			.sort((a, b) => days(a) - days(b))
+			.slice(0, 5);
+	}
+
+	private halves(id: string): Answer | null {
+		if (!this.has(id)) return null;
+		return { status: 200, body: { transactions: this.halvesOf(id) } };
+	}
+
+	private join(id: string, body: Body): Answer | null {
+		if (!this.has(id)) return null;
+		only(body, ['expected', 'other', 'other_expected']);
+		const stored = this.expected(id, body);
+		const second = this.expected(required(body, 'other'), {
+			expected: required(body, 'other_expected')
+		});
+		if (!this.halvesOf(id).some((other) => other.id === second.id)) {
+			throw new Refusal(422, "These aren't the two halves of a move");
+		}
+		const [first = ''] = stored.text.split('\n');
+		const [own] = this.get(id).change;
+		const [account] = this.get(second.id).accounts;
+		const written = (name: string, { asset, quantity }: Amount) =>
+			`    ${name}  ${quantity} ${asset}`;
+		const text = [first, written(this.get(id).accounts[0]!, own!), `    ${account!}`].join('\n');
+		return this.backend.write(`Join ${this.get(id).payee}`, () => {
+			this.edit(id, text);
+			this.stored.splice(this.stored.indexOf(second), 1);
+			return { status: 200, body: this.get(id) };
+		});
+	}
+
 	private knownCategory(id: string): string {
 		if (!this.declared.has(id)) throw new Refusal(422, `There is no category called ${id}`);
 		return id;
@@ -387,16 +481,53 @@ export class FakeTransactions {
 		});
 	}
 
+	/** Reads a text without saving it, and answers also if it can't be read. */
+	private readUnsaved(body: Body): Answer {
+		only(body, ['text', 'id']);
+		if (typeof body.text !== 'string') throw new Refusal(422, 'text must be given');
+		this.asked.push(body.text);
+		this.askedFor.push(body.id);
+		return { status: 200, body: this.readingOf(body.text) };
+	}
+
+	private readingOf(whole: string): Reading {
+		let found: Transaction;
+		try {
+			found = read({ id: '', text: whole });
+		} catch (refusal) {
+			if (!(refusal instanceof Unreadable)) throw refusal;
+			const problem = { message: String(refusal.detail), line: refusal.line };
+			return { review: null, parts: [], problem };
+		}
+		const lines = whole.split('\n').flatMap((line, index) => {
+			return index > 0 && isPosting(line) ? [{ line: index + 1, said: line.split(';')[0]! }] : [];
+		});
+		const parts = found.postings.map(({ account, amount }, index) => {
+			const { line, said } = lines[index]!;
+			const is_new = !this.isKnown(account);
+			return { line, account, amounts: [amount], is_rest: !/\S {2,}\S/.test(said), is_new };
+		});
+		return { review: found.review, parts, problem: null };
+	}
+
 	private entry(id: string): Answer | null {
 		if (!this.has(id)) return null;
 		return { status: 200, body: { id, text: this.textOf(id), file: '2026.journal', line: 12 } };
 	}
 
 	private replace(id: string, body: Body): Answer {
-		only(body, ['expected', 'text']);
+		only(body, ['expected', 'text', 'new_categories']);
 		this.expected(id, body);
 		const entry = required(body, 'text');
-		read({ id, text: entry });
+		const { accounts, categories } = read({ id, text: entry });
+		const added = (body.new_categories ?? []) as string[];
+		if (!added.every((name) => isCategory(name) && categories.includes(name))) {
+			throw new Refusal(422, 'A new category is under Income or Expenses, and in the text');
+		}
+		const unknown = [...accounts, ...categories].find(
+			(name) => !added.includes(name) && !this.isKnown(name)
+		);
+		if (unknown) throw new Refusal(422, `There is no account called ${unknown}`);
 		return this.backend.write(`Edit ${this.get(id).payee}`, () => {
 			this.edit(id, entry);
 			return this.entry(id)!;

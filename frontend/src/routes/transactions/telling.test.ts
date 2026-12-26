@@ -10,8 +10,7 @@ import {
 	statusText,
 	submitOf,
 	textOf,
-	transactions,
-	type
+	transactions
 } from '../accounts/testing/harness';
 import {
 	addBooks,
@@ -28,7 +27,8 @@ import {
 	search,
 	WHOLE_FOODS,
 	words,
-	wordsAt
+	wordsAt,
+	write
 } from './testing/helpers';
 
 const pickHousehold = () => choose(picker(WHOLE_FOODS), 'Household');
@@ -87,8 +87,8 @@ describe('a change that was saved', () => {
 		for (const again of [
 			pickHousehold,
 			async () => {
-				const input = await openText(WHOLE_FOODS, id);
-				await type(input, input.value.replace('84.20', '48.20'));
+				const text = await openText(WHOLE_FOODS, id);
+				await write(text.replace('84.20', '48.20'));
 				await press('Save');
 			}
 		]) {

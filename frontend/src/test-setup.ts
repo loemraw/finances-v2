@@ -55,3 +55,9 @@ if (typeof HTMLDialogElement !== 'undefined') {
 		};
 	}
 }
+
+// jsdom has no layout, so it can't say where text is. The text editor asks for that.
+if (typeof Range !== 'undefined' && !Range.prototype.getClientRects) {
+	Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+	Range.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, width: 0, height: 0 }) as DOMRect;
+}
