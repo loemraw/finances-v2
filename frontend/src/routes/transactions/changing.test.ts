@@ -7,31 +7,39 @@ import {
 	field,
 	findAlert,
 	noField,
+	offersOlder,
+	open,
 	optionsOf,
 	press,
 	settle,
 	statusText,
 	submitOf,
-	transactions
+	textOf,
+	transactions,
+	type
 } from '../accounts/testing/harness';
-import { COUNT_IS_OFF } from './testing/fake-transactions';
+import { LIST_CHANGED } from './testing/fake-transactions';
 import {
 	addBooks,
 	chooseIn,
+	askToDelete,
 	expectCategory,
+	expectMoney,
 	fillInCategory,
 	groupsOf,
 	HARDWARE,
 	listed,
 	MARKET,
 	openList,
+	openText,
 	picker,
 	RENT,
 	row,
 	search,
 	searched,
 	WHOLE_FOODS,
-	words
+	words,
+	wordsAt
 } from './testing/helpers';
 
 const GROCERIES = { account: 'Expenses:Food:Groceries', name: 'Food: Groceries' };
@@ -172,6 +180,51 @@ describe('a change that is not saved', () => {
 	});
 });
 
+describe('a row that is not what is in the books any more', () => {
+	const PICK = { what: 'a category', act: () => choose(picker(WHOLE_FOODS), 'Household') };
+	const MARK = { what: 'a mark', act: () => fireEvent.click(markIn(WHOLE_FOODS)) };
+
+	it.each([PICK, MARK])('approves nothing that was not seen: $what', async ({ act }) => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		const seen = transactions.textOf(wholeFoods);
+		transactions.edit(wholeFoods, seen.replace('84.20', '94.20'));
+		await act();
+
+		await findAlert(CHANGED);
+		await waitFor(() => expectMoney(words(WHOLE_FOODS), '−94.20'));
+		await settle();
+		expect(wordsAt(WHOLE_FOODS)).toContain(CHANGED);
+		expect(wordsAt(MARKET)).not.toContain(CHANGED);
+		expect(words(WHOLE_FOODS)).not.toContain('84.20');
+		expect(backend.sent.map(({ body }) => body.expected)).toEqual([seen]);
+		expect(backend.saved).toEqual([]);
+		await expectCategory({ who: WHOLE_FOODS, id: wholeFoods }, { ...GROCERIES, toReview: true });
+
+		// Having seen it, someone can go ahead.
+		await act();
+		await toReview(2);
+		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+		expect(transactions.get(wholeFoods).review).toBe('reviewed');
+		expect(transactions.textOf(wholeFoods)).toContain('94.20');
+	});
+
+	it('gets no new category either', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		await choose(picker(WHOLE_FOODS), 'Something new…');
+		const form = await fillInCategory('Snacks', 'Money out');
+		const changed = transactions.textOf(wholeFoods).replace('84.20', '94.20');
+		transactions.edit(wholeFoods, changed);
+		await fireEvent.click(submitOf(form));
+
+		await findAlert(CHANGED);
+		await waitFor(() => expectMoney(words(WHOLE_FOODS), '−94.20'));
+		expect(backend.saved).toEqual([]);
+		expect(transactions.textOf(wholeFoods)).toBe(changed);
+	});
+});
+
 describe('two changes at once', () => {
 	it('each end up in their own row, whichever is answered first', async () => {
 		const { wholeFoods, hardware } = addBooks();
@@ -257,28 +310,90 @@ describe('marking as reviewed', () => {
 			)
 		);
 		await openList('/transactions?q=kiosk');
+		const version = transactions.versionOf('kiosk');
 
 		await press('Mark all 101 as reviewed');
 		await toReview(3);
 
 		expect(kiosks.every((id) => transactions.get(id).review === 'reviewed')).toBe(true);
 		expect(transactions.get(wholeFoods).review).toBe('to_review');
-		expect(backend.saved.map(({ body }) => body)).toEqual([{ q: 'kiosk', count: 101 }]);
+		expect(backend.saved.map(({ body }) => body)).toEqual([{ q: 'kiosk', version }]);
 	});
 
-	it('marks none when there are others by now than what was shown', async () => {
-		addBooks();
+	const UNSEEN =
+		'2026-12-23 ! Unseen\n    Expenses:Household  7.00 USD\n    Assets:Ally Bank:Checking';
+
+	it.each([
+		{
+			what: 'another one came',
+			change: () => void transactions.add(UNSEEN),
+			count: 4,
+			isShown: () => listed().includes('Unseen, Dec 23')
+		},
+		{
+			what: 'another one took the place of one',
+			change: ({ hardware }: ReturnType<typeof addBooks>) => {
+				transactions.edit(hardware, transactions.textOf(hardware).replace(' ! ', ' * '));
+				transactions.add(UNSEEN);
+			},
+			count: 3,
+			isShown: () => listed().includes('Unseen, Dec 23') && !listed().includes(HARDWARE)
+		},
+		{
+			what: 'one has another amount',
+			change: ({ wholeFoods }: ReturnType<typeof addBooks>) =>
+				transactions.edit(wholeFoods, transactions.textOf(wholeFoods).replace('84.20', '94.20')),
+			count: 3,
+			isShown: () => words(WHOLE_FOODS).includes('94.20')
+		}
+	])('marks none when $what meanwhile, and shows it', async ({ change, count, isShown }) => {
+		const books = addBooks();
 		await openList('/transactions?q=status:!');
-		transactions.add(
-			'2026-12-23 ! Unseen\n    Expenses:Household  7.00 USD\n    Assets:Ally Bank:Checking'
-		);
+		change(books);
+		const before = transactions.all;
 
 		await press('Mark all 3 as reviewed');
 
-		await findAlert(COUNT_IS_OFF);
-		await settle();
+		await findAlert(LIST_CHANGED);
+		await waitFor(() => expect(isShown()).toBe(true));
 		expect(backend.saved).toEqual([]);
-		for (const who of [WHOLE_FOODS, MARKET, HARDWARE]) expect(words(who)).toContain('To review');
+		expect(transactions.all).toEqual(before);
+
+		// Having seen what there is now, someone can go ahead.
+		await press(`Mark all ${count} as reviewed`);
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+		await settle();
+		expect(transactions.all.every(({ review }) => review === 'reviewed')).toBe(true);
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('marks the rest after one of them was changed in its row', async () => {
+		addBooks();
+		await openList('/transactions?q=status:!');
+		await choose(picker(WHOLE_FOODS), 'Household');
+		await press('Mark all 2 as reviewed');
+
+		await waitFor(() => expect(backend.saved).toHaveLength(2));
+		await settle();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('marks nothing unseen after older ones were added to the list', async () => {
+		addBooks();
+		const kiosk = (number: number) =>
+			`2026-12-15 ! Kiosk\n    Expenses:Household  ${number}.00 USD\n    Assets:Ally Bank:Checking`;
+		const ids = Array.from({ length: 101 }, (_, index) => transactions.add(kiosk(index + 1)));
+		await openList('/transactions?q=kiosk');
+		transactions.edit(ids[100]!, kiosk(5555)); // the first one in the list
+		await press('Show older');
+		await waitFor(() => expect(offersOlder()).toBe(false));
+		await settle();
+
+		const isSeen = /5,?555\.00/.test(textOf(document.body));
+		await press('Mark all 101 as reviewed');
+		await settle();
+		if (!isSeen) expect(backend.saved).toEqual([]);
+		await waitFor(() => expect(textOf(document.body)).toMatch(/5,?555\.00/));
 	});
 });
 
@@ -306,5 +421,161 @@ describe('a change that was saved, when the page cannot refresh', () => {
 
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(isShown() || /couldn't refresh/i.test(statusText())).toBe(true);
+	});
+});
+
+describe('marking all when the answer gets lost', () => {
+	const CLAIM = /nothing (was|has been|is) (marked|saved)|(not|n't) (been )?(marked|saved)/i;
+
+	async function markAndLoseTheAnswer(): Promise<void> {
+		addBooks();
+		await openList('/transactions?q=status:!');
+		backend.losesAnswer = true;
+		await press('Mark all 3 as reviewed');
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+		await settle();
+	}
+
+	it('shows them as reviewed when the page can refresh', async () => {
+		await markAndLoseTheAnswer();
+
+		await waitFor(() => expect(listed()).toEqual([]));
+		expect(textOf(document.body)).not.toMatch(CLAIM);
+	});
+
+	it('does not claim that nothing was marked when the page cannot refresh', async () => {
+		backend.offlineAfterSave = true;
+		await markAndLoseTheAnswer();
+
+		expect(textOf(document.body)).toMatch(/couldn't (reach|refresh)/i);
+		expect(textOf(document.body)).not.toMatch(CLAIM);
+
+		backend.offline = backend.offlineAfterSave = false;
+		await press('Try again');
+		await waitFor(() => expect(listed()).toEqual([]));
+		expect(textOf(document.body)).not.toMatch(CLAIM);
+		expect(backend.sent).toHaveLength(1);
+	});
+});
+
+describe('a change that fails after someone moved on', () => {
+	const REASON = 'The disk is full';
+	interface Change {
+		what: string;
+		method: string;
+		/** How it is named when it wasn't saved. */
+		named: RegExp;
+		start: (id: string) => Promise<unknown>;
+	}
+	const CATEGORY: Change = {
+		what: 'a category',
+		method: 'PATCH',
+		named: /Whole Foods/,
+		start: () => choose(picker(WHOLE_FOODS), 'Household')
+	};
+	const CHANGES: Change[] = [
+		CATEGORY,
+		{
+			what: 'a mark',
+			method: 'PATCH',
+			named: /Whole Foods/,
+			start: () => fireEvent.click(markIn(WHOLE_FOODS))
+		},
+		{
+			what: 'a new category',
+			method: 'PATCH',
+			named: /Whole Foods/,
+			start: async () => {
+				await choose(picker(WHOLE_FOODS), 'Something new…');
+				await fireEvent.click(submitOf(await fillInCategory('Snacks', 'Money out')));
+			}
+		},
+		{
+			what: 'a text',
+			method: 'PUT',
+			named: /Whole Foods/,
+			start: async (id) => {
+				const input = await openText(WHOLE_FOODS, id);
+				await type(input, input.value.replace('84.20', '94.20'));
+				await press('Save');
+			}
+		},
+		{
+			what: 'deleting',
+			method: 'DELETE',
+			named: /Whole Foods/,
+			start: async (id) => {
+				await openText(WHOLE_FOODS, id);
+				await askToDelete();
+				await press('Delete');
+			}
+		},
+		{
+			what: 'marking all',
+			method: 'POST',
+			named: /review/i,
+			start: () => press('Mark all 2 as reviewed')
+		}
+	];
+
+	/** Starts a change, which waits for its answer until the returned function is called. */
+	async function start({ method, start }: Change): Promise<{ id: string; release: () => void }> {
+		const { wholeFoods: id } = addBooks();
+		await open('/transactions?q=whole', true);
+		await screen.findByRole('table', { name: 'Transactions' });
+		const release = backend.hold(method, /./);
+		await start(id);
+		await waitFor(() => expect(backend.sent).toHaveLength(1));
+		return { id, release };
+	}
+
+	const alerts = () => screen.queryAllByRole('alert').map(textOf);
+
+	function expectSaid(named: RegExp, reason: string): void {
+		const said = alerts().filter((alert) => alert.includes(reason));
+		expect(said, alerts().join()).toHaveLength(1);
+		expect(said[0]!.replace(reason, '')).toMatch(named);
+	}
+
+	it.each(CHANGES)('is said in the list of another search: $what', async (change) => {
+		const { release } = await start(change);
+		await search('rent');
+		await waitFor(() => expect(listed()).toEqual([RENT]));
+		expect(alerts()).toEqual([]);
+		backend.failNext(change.method, /./, REASON);
+		release();
+
+		await waitFor(() => expectSaid(change.named, REASON));
+		await settle();
+		expectSaid(change.named, REASON);
+		expect(listed()).toEqual([RENT]);
+		expect(searched()).toBe('rent');
+		expect(backend.saved).toEqual([]);
+	});
+
+	it('is said when it changed elsewhere, too', async () => {
+		const { id, release } = await start(CATEGORY);
+		await search('rent');
+		await waitFor(() => expect(listed()).toEqual([RENT]));
+		transactions.edit(id, transactions.textOf(id).replace('84.20', '94.20'));
+		release();
+
+		await waitFor(() => expectSaid(CATEGORY.named, 'changed'));
+		expect(backend.saved).toEqual([]);
+	});
+
+	it.each(CHANGES)('is said on another page, or on the way back: $what', async (change) => {
+		const { release } = await start(change);
+		await open('/accounts', true);
+		backend.failNext(change.method, /./, REASON);
+		release();
+		await settle();
+
+		if (alerts().length === 0) {
+			await open('/transactions?q=rent', true);
+			await waitFor(() => expect(listed()).toEqual([RENT]));
+		}
+		await waitFor(() => expectSaid(change.named, REASON));
+		expect(backend.saved).toEqual([]);
 	});
 });

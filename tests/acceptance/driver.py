@@ -233,7 +233,7 @@ class App:
         return result
 
     def text(self, entry_id: str) -> str:
-        """What a page has before it changes or deletes the entry."""
+        """What the entry says now."""
         text: str = self.get(f"/api/entries/{entry_id}")["text"]
         return text
 
@@ -256,8 +256,8 @@ class App:
         body = {"expected": expected}
         self._without_content("DELETE", f"/api/entries/{entry_id}", body)
 
-    def review_all(self, q: str, count: int) -> None:
-        body = {"q": q, "count": count}
+    def review_all(self, q: str, version: str) -> None:
+        body = {"q": q, "version": version}
         self._without_content("POST", "/api/transactions/review", body)
 
     def _without_content(self, method: str, path: str, body: Any) -> None:
