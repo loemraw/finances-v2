@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -11,9 +12,15 @@ from .bank import CARD, CHECKING, EARNED, SPENT, Bank, account, midnight, moved,
 HAND = "Expenses:Taxi"
 
 
+def dinner_of(bank: Bank, **more: Any) -> dict[str, Any]:
+    """The bank posted it the day after."""
+    more.setdefault("posted", midnight(bank.day(-5)))
+    return moved("1", bank.day(-6), "-15.00", "Dinner") | more
+
+
 def continue_after(bank: Bank, *by_hand: tuple[int, str]) -> None:
     """A card with a dinner six days ago, disconnected, and kept by hand since."""
-    dinner = moved("1", bank.day(-6), "-15.00", "Dinner")
+    dinner = dinner_of(bank)
     bank.reports(account("Checking", "100.00"), account("Card", "-15.00", dinner))
     bank.start("Checking", "Card")
     connection = bank.connection()["id"]
@@ -26,6 +33,7 @@ def continue_after(bank: Bank, *by_hand: tuple[int, str]) -> None:
             for on, amount in by_hand
         ),
     )
+    bank.app.get("/api/history")  # which gives them ids
 
 
 def bring_in(bank: Bank, *names: str) -> int:
@@ -44,6 +52,7 @@ def bring_in(bank: Bank, *names: str) -> int:
     [
         # The dinner costs the same, but it's another one of the bank's.
         pytest.param([], [-7], 1, id="nobody entered it"),
+        pytest.param([(-4, "-99")], [-5], 1, id="a day after one like it"),
         pytest.param([(-6, "-15")], [-7], 0, id="a day off"),
         pytest.param([(-10, "-15")], [-7], 0, id="three days before"),
         pytest.param([(-4, "-15")], [-7], 0, id="three days after"),
@@ -52,6 +61,8 @@ def bring_in(bank: Bank, *names: str) -> int:
         pytest.param([(-7, "-15.01")], [-7], 1, id="another amount"),
         pytest.param([(-7, "15")], [-7], 1, id="money back"),
         pytest.param([(-7, "-15")], [-7, -7], 1, id="one of two"),
+        pytest.param([(-3, "-15")], [-2], 1, id="a day after the one entered"),
+        pytest.param([(-3, "-15")], [-2, -3], 1, id="a day after, and that one"),
         pytest.param([(-7, "-15"), (-7, "-15")], [-7, -7], 0, id="both"),
     ],
 )
@@ -60,7 +71,7 @@ def test_what_happened_before_and_posts_now(
 ) -> None:
     continue_after(bank, *by_hand)
     before = bank.listed()
-    dinner = moved("1", bank.day(-6), "-15.00", "Dinner")
+    dinner = dinner_of(bank)
     posted = midnight(bank.day(-1))
     taxis = [
         moved(f"t{number}", bank.day(on), "-15.00", "Taxi", posted=posted)
@@ -73,7 +84,8 @@ def test_what_happened_before_and_posts_now(
     assert bank.sync()["added"] == 0
 
     came = [entry for entry in bank.listed() if entry.text == "Taxi"]
-    assert came == [seen(bank.day(-7), "Taxi", "-15", CARD, SPENT)] * added
+    day = bank.day(at_the_bank[0])
+    assert came == [seen(day, "Taxi", "-15", CARD, SPENT)] * added
     assert [entry for entry in bank.listed() if entry.text != "Taxi"] == before
 
 
@@ -81,7 +93,7 @@ def test_the_one_entered_by_hand_stays_as_it_is(bank: Bank) -> None:
     """Its category, its note and its mark. It never becomes half of a move either."""
     continue_after(bank, (-6, "-15"))
     cab = bank.entry("Cab")
-    dinner = moved("1", bank.day(-6), "-15.00", "Dinner")
+    dinner = dinner_of(bank)
     posted = midnight(bank.day(-1))
     taxi = moved("t", bank.day(-7), "-15.00", "Taxi", posted=posted)
     card = account("Card", "-30.00", dinner, taxi)
@@ -102,3 +114,119 @@ def test_the_one_entered_by_hand_stays_as_it_is(bank: Bank) -> None:
     assert seen(bank.day(-5), "Gift", "15", CHECKING, EARNED) in bank.listed()
     assert len(bank.listed()) == 3
     assert bank.books.balance(CARD) == {"USD": Decimal(-30)}
+
+
+@pytest.mark.parametrize(
+    ("by_hand", "amount", "says", "added"),
+    [
+        pytest.param(-3, "-15.00", "nothing", 0, id="two days before"),
+        pytest.param(-6, "-15.00", "nothing", 0, id="five days before"),
+        pytest.param(-6, "-15.00", "the same", 0, id="the same time for both"),
+        pytest.param(-7, "-15.00", "nothing", 1, id="six days before"),
+        pytest.param(-3, "-16.00", "the same", 1, id="another amount"),
+    ],
+)
+def test_the_bank_only_says_when_it_posted(
+    bank: Bank, by_hand: int, amount: str, says: str, added: int
+) -> None:
+    """Of when it happened, it says nothing or the same."""
+    continue_after(bank, (by_hand, "-15"))
+    before = bank.listed()
+    taxi = moved("t", bank.day(-1), amount, "Taxi")
+    if says == "nothing":
+        del taxi["transacted_at"]
+    bank.reports(account("Checking", "100"), account("Card", "-45", taxi))
+
+    assert bring_in(bank, "Card") == added
+    assert bank.sync()["added"] == 0
+
+    came = [seen(bank.day(-1), "Taxi", amount, CARD, SPENT)] * added
+    assert bank.listed() == [*before, *came]
+
+
+@pytest.mark.parametrize(
+    ("posted", "added"),
+    [
+        pytest.param([-5], 0, id="the same"),
+        pytest.param([-4], 1, id="posted on another day"),
+        pytest.param([-5, -5], 1, id="and one just like it"),
+    ],
+)
+def test_the_bank_has_new_ids(bank: Bank, posted: list[int], added: int) -> None:
+    """What an earlier connection brought is the same if the amount and both days are."""
+    continue_after(bank)
+    before = bank.listed()
+    again = [
+        dinner_of(bank, id=f"new-{number}", posted=midnight(bank.day(day)))
+        for number, day in enumerate(posted)
+    ]
+    bank.reports(account("Checking", "100"), account("Card", "-15", *again))
+
+    assert bring_in(bank, "Card") == added
+    assert bank.sync()["added"] == 0
+    assert bank.listed() == before * (1 + added)
+
+
+@pytest.mark.parametrize(
+    ("left", "came"),
+    [
+        pytest.param((-3, -2), (-4, -1), id="a day before"),
+        # That's when both accounts continue already.
+        pytest.param((-3, -3), (-2, -1), id="a day after"),
+    ],
+)
+def test_a_transfer_entered_by_hand(
+    bank: Bank, left: tuple[int, int], came: tuple[int, int]
+) -> None:
+    """Both banks have it, one of them on another day, and it's there already for both."""
+    continue_after(bank)
+    day = bank.day
+    bank.write(entries=f"{day(-3)} * Paid\n    {CHECKING}  -10 USD\n    {CARD}\n")
+    before = bank.listed()
+    sent = moved("1", day(left[0]), "-10", "To card", posted=midnight(day(left[1])))
+    arrived = moved("2", day(came[0]), "10", "Thanks", posted=midnight(day(came[1])))
+    bank.reports(
+        account("Checking", "90.00", sent),
+        account("Card", "-5.00", dinner_of(bank), arrived),
+    )
+
+    assert bring_in(bank, "Checking", "Card") == 0
+    again = bank.sync()
+
+    assert (again["added"], again["moves"]) == (0, 0)
+    assert bank.listed() == before
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(90)}
+    assert bank.books.balance(CARD) == {"USD": Decimal(-5)}
+    assert not bank.app.account(CHECKING)["bank_says"]["differs"]
+    assert not bank.app.account(CARD)["bank_says"]["differs"]
+
+
+@pytest.mark.parametrize("continued", [False, True])
+def test_an_update_before_it_posts(bank: Bank, continued: bool) -> None:
+    """The bank's balance didn't include it yet when someone recorded that."""
+    day = bank.day
+    yesterday = midnight(day(-1))
+    bank.reports(account("Card", "0.00"))
+    bank.start("Card")
+    bank.reports(account("Card", "-6.00", **{"balance-date": yesterday}))
+    bank.sync()
+    # "Record it"
+    says = bank.app.account(CARD)["bank_says"]
+    assert (says["date"], says["differs"]) == (day(-1), True)
+    amount = {key: says["balance"][key] for key in ("asset", "quantity")}
+    bank.app.update(CARD, **amount, date=says["date"])
+    assert not bank.app.account(CARD)["bank_says"]["differs"]
+
+    shoes = moved("1", day(-2), "-7.00", "Shoes", posted=midnight(day(0)))
+    bank.reports(account("Card", "-13.00", shoes))
+    if continued:
+        path = f"/api/connections/{bank.connection()['id']}"
+        bank.app.without_content("DELETE", path, {})
+        assert bring_in(bank, "Card") == 1
+    else:
+        assert bank.sync()["added"] == 1
+
+    assert bank.listed() == [seen(day(0), "Shoes", "-7", CARD, SPENT)]
+    assert bank.books.balance(CARD) == {"USD": Decimal(-13)}
+    assert not bank.app.account(CARD)["bank_says"]["differs"]
+    assert bank.sync()["added"] == 0

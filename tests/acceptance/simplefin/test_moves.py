@@ -93,6 +93,31 @@ def test_in_two_syncs(bank: Bank) -> None:
     assert (again["added"], again["moves"]) == (0, 0)
 
 
+@pytest.mark.parametrize("together", [True, False])
+def test_across_an_update(bank: Bank, together: bool) -> None:
+    """Savings is updated after the money left checking and before it arrives."""
+    day = bank.day
+    bank.reports(account("Checking", "500.00"), account("Savings", "80.00"))
+    bank.start("Checking", "Savings")
+    bank.app.update(SAVINGS, asset="USD", quantity="100", date=day(-2))
+    checking = account("Checking", "450.00", moved("1", day(-3), "-50.00", "Transfer"))
+    if not together:
+        bank.reports(checking, account("Savings", "100.00"))
+        assert bank.sync()["added"] == 1
+
+    arrived = moved("1", day(-1), "50.00", "Deposit")
+    bank.reports(checking, account("Savings", "150.00", arrived))
+    answer = bank.sync()
+
+    assert (answer["added"], answer["moves"]) == (0, 1)
+    [move] = bank.listed()
+    assert move.changes == {CHECKING: Decimal(-50), SAVINGS: Decimal(50)}
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(450)}
+    assert bank.books.balance(SAVINGS) == {"USD": Decimal(150)}
+    for account_id in (CHECKING, SAVINGS):
+        assert not bank.app.account(account_id)["bank_says"]["differs"]
+
+
 Side = tuple[str, int, str]  # account, day, amount
 
 

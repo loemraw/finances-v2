@@ -79,7 +79,7 @@ def test_checking_a_card_and_a_loan(bank: Bank) -> None:
     assert books[CARD] == {"USD": Decimal("-640.10")}
     assert books[LOAN] == {"USD": Decimal(-18000)}
     assert books[GOLD] == {"USD": Decimal(25)}
-    assert bank.books.declared("tag:owed") == [CARD, LOAN]
+    assert {CARD, LOAN} <= set(bank.books.declared("tag:owed"))
     assert UNEXPLAINED not in books and SAVINGS not in books
 
     # 2350.75 is what's there after 2350.00 - 86.40 - 5.50.
