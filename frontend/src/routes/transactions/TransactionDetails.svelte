@@ -11,6 +11,7 @@
 		TextField
 	} from '$lib/ui';
 	import {
+		describeOutcome,
 		describeParts,
 		loadEntry,
 		readFailure,
@@ -26,7 +27,7 @@
 		names: Names;
 		disabled: boolean;
 		/** Runs a save, and counts it. */
-		track: (save: () => Promise<void>) => Promise<void>;
+		track: <T>(save: () => Promise<T>) => Promise<T>;
 		onsaved: (saved: string) => Promise<void>;
 		ondeleted: (saved: string) => Promise<void>;
 		onclose: () => Promise<void>;
@@ -74,7 +75,7 @@
 	/** Save or delete, going by the text that was shown. */
 	async function run(
 		doing: 'saving' | 'deleting',
-		failed: string,
+		done: string,
 		request: (expected: string) => Promise<void>
 	) {
 		if (busy || entry === null) {
@@ -87,31 +88,33 @@
 			try {
 				await request(expected);
 			} catch (err) {
-				await explain(err, failed);
+				await explain(err, done);
 			}
 		});
 		busy = null;
 	}
 
-	async function explain(err: unknown, what: string) {
-		const { reason, isStale } = readFailure(err);
-		tellFailure(isGone, { what, reason }, (text) => (problem = text));
-		if (isStale) {
+	async function explain(err: unknown, done: string) {
+		const failure = readFailure(err);
+		tellFailure(isGone, { title, done }, failure, (reason) => (problem = reason));
+		if (failure.isStale) {
 			try {
 				entry = await loadEntry(transaction.id);
 				isBehind = true;
 			} catch (again) {
 				problem = readFailure(again).reason;
 			}
+		}
+		if (failure.isStale || failure.isUnclear) {
 			// The row may be outdated too. Saving again doesn't have to wait for that.
-			void onsaved('Nothing was saved.');
+			void onsaved(describeOutcome(failure));
 		}
 	}
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
 		const typed = text;
-		await run('saving', `${title} wasn't saved`, async (expected) => {
+		await run('saving', 'saved', async (expected) => {
 			await unwrap(
 				api.PUT('/api/entries/{entry_id}', {
 					params: { path: { entry_id: transaction.id } },
@@ -126,7 +129,7 @@
 	}
 
 	async function remove() {
-		await run('deleting', `${title} wasn't deleted`, async (expected) => {
+		await run('deleting', 'deleted', async (expected) => {
 			await unwrap(
 				api.DELETE('/api/entries/{entry_id}', {
 					params: { path: { entry_id: transaction.id } },

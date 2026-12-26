@@ -48,9 +48,9 @@ def find_entry(documents: dict[str, Document], entry_id: str) -> tuple[Document,
     raise NotFoundError("There's no such transaction.")
 
 
-def days_of(documents: dict[str, Document]) -> dict[str, str | None]:
+def texts_of(documents: dict[str, Document]) -> dict[str, str]:
     blocks = (block for document in documents.values() for block in document.blocks)
-    return {block.id: block.date for block in blocks if block.id}
+    return {block.id: block.text for block in blocks if block.id}
 
 
 def _declared(names: Names) -> dict[str, set[str]]:
@@ -135,9 +135,9 @@ class Draft:
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents, entry_id)[2]
 
-    def days(self) -> dict[str, str | None]:
-        """Like `Books.days`."""
-        return days_of(self._documents)
+    def texts(self) -> dict[str, str]:
+        """The text of each transaction by its id."""
+        return texts_of(self._documents)
 
     def add(self, text: str) -> str:
         """Add one transaction to the file of its year, and return its id."""

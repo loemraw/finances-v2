@@ -19,7 +19,14 @@ from .accounts import _checked as checked
 from .errors import ConflictError, DomainValidationError
 from .overview import is_owned, main_asset
 from .search import TO_REVIEW, search_terms
-from .transactions import categories_among, read_transaction, transaction_commands
+from .transactions import (
+    categories_among,
+    find_command,
+    read_transaction,
+    to_review_in,
+    transaction_commands,
+    version_of,
+)
 
 _MARKS = {Review.TO_REVIEW: "!", Review.REVIEWED: "*", None: ""}
 _ROOT_RE = re.compile("^(Income|Expenses):")
@@ -46,7 +53,7 @@ def add_transaction(books: Books, body: TransactionCreateIn) -> TransactionOut:
             )
         if body.to_account == body.account:
             raise DomainValidationError("Choose two different accounts.")
-        amount = -amount
+        amount = amount.copy_negate()  # a plain minus would round
 
     with books.write(f"Add {payee} ({body.date})") as draft:
         names = draft.names()
@@ -136,28 +143,28 @@ def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> E
     return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
 
 
-def review_all(books: Books, *, q: str, count: int) -> None:
+def review_all(books: Books, *, q: str, version: str) -> None:
     """Mark everything to review that a search finds as reviewed."""
-    terms = search_terms(q)
-    list_ids = ["tags", "^id$", "--values", "--parsed"]
+    terms = search_terms(q) or [TO_REVIEW]
     with books.write("Mark as reviewed") as draft:
-        [output] = draft.outputs([*list_ids, *terms, TO_REVIEW])
-        # A posting can have an id as well, which isn't one of a transaction.
-        found = set(output.splitlines()) & draft.days().keys()
-        if len(found) != count:
+        # Just as the list looks for them, so that these are the ones it shows.
+        [output] = draft.outputs(find_command(draft.names().assets, terms))
+        found = to_review_in(output)
+        if version_of(found, draft.texts()) != version:
             raise ConflictError(
-                f"There are {len(found)} to review now, not {count}. Look at them again first."
+                "What's to review here has changed since you opened it. Look at it again first."
             )
-        draft.message = f"Mark {count} transactions as reviewed"
-        if count == 1:
-            draft.message = f"Mark {_titled(draft.entry(next(iter(found))).text)} as reviewed"
-        draft.set_mark(found, "*")
+        ids = {printed.id for printed in found}
+        draft.message = f"Mark {len(ids)} transactions as reviewed"
+        if len(ids) == 1:
+            draft.message = f"Mark {_titled(draft.entry(next(iter(ids))).text)} as reviewed"
+        draft.set_mark(ids, "*")
 
         def judge(answers: list[str]) -> None:
-            if found & set(answers[0].splitlines()):
+            if any(printed.id in ids for printed in to_review_in(answers[0])):
                 raise DomainValidationError(_ANOTHER_WAY)
 
-        draft.confirm([*list_ids, TO_REVIEW], judge=judge)
+        draft.confirm(find_command([], [TO_REVIEW]), judge=judge)
 
 
 def _confirm(
@@ -168,9 +175,10 @@ def _confirm(
 ) -> list[TransactionOut]:
     """Have hledger say how it reads the transaction. The list has it once the draft is saved."""
     found: list[TransactionOut] = []
+    text = draft.entry(entry_id).text
 
     def judge(answers: list[str]) -> None:
-        transaction = read_transaction(answers, entry_id)
+        transaction = read_transaction(answers, entry_id, text)
         if not is_as_meant(transaction):
             raise DomainValidationError(_ANOTHER_WAY)
         found.append(transaction)

@@ -541,10 +541,10 @@ export interface components {
         Review: "to_review" | "reviewed";
         /** ReviewAllIn */
         ReviewAllIn: {
-            /** Count */
-            count: number;
             /** Q */
             q: string;
+            /** Version */
+            version: string;
         };
         /**
          * TotalOut
@@ -586,7 +586,10 @@ export interface components {
          * @enum {string}
          */
         TransactionKind: "spending" | "income" | "move" | "trade" | "other";
-        /** TransactionOut */
+        /**
+         * TransactionOut
+         * @description `text` is how it's written in the books, to give as `expected` with a change.
+         */
         TransactionOut: {
             /** Accounts */
             accounts: string[];
@@ -606,6 +609,8 @@ export interface components {
             /** Postings */
             postings: components["schemas"]["PostingOut"][];
             review: components["schemas"]["Review"] | null;
+            /** Text */
+            text: string;
             /** Upcoming */
             upcoming: boolean;
         };
@@ -622,7 +627,10 @@ export interface components {
             new_category?: string | null;
             review?: components["schemas"]["Review"] | null;
         };
-        /** TransactionsOut */
+        /**
+         * TransactionsOut
+         * @description `to_review_version` is another one once `q` finds others to review, or one has changed.
+         */
         TransactionsOut: {
             /** Next */
             next: string | null;
@@ -630,6 +638,8 @@ export interface components {
             to_review: number;
             /** To Review Found */
             to_review_found: number;
+            /** To Review Version */
+            to_review_version: string;
             /** Transactions */
             transactions: components["schemas"]["TransactionOut"][];
         };

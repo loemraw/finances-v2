@@ -19,7 +19,7 @@ from ..services.errors import (
     ServiceUnavailableError,
 )
 from .accept import Accepted, Workspace, accept
-from .draft import Draft, days_of, find_entry
+from .draft import Draft, find_entry, texts_of
 from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode
@@ -171,7 +171,12 @@ class Books:
 
     def days(self) -> dict[str, str | None]:
         """The day of each transaction by its id, or None if its year isn't written with it."""
-        return days_of(self._documents())
+        blocks = (block for document in self._documents().values() for block in document.blocks)
+        return {block.id: block.date for block in blocks if block.id}
+
+    def texts(self) -> dict[str, str]:
+        """The text of each transaction by its id."""
+        return texts_of(self._documents())
 
     def accounts(self) -> dict[str, dict[str, str]]:
         """The accounts declared in accounts.journal, with their tags."""
