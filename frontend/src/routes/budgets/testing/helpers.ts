@@ -34,8 +34,12 @@ export function addMonth(): void {
 }
 
 /** Opens a month, and waits until it is shown. */
-export async function openBudget(path = '/budgets', month = 'December 2026'): Promise<void> {
-	await open(path);
+export async function openBudget(
+	path = '/budgets',
+	month = 'December 2026',
+	withLayout = false
+): Promise<void> {
+	await open(path, withLayout);
 	await screen.findByRole('heading', { level: 2, name: month });
 }
 
