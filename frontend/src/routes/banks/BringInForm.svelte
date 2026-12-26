@@ -13,6 +13,8 @@
 	interface Props {
 		/** The accounts at the bank that are left out. */
 		left: BankAccount[];
+		/** All accounts at the bank, also those that are here. */
+		listed: BankAccount[];
 		/** The accounts in the books that no bank keeps. */
 		free: Account[];
 		banks: string[];
@@ -21,12 +23,12 @@
 		onbring: (body: Schemas['BankAccountsIn']) => Promise<void>;
 	}
 
-	let { left, free, banks, busy, onbring }: Props = $props();
+	let { left, listed, free, banks, busy, onbring }: Props = $props();
 
 	const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
 
 	// The page makes a new form when other accounts are left out.
-	const choices = untrack(() => left.map((account) => new AccountChoice(account, banks)));
+	const choices = untrack(() => left.map((account) => new AccountChoice(account, banks, listed)));
 	let since = $state(dayOf(new Date(Date.now() - NINETY_DAYS)));
 	let sinceError = $state<string | undefined>();
 	let error = $state<string | null>(null);

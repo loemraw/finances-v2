@@ -236,6 +236,29 @@ describe('"Add it"', () => {
 		]);
 	});
 
+	it('keeps the digits in a name that another account of the bank has too', async () => {
+		backend.addDollar();
+		const [first, second] = [
+			banks.accountAt('Citi', 'Checking (1111)', '5.00'),
+			banks.accountAt('Citi', 'Checking (2222)', '6.00')
+		];
+		const elsewhere = banks.accountAt('Ally Bank', 'Checking (3333)', '7.00');
+		banks.addConnection([first, second, elsewhere]);
+		await openBanks();
+		for (const name of ['Checking (1111)', 'Checking (2222)', 'Checking (3333)']) {
+			await addAs(name, 'Checking');
+		}
+		await bringIn('Citi, Ally Bank');
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+
+		const kind = 'checking';
+		expect(askedFor().accounts).toEqual([
+			as(first, { new: { name: 'Checking (1111)', bank: 'Citi', kind } }),
+			as(second, { new: { name: 'Checking (2222)', bank: 'Citi', kind } }),
+			as(elsewhere, { new: { name: 'Checking', bank: 'Ally Bank', kind, last4: '3333' } })
+		]);
+	});
+
 	it('brings in what was chosen and typed, and says what came with it', async () => {
 		const { twoBanks, listed } = addBanks();
 		await openBanks();

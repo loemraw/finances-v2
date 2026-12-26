@@ -14,18 +14,24 @@ export class AccountChoice {
 	owed = $state<'' | 'yes' | 'no'>('');
 	errors = $state<{ account?: string; owed?: string }>({});
 
-	constructor(at: BankAccount, banks: string[]) {
+	/** `listed` is all that the bank connection lists, this one included. */
+	constructor(at: BankAccount, banks: string[], listed: BankAccount[]) {
 		this.at = at;
 		const bank = withoutMarks(at.bank, /[:;,]/g);
 		const known = banks.find((name) => name.toLowerCase() === bank.toLowerCase()) ?? bank;
 		// Without any bank yet, the field for it is only typed.
 		const isListed = banks.length === 0 || banks.includes(known);
 		this.draft = new AccountDraft(isListed ? banks : [...banks, known]);
-		const name = withoutMarks(at.name, /[:;]/g);
-		// Many banks end it with the account's last digits.
-		const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
-		this.draft.name = start ?? name;
-		this.draft.last4 = last4 ?? '';
+		const { name, last4 } = nameOf(at);
+		const isAlone = !listed.some(
+			(other) =>
+				other.id !== at.id &&
+				other.bank === at.bank &&
+				nameOf(other).name.toLowerCase() === name.toLowerCase()
+		);
+		// Two of a bank can't have the same name here, so what tells them apart stays in it.
+		this.draft.name = isAlone ? name : withoutMarks(at.name, /[:;]/g);
+		this.draft.last4 = isAlone ? last4 : '';
 		if (this.draft.bank === NEW_BANK) {
 			this.draft.newBank = known;
 		} else {
@@ -58,6 +64,13 @@ export class AccountChoice {
 			...(this.way === 'new' ? { new: this.draft.created() } : { account: this.account })
 		};
 	}
+}
+
+/** What to call it. Many banks end the name with the account's last digits. */
+function nameOf(at: BankAccount): { name: string; last4: string } {
+	const name = withoutMarks(at.name, /[:;]/g);
+	const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
+	return { name: start ?? name, last4: last4 ?? '' };
 }
 
 /** A name as an account or a bank can have it here, without ®, ™ and broken characters. */
