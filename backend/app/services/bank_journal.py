@@ -71,6 +71,21 @@ class Sent:
     written: str | None
     is_apart: bool  # someone said that it isn't half of a move
 
+    @property
+    def facts(self) -> tuple[str, Decimal, date]:
+        """What it has in common with itself under another id, or from another service."""
+        return self.asset, self.amount, self.posted
+
+    @property
+    def is_day_known(self) -> bool:
+        """Whether it says when it happened. Some services only give the day it was posted."""
+        return self.day != self.posted
+
+    def may_be(self, other: Sent) -> bool:
+        """Whether both can be the same transaction."""
+        is_same_day = self.day == other.day or not (self.is_day_known and other.is_day_known)
+        return self.facts == other.facts and is_same_day
+
 
 class BankJournal:
     def __init__(self, text: str) -> None:
@@ -161,7 +176,8 @@ class BankJournal:
         """The bank has put this one in the place of the one in that line."""
         line = dict(self._lines[number] or {})
         self._known[line["account"]].add(sent.id)
-        self._put(number, line | {"id": sent.id, "posted": str(sent.posted)})
+        now = {"id": sent.id, "date": str(sent.day), "posted": str(sent.posted)}
+        self._put(number, line | now)
 
     def became(
         self, sent: Sent, entry: str | None, written: str | None, *, apart: bool = False
@@ -217,20 +233,23 @@ def _repeated(text: str) -> Counter[tuple[object, ...]]:
 
     ids: Counter[tuple[object, ...]] = Counter()
     # After connecting again, the same one may have another id.
-    alike: defaultdict[tuple[object, ...], Counter[str]] = defaultdict(Counter)
-    entries: defaultdict[tuple[object, ...], set[str]] = defaultdict(set)
+    alike: defaultdict[tuple[object, ...], list[Sent]] = defaultdict(list)
     for number, line in enumerate(lines):
         if "id" not in line or (sent := _sent(number, line)) is None:
             continue
         names = names_of.get(sent.account, frozenset({sent.account}))
         ids[names, sent.id] += 1
         if sent.entry:
-            what = (names, sent.asset, sent.amount, sent.day, sent.posted)
-            alike[what][sent.account] += 1
-            entries[what].add(sent.entry)
-    # The bank itself may have sent several that are alike.
-    more = {what: len(entries[what]) - max(sent.values()) for what, sent in alike.items()}
-    return ids - Counter(dict.fromkeys(ids, 1)) + Counter(more)
+            alike[names, sent.facts].append(sent)
+    more: Counter[tuple[object, ...]] = Counter()
+    for what, same in alike.items():
+        days = {sent.day for sent in same} if all(sent.is_day_known for sent in same) else {None}
+        for day in days:
+            of_day = [sent for sent in same if day in (None, sent.day)]
+            # The bank itself may have sent several that are alike.
+            from_one = max(Counter(sent.account for sent in of_day).values())
+            more[what] += max(len({sent.entry for sent in of_day}) - from_one, 0)
+    return ids - Counter(dict.fromkeys(ids, 1)) + more
 
 
 def fingerprint(text: str, account_id: str) -> str:

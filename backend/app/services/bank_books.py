@@ -480,13 +480,14 @@ class _Work:
         earlier_like: defaultdict[tuple[object, ...], list[Sent]] = defaultdict(list)
         for line in earlier:
             if line.id not in sent_ids:
-                earlier_like[_what(line)].append(line)
+                earlier_like[line.facts].append(line)
         # What's there, as how far off it is, which line it's for, and what tells it from others.
         fitting: list[tuple[timedelta, int, tuple[str, str]]] = [
             # Two purchases alike are common, so for one from a bank all of it has to be the same.
-            (timedelta(0), sent.number, ("line", str(line.number)))
+            (abs(sent.day - line.day), sent.number, ("line", str(line.number)))
             for sent, _ in added
-            for line in earlier_like[_what(sent)]
+            for line in earlier_like[sent.facts]
+            if sent.may_be(line)
         ]
         entry_of = {("line", str(line.number)): line.entry for line in earlier}
         named = {line.entry for line in earlier} | {
@@ -516,7 +517,7 @@ class _Work:
         sent_as = {sent.number: sent for sent, _ in added}
         found: set[int] = set()
         used: set[tuple[str, str]] = set()
-        for _, number, what in sorted(fitting, key=lambda fit: (fit[0], fit[2][0] != "line")):
+        for _, number, what in sorted(fitting, key=lambda fit: (fit[2][0] != "line", fit[0])):
             if number not in found and what not in used:
                 # Without what was written, because it's not a sync's to change.
                 self._journal.became(sent_as[number], entry_of[what], None)
@@ -780,11 +781,6 @@ class _Work:
         """Have hledger confirm that it reads the figures as they were meant."""
         if questions := [*self._samples.values(), *self._questions]:
             confirm(self._draft, questions)
-
-
-def _what(sent: Sent) -> tuple[object, ...]:
-    """What the same transaction has in common with itself under another id."""
-    return sent.asset, sent.amount, sent.day, sent.posted
 
 
 def _signed(link: Link, at: BankAccount) -> Decimal:
