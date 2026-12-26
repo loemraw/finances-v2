@@ -29,6 +29,7 @@ from .journal import (
 )
 from .names import account_name, asset_name, tag_value
 from .records import Entry, Snapshot
+from .rules import Months, Rule, read_rules, set_monthly
 
 _PRICES = "prices.journal"
 # What the banks sent, as comments. Only books that a bank fills have it.
@@ -252,6 +253,14 @@ class Draft:
                 document.replace(index, f"{line}  ;{comment}" if comment else line)
                 return
         self._append(_PRICES, line, blank_line=False)
+
+    def rules(self) -> list[Rule]:
+        """The `~` rules, which say what a month should come to."""
+        return read_rules(self._documents)
+
+    def set_monthly(self, account: str, months: Months, target: tuple[Decimal, str] | None) -> None:
+        """Set what one month should come to, or all from one on. See `rules.set_monthly`."""
+        set_monthly(self._documents, self._editable, account, months, target, self.amount)
 
     def amount(self, number: Decimal, symbol: str) -> str:
         """An amount as hledger reads it: some assets are declared with a decimal comma."""

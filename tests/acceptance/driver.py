@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 from collections.abc import Mapping
@@ -92,8 +93,10 @@ class Folder:
     def head(self) -> str:
         return _run("git", "-C", str(self.path), "rev-parse", "HEAD").strip()
 
-    def hledger(self, *args: str) -> str:
-        return _run(self.program, "-n", "-f", str(self.path / "main.journal"), *args)
+    def hledger(self, *args: str, time_zone: str | None = None) -> str:
+        """Ask hledger, as if in this time zone. Without one it's that of this machine."""
+        command = (self.program, "-n", "-f", str(self.path / "main.journal"), *args)
+        return _run(*command, time_zone=time_zone)
 
     def check(self) -> None:
         self.hledger("check", "commodities", "accounts")
@@ -118,6 +121,10 @@ class Folder:
             *query,
         )
         return _amounts(json.loads(report)[1])
+
+    def added_up(self, *args: str) -> Amounts:
+        """The total of a balance report with these options and this query."""
+        return _amounts(json.loads(self.hledger("balance", "-O", "json", *args))[1])
 
     def balance(self, account: str) -> Amounts:
         return self.balances().get(account, {})
@@ -317,7 +324,10 @@ def _amounts(raw: list[dict[str, Any]]) -> Amounts:
     return found
 
 
-def _run(*command: str) -> str:
-    result = subprocess.run(command, check=False, capture_output=True, text=True)
+def _run(*command: str, time_zone: str | None = None) -> str:
+    env = {**os.environ, "TZ": time_zone} if time_zone else None
+    result = subprocess.run(
+        command, check=False, capture_output=True, text=True, env=env
+    )
     assert result.returncode == 0, f"{command}: {result.stderr}"
     return result.stdout

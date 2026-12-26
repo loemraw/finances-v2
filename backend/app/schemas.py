@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from .money import canonicalize_quantity, canonicalize_rate
-from .validation import normalize_iso_date
+from .validation import MONTH_RE, normalize_iso_date
 
 
 class Kind(StrEnum):
@@ -33,6 +33,12 @@ class Kind(StrEnum):
 
 def _day(raw: object) -> str:
     return normalize_iso_date(raw, field="The date")
+
+
+def _month(raw: object) -> str:
+    if not isinstance(raw, str) or not MONTH_RE.fullmatch(raw):
+        raise ValueError("The month must be one like 2026-12")
+    return raw
 
 
 def _price(raw: str) -> str:
@@ -54,6 +60,7 @@ Trimmed = AfterValidator(lambda text: text.strip(" "))
 Text = Annotated[str, StringConstraints(max_length=120), Trimmed]
 Note = Annotated[str, StringConstraints(max_length=500), Trimmed]
 Day = Annotated[date, BeforeValidator(_day)]
+Month = Annotated[str, BeforeValidator(_month)]
 WrittenOut = AfterValidator(_written_out)
 Quantity = Annotated[str, WrittenOut, AfterValidator(canonicalize_quantity)]
 Amount = Annotated[str, WrittenOut, AfterValidator(_amount)]
@@ -136,6 +143,7 @@ class AccountOut(BaseModel):
     last4: str | None
     kind: Kind
     everyday: bool
+    budget_under: str | None
     closed: str | None
     updated: str | None
     total: TotalOut
@@ -179,12 +187,13 @@ class AccountCreateIn(_Input):
 
 
 class AccountUpdateIn(_Input):
-    """Only what's given changes. A null takes the bank, the digits or the closing day away."""
+    """Only what's given changes. A null takes away what can be left out, such as the bank."""
 
     name: Text | None = None
     bank: Text | None = None
     last4: Annotated[str, StringConstraints(max_length=16), Trimmed] | None = None
     everyday: bool | None = None
+    budget_under: str | None = None
     closed: Day | None = None
 
 
@@ -391,6 +400,54 @@ class CategoryOut(BaseModel):
 
 class CategoriesOut(BaseModel):
     categories: list[CategoryOut]
+
+
+# The budget. Money out is negative, and money in is positive.
+
+
+class TargetOut(BaseModel):
+    amount: AmountOut
+    value: TotalOut
+    left: TotalOut
+    only_month: bool
+    by_hand: bool
+
+
+class PartOut(BaseModel):
+    id: str
+    actual: TotalOut
+
+
+class LineOut(BaseModel):
+    id: str
+    direction: Literal["in", "out"]
+    actual: TotalOut
+    target: TargetOut | None
+    parts: list[PartOut]
+    query: str
+
+
+class BudgetOut(BaseModel):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    month: str
+    money_in: TotalOut = Field(alias="in")
+    money_out: TotalOut = Field(alias="out")
+    left: TotalOut
+    unexplained: TotalOut
+    unexplained_query: str
+    not_shown: TotalOut | None
+    lines: list[LineOut]
+    targetable: list[str]
+
+
+class TargetIn(_Input):
+    """The amount is in the target's asset, or in the main one if there's no target yet."""
+
+    id: str
+    month: Month
+    amount: Quantity | None
+    only_month: bool
 
 
 # History

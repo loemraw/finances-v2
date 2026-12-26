@@ -37,6 +37,7 @@ export interface Account {
 	everyday: boolean;
 	closed: string | null;
 	updated: string | null;
+	budget_under: string | null;
 	total: Total;
 	holdings: Holding[];
 	bank_says: BankSays | null;
@@ -75,6 +76,8 @@ interface AccountFields {
 	kind: Kind;
 	everyday: boolean;
 	closed: string | null;
+	/** The category it is shown under in the budget, if it isn't on its own line. */
+	budget_under: string | null;
 }
 
 export class StoredAccount implements AccountFields {
@@ -84,6 +87,7 @@ export class StoredAccount implements AccountFields {
 	kind: Kind = 'checking';
 	everyday = true;
 	closed: string | null = null;
+	budget_under: string | null = null;
 	entries: StoredEntry[] = [];
 
 	constructor(fields: Partial<AccountFields>, entries: StoredEntry[] = []) {
@@ -596,10 +600,11 @@ export class FakeBackend {
 			'PATCH',
 			/^\/api\/account$/,
 			(query, body) => {
-				only(body, ['name', 'bank', 'last4', 'everyday', 'closed']);
+				only(body, ['name', 'bank', 'last4', 'everyday', 'closed', 'budget_under']);
 				const account = this.account(query);
-				const { name, bank, last4, kind, everyday, closed } = account;
-				const changed = new StoredAccount({ name, bank, last4, kind, everyday, closed });
+				const { name, bank, last4, kind, everyday, closed, budget_under } = account;
+				const kept = { name, bank, last4, kind, everyday, closed, budget_under };
+				const changed = new StoredAccount(kept);
 				if ('name' in body) changed.name = storable(required(body, 'name'), 'name')!;
 				if ('bank' in body) changed.bank = storable(text(body, 'bank'), 'bank');
 				if ('last4' in body) changed.last4 = storable(text(body, 'last4'), 'last4');
@@ -609,6 +614,13 @@ export class FakeBackend {
 						throw new Refusal(422, 'everyday must be true or false');
 					}
 					changed.everyday = body.everyday;
+				}
+				if ('budget_under' in body) changed.budget_under = text(body, 'budget_under');
+				if (
+					body.budget_under &&
+					(changed.everyday || !/^(Income|Expenses):/.test(changed.budget_under!))
+				) {
+					throw new Refusal(422, `${changed.name} can't be shown there`);
 				}
 				this.expectFree(changed, account);
 				return this.write(`Change ${account.name}`, () => {
@@ -865,14 +877,14 @@ export class FakeBackend {
 	}
 
 	private out(account: StoredAccount): Account {
-		const { id, name, bank, last4, kind, everyday, closed } = account;
+		const { id, name, bank, last4, kind, everyday, closed, budget_under } = account;
 		const holdings = this.holdings(account);
 		const dates = [
 			...account.entries.map((entry) => entry.date).filter((date) => date <= today()),
 			...holdings.flatMap((holding) => holding.price_date ?? [])
 		];
 		return {
-			...{ id, name, bank, last4, kind, everyday, closed, holdings },
+			...{ id, name, bank, last4, kind, everyday, closed, budget_under, holdings },
 			updated: dates.sort(compare).at(-1) ?? null,
 			total: this.total(holdings),
 			bank_says: this.bankSays(account),

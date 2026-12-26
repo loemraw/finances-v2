@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..books import Books
 from ..schemas import ChangeOut, HistoryOut
 from .bank_journal import refuse_twice
+from .budget import refuse_added_up_targets
 
 
 def read_history(books: Books, *, before: str | None, limit: int) -> HistoryOut:
@@ -28,4 +29,4 @@ def read_history(books: Books, *, before: str | None, limit: int) -> HistoryOut:
 
 
 def undo_change(books: Books, change_id: str) -> None:
-    books.undo(change_id, check_bank=refuse_twice)
+    books.undo(change_id, judge=refuse_added_up_targets, check_bank=refuse_twice)

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import CodeBlock from './CodeBlock.svelte';
+	import Words from './Words.svelte';
 
 	/** Why something failed: a sentence, or hledger's message with its own lines. */
 	let { reason }: { reason: string } = $props();
@@ -9,5 +10,5 @@
 	<!-- It marks places in the lines above, so those never wrap. -->
 	<CodeBlock text={reason} label="hledger's message" />
 {:else}
-	<p>{reason}</p>
+	<p><Words text={reason} /></p>
 {/if}

@@ -13,6 +13,7 @@ from ..schemas import (
     AccountUpdateIn,
     BankAccountsIn,
     BookOut,
+    BudgetOut,
     CategoriesOut,
     ConnectionOut,
     ConnectionsOut,
@@ -28,6 +29,7 @@ from ..schemas import (
     RegisterOut,
     ReviewAllIn,
     SyncOut,
+    TargetIn,
     TokenIn,
     TransactionCreateIn,
     TransactionOut,
@@ -37,6 +39,7 @@ from ..schemas import (
 from ..services import (
     accounts,
     bank_moves,
+    budget,
     history,
     overview,
     register,
@@ -148,6 +151,22 @@ def take_apart(books: OpenBooks, entry_id: str) -> Response:
 @router.get("/categories", tags=["transactions"])
 def list_categories(books: OpenBooks) -> CategoriesOut:
     return transactions.read_categories(books)
+
+
+@router.get("/budget", tags=["budget"])
+def get_budget(
+    books: OpenBooks,
+    month: Annotated[
+        str | None, Query(description="Such as 2026-12. This month if left out")
+    ] = None,
+) -> BudgetOut:
+    return budget.read_budget(books, month)
+
+
+@router.put("/budget/target", status_code=status.HTTP_204_NO_CONTENT, tags=["budget"])
+def put_target(books: OpenBooks, body: TargetIn) -> Response:
+    budget.set_target(books, body)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/entries/{entry_id}", tags=["entries"])

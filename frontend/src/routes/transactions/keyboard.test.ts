@@ -214,7 +214,7 @@ describe('where the focus goes', () => {
 		await waitFor(() => expect(picker(MARKET)).toHaveFocus());
 	});
 
-	it('does not get lost when the next one is a split, which has no picker', async () => {
+	it('goes to the button of the next one if it has no picker, as with a split', async () => {
 		addBooks();
 		transactions.add(
 			[
@@ -228,9 +228,7 @@ describe('where the focus goes', () => {
 		await save(() => choose(picker(WHOLE_FOODS), 'Household'));
 
 		await waitFor(() => expect(listed()).toEqual([HARDWARE, 'Big Store, Nov 20', MARKET]));
-		// The split has something to press, and the one after it has the next picker.
-		const next = [row('Big Store, Nov 20'), row(MARKET)];
-		await waitFor(() => expect(next.some(hasFocus)).toBe(true));
+		await waitFor(() => expect(markIn('Big Store, Nov 20')).toHaveFocus());
 	});
 
 	it('does not get lost after the last one in "To review"', async () => {

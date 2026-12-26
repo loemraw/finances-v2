@@ -224,11 +224,11 @@
 	});
 </script>
 
-<section class="ui-stack" aria-label="Details of {title}" bind:this={section}>
+<section class="ui-stack" aria-label="Details of {title}" tabindex="-1" bind:this={section}>
 	<KeyValueList items={facts} />
 
 	{#if loadError !== null}
-		<LoadProblem reason={loadError} onretry={load} />
+		<LoadProblem reason={loadError} onretry={load} findLoaded={() => section} />
 	{:else if entry !== null}
 		{#if entry.recognized_move}
 			<div class="ui-form__actions">
