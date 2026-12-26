@@ -24,6 +24,9 @@
 		--color-positive: #006837;
 		--color-danger: #b12a17;
 		--color-warning: #7a4900;
+		--color-code-teal: #00605c;
+		--color-code-brown: #6b4a00;
+		--color-code-purple: #6b2d86;
 
 		/* Typography */
 		--font-sans:
@@ -140,6 +143,25 @@
 		--field-width-short: 11.25rem;
 		--form-max-width: 30rem;
 
+		/* Editor. The colors only tell the parts of a line apart. */
+		--editor-bg: var(--field-bg);
+		--editor-ink: var(--field-ink);
+		--editor-caret: var(--color-ink);
+		--editor-border-color: var(--field-border-color);
+		--editor-font-size: var(--field-font-size);
+		--editor-max-height: 26rem;
+		--editor-padding: var(--space-2) var(--space-3);
+		--editor-label-ink: var(--color-ink-muted);
+		--editor-wrong-color: var(--color-danger);
+		--editor-date-ink: var(--color-code-teal);
+		--editor-mark-ink: var(--color-ink);
+		--editor-code-ink: var(--color-ink-muted);
+		--editor-payee-ink: var(--color-ink);
+		--editor-note-ink: var(--color-code-brown);
+		--editor-account-ink: var(--color-accent);
+		--editor-amount-ink: var(--color-code-purple);
+		--editor-comment-ink: var(--color-ink-muted);
+
 		/* Table */
 		--table-bg: var(--color-surface);
 		--table-group-bg: var(--color-surface-subtle);
@@ -184,6 +206,9 @@
 			--color-positive: #5fd38d;
 			--color-danger: #ff8a80;
 			--color-warning: #f2be5c;
+			--color-code-teal: #6fd0c8;
+			--color-code-brown: #e3bd7a;
+			--color-code-purple: #d3a6ff;
 		}
 	}
 
@@ -205,5 +230,8 @@
 		--color-positive: #5fd38d;
 		--color-danger: #ff8a80;
 		--color-warning: #f2be5c;
+		--color-code-teal: #6fd0c8;
+		--color-code-brown: #e3bd7a;
+		--color-code-purple: #d3a6ff;
 	}
 }

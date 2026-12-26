@@ -563,10 +563,6 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.ui-kv-list__figure {
-		white-space: nowrap;
-	}
-
 	/* =========================================================================
 	 * Fields
 	 * ========================================================================= */
@@ -1103,12 +1099,6 @@
 			align-items: baseline;
 		}
 
-		.ui-kv-list__figure {
-			display: inline-block;
-			min-width: 16ch;
-			text-align: right;
-		}
-
 		.ui-page-back a {
 			min-height: auto;
 			padding-block: 0;
@@ -1413,6 +1403,7 @@
 	/* What was typed and what is in the books, next to each other if there's room. */
 	.ui-compare {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-4);
 	}
 
@@ -1470,6 +1461,136 @@
 		font-size: var(--text-sm);
 		overflow-wrap: normal;
 		white-space: pre;
+	}
+
+	/* The editor (`TextEditor.svelte`). What scrolls is CodeMirror's own element. */
+	.ui-editor .cm-scroller {
+		--code-bg: var(--editor-bg);
+
+		background:
+			linear-gradient(var(--code-bg), var(--code-bg)) right / var(--border-strong) 100% no-repeat
+				local,
+			linear-gradient(currentcolor, currentcolor) right / var(--border-strong) 100% no-repeat
+				var(--code-bg);
+		max-height: var(--editor-max-height);
+		overflow: auto;
+	}
+
+	.ui-editor {
+		min-width: 0;
+		background-color: var(--editor-bg);
+		color: var(--editor-ink);
+		border: var(--border-thin) solid var(--editor-border-color);
+		border-radius: var(--field-radius);
+		font-family: var(--font-mono);
+		font-size: var(--editor-font-size);
+		font-variant-numeric: tabular-nums;
+		line-height: var(--leading-base);
+	}
+
+	/* Its colors would be lost on the fill that other fields get, so this one gets a frame. */
+	.ui-editor:focus-within {
+		border-color: var(--color-ink);
+		outline: var(--border-active) solid var(--color-focus-bg);
+	}
+
+	.ui-editor__text:focus {
+		outline: none;
+	}
+
+	.ui-editor__date {
+		color: var(--editor-date-ink);
+	}
+
+	.ui-editor__mark {
+		color: var(--editor-mark-ink);
+		font-weight: var(--font-weight-bold);
+	}
+
+	.ui-editor__code {
+		color: var(--editor-code-ink);
+	}
+
+	.ui-editor__payee {
+		color: var(--editor-payee-ink);
+		font-weight: var(--font-weight-bold);
+	}
+
+	.ui-editor__note {
+		color: var(--editor-note-ink);
+	}
+
+	.ui-editor__account {
+		color: var(--editor-account-ink);
+	}
+
+	.ui-editor__amount {
+		color: var(--editor-amount-ink);
+	}
+
+	.ui-editor__comment {
+		color: var(--editor-comment-ink);
+		font-style: italic;
+	}
+
+	.ui-editor__wrong {
+		text-decoration: underline var(--border-strong) var(--editor-wrong-color);
+		text-underline-offset: 0.2em;
+	}
+
+	.ui-editor__label {
+		margin-left: 3ch;
+		color: var(--editor-label-ink);
+		font-family: var(--font-sans);
+		font-size: var(--text-sm);
+		user-select: none;
+	}
+
+	.ui-editor__label[data-hidden='true'] {
+		visibility: hidden;
+	}
+
+	/* Below its line on a phone, where it stays in view when the text is scrolled sideways. */
+	@media (max-width: 767.98px) {
+		.ui-editor__label {
+			position: sticky;
+			left: var(--space-6);
+			display: block;
+			width: max-content;
+			max-width: calc(100vw - var(--space-10) * 2);
+			margin-left: var(--space-4);
+			padding-bottom: var(--space-1);
+			line-height: var(--leading-tight);
+			white-space: normal;
+		}
+
+		/* CodeMirror ends a line with one after a label. Here it would be a line of its own. */
+		.ui-editor__label + br {
+			display: none;
+		}
+	}
+
+	/* For screen readers only. */
+	.ui-editor__labels {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.ui-editor__problem {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--space-1);
+		padding-left: var(--space-3);
+		border-left: var(--border-active) solid var(--editor-wrong-color);
+		font-size: var(--text-sm);
+	}
+
+	.ui-editor__problem .ui-code {
+		--code-bg: var(--panel-bg);
 	}
 
 	.ui-code:focus-visible {

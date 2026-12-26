@@ -8,11 +8,10 @@
 		LoadProblem,
 		Notice,
 		Reason,
-		SavingNote,
-		TextField
+		SavingNote
 	} from '$lib/ui';
+	import Composer from './composer/Composer.svelte';
 	import {
-		describeParts,
 		loadEntry,
 		outcomeOf,
 		readFailure,
@@ -52,6 +51,8 @@
 	let loadError = $state<string | null>(null);
 	/** It has changed since it was opened, so what's in the books is shown next to what's typed. */
 	let isBehind = $state(false);
+	/** The text that the last save refused, so that it isn't said twice what's wrong with it. */
+	let refused = $state<string | null>(null);
 	let isConfirming = $state(false);
 	let busy = $state<'saving' | 'deleting' | null>(null);
 	let section: HTMLElement | undefined = $state();
@@ -59,13 +60,11 @@
 
 	const title = $derived(titleOf(transaction));
 	const facts = $derived([
-		...describeParts(transaction, names),
 		...(transaction.note ? [{ term: 'Note', value: transaction.note }] : []),
 		...(entry
 			? [{ term: 'Where it came from', value: `${entry.file}, line ${entry.line}`, mono: true }]
 			: [])
 	]);
-	const lines = $derived(Math.min(Math.max(text.split('\n').length + 1, 4), 16));
 
 	async function load() {
 		try {
@@ -111,6 +110,7 @@
 
 	async function explain(err: unknown, done: string) {
 		const failure = readFailure(err);
+		refused = text;
 		tellFailure(isGone, { title, done }, failure, ({ what, reason }) => {
 			problem = failure.isUnclear ? `${what} ${reason}` : reason;
 		});
@@ -137,8 +137,10 @@
 		}
 	}
 
-	async function save(event: SubmitEvent) {
-		event.preventDefault();
+	async function save() {
+		if (disabled) {
+			return;
+		}
 		const typed = text;
 		await run('saving', 'saved', async (expected) => {
 			await unwrap(
@@ -197,9 +199,16 @@
 	{#if loadError !== null}
 		<LoadProblem reason={loadError} onretry={load} />
 	{:else if entry !== null}
-		<form class="ui-stack" novalidate onsubmit={save}>
+		<form
+			class="ui-stack"
+			novalidate
+			onsubmit={(event) => {
+				event.preventDefault();
+				void save();
+			}}
+		>
 			<div class={isBehind ? 'ui-compare' : undefined}>
-				<TextField label="hledger text" mono multiline rows={lines} bind:value={text} />
+				<Composer bind:text {names} quiet={problem !== null && text === refused} onsubmit={save} />
 				{#if isBehind}
 					<div class="ui-field">
 						<p class="ui-field__label">In the books now</p>

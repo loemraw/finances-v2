@@ -2,7 +2,7 @@ import { api, ApiError, isUnanswered, reasonFor, unwrap, type Schemas } from '$l
 import { loadProblem, type Book, type Fetch } from '$lib/books/book';
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import { parseQuantity } from '$lib/input';
-import type { KeyValueItem, SelectGroup } from '$lib/ui';
+import type { SelectGroup } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
 import { withBook, type Failed, type Ready } from '../accounts/pages';
 import type { Outcome } from './shown';
@@ -10,6 +10,7 @@ import type { Outcome } from './shown';
 export type Transaction = Schemas['TransactionOut'];
 export type Transactions = Schemas['TransactionsOut'];
 export type Entry = Schemas['EntryOut'];
+export type Reading = Schemas['ReadingOut'];
 type Amount = Schemas['AmountOut'];
 
 /** The search for everything to review. */
@@ -21,10 +22,16 @@ export const HELP_ADDRESS = 'https://hledger.org/hledger.html#queries';
 const PAGE = 100;
 const MOST = 1000;
 
-/** What the rows and the pickers need to say what things are called. */
+/** What an own account is called, and what it is. */
+export interface OwnAccount extends Pick<Account, 'name' | 'bank' | 'kind'> {
+	/** Its name, with the bank if another account has the same name. */
+	title: string;
+}
+
+/** What the rows, the pickers and the labels need to say what things are called. */
 export interface Names {
-	/** Of own accounts, by id. */
-	accounts: Map<string, string>;
+	/** By id. */
+	accounts: Map<string, OwnAccount>;
 	categories: string[];
 }
 
@@ -121,16 +128,29 @@ export async function loadEntry(id: string): Promise<Entry> {
 	return unwrap(api.GET('/api/entries/{entry_id}', { params: { path: { entry_id: id } } }));
 }
 
+/** How hledger reads a text that isn't saved. */
+export async function readUnsaved(text: string, signal: AbortSignal): Promise<Reading> {
+	try {
+		return await unwrap(api.POST('/api/entries/read', { body: { text }, signal }));
+	} catch (err) {
+		if (err instanceof ApiError && err.status === 422) {
+			// It isn't a single transaction, so hledger isn't even asked.
+			return { review: null, parts: [], problem: { message: err.message, line: null } };
+		}
+		throw err;
+	}
+}
+
 /** Accounts by their name, with the bank if another one has the same. */
-function nameAccounts(accounts: Account[]): Map<string, string> {
+function nameAccounts(accounts: Account[]): Names['accounts'] {
 	const seen = new Map<string, number>();
 	for (const { name } of accounts) {
 		seen.set(name.toLowerCase(), (seen.get(name.toLowerCase()) ?? 0) + 1);
 	}
 	return new Map(
-		accounts.map(({ id, name, bank }) => {
+		accounts.map(({ id, name, bank, kind }) => {
 			const isShared = (seen.get(name.toLowerCase()) ?? 0) > 1;
-			return [id, isShared && bank ? `${bank} ${name}` : name];
+			return [id, { name, bank, kind, title: isShared && bank ? `${bank} ${name}` : name }];
 		})
 	);
 }
@@ -138,7 +158,7 @@ function nameAccounts(accounts: Account[]): Map<string, string> {
 /** What people call an own account or a category: "Checking", or "Food: Groceries". */
 export function nameOf(id: string, names: Names): string {
 	return (
-		names.accounts.get(id) ??
+		names.accounts.get(id)?.title ??
 		id.replace(/^(?:Income|Expenses|Assets|Liabilities):/, '').replaceAll(':', ': ')
 	);
 }
@@ -217,17 +237,7 @@ export function describeChange({ kind, change, postings }: Transaction): string[
 	return change.map(({ quantity, asset }) => formatChange(quantity, asset));
 }
 
-const write = ({ quantity, asset }: Amount) => `${formatQuantity(quantity, asset)} ${asset}`;
-
-/** Every part with its exact amount, and what was paid for it. */
-export function describeParts({ postings }: Transaction, names: Names): KeyValueItem[] {
-	return postings.map(({ account, amount, cost, note }) => ({
-		term: nameOf(account, names),
-		figure: write(amount),
-		value: [cost && `for ${write(cost)}`, note && `(${note})`].filter(Boolean).join(' '),
-		mono: true
-	}));
-}
+export const write = ({ quantity, asset }: Amount) => `${formatQuantity(quantity, asset)} ${asset}`;
 
 export interface Failure {
 	reason: string;

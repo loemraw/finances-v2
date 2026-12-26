@@ -9,7 +9,7 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 - **Zero animations or transitions:** Instant, deterministic state changes (`transition: none`, no `@keyframes`).
 - **Zero drop shadows:** Flat surfaces separated by `1px` hairlines and `2px`–`3px` structural/active rules.
 - **Sharp utilitarian corners:** Square panels/notices (`0px`) and barely softened controls (`2px`).
-- **GOV.UK-style focus indicator:** High-contrast black-on-yellow fill with a solid `2px` outline on keyboard `:focus-visible`, clearly visible in both light and dark modes.
+- **GOV.UK-style focus indicator:** High-contrast black-on-yellow fill with a solid `2px` outline on keyboard `:focus-visible`, clearly visible in both light and dark modes. The text editor gets a yellow frame instead of the fill, on which its colors would be lost.
 - **System typography only:** Native sans-serif for UI/prose and native monospace with `tabular-nums` for figures and for text from the books' files. Zero external webfonts or icon packs.
 - **WCAG AA contrast everywhere:** Every text/surface pair meets `>= 4.5:1` (`>= 3:1` large text) in both light ("Warm Paper") and dark ("Warm Charcoal") palettes.
 
@@ -20,6 +20,7 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 - **Buttons and links:** Buttons are always boxed, and underlined text is always a link. There are no exceptions, not even for small actions such as "Delete".
 - **Tables:** Full columns on desktop. On mobile each row folds into two lines, with secondary columns under the name, instead of scrolling sideways (`data-fold` in `Table.svelte`). Rows with a picker, as on Transactions, take a third line for it, and a fourth if there are two buttons.
 - **hledger's messages and text from the books:** Never wrapped, because messages mark places in the lines above, and an amount belongs next to its account. The block scrolls sideways by itself, also with the keyboard, and a rule at its right edge says that there's more (`CodeBlock.svelte`, and `Reason.svelte` for every error).
+- **Text someone edits:** hledger text has an editor (`TextEditor.svelte`), in which each part of a line has a color of its own. The colors carry no meaning. What a line means is said by a quiet label at its end, or below it on a phone, in the words of the rest of the app. A label is hidden from the moment that it may be wrong until it's right again, and it keeps its place, so that nothing moves.
 - **What was saved:** The Transactions list says so at the bottom of the window, so that it's seen anywhere in a long list and moves no row.
 - **Skip link:** First focusable control jumps to `<main id="main-content">`, rendering as a full-width top focus bar above the header when focused. Programmatic `tabindex="-1"` landmark targets suppress click outlines.
 
@@ -38,4 +39,5 @@ Rules for adding or changing UI primitives:
 1. Keep base component styling in `patterns.css` inside `@layer components`—do not use Svelte scoped `<style>` blocks, so custom CSS never fights hashed selectors.
 2. Label every component and sub-part with stable semantic `.ui-*` classes and `data-ui` / `data-*` state attributes, and accept an optional `class` prop.
 3. Reference CSS custom properties only; never hardcode hex colors outside `src/lib/design/` or use inline `style=` attributes (enforced by `frontend/eslint.config.js` and `tests/unit/test_layering.py`).
-4. Lists of choices use the browser's own picker through `SelectField` (with `onchoose` if a choice saves at once, so that going through them with the keyboard saves nothing), never a `datalist` or a custom list, so controls don't mix native and non-native looks. Groups in a list are its `optgroup`s.
+4. CodeMirror brings a stylesheet of its own, outside of every layer, which `patterns.css` can't override. What has to differ from it is in the `LOOK` of `src/lib/ui/editor.ts`, with custom properties only. The rest of the editor's look is in `patterns.css` like everything else.
+5. Lists of choices use the browser's own picker through `SelectField` (with `onchoose` if a choice saves at once, so that going through them with the keyboard saves nothing), never a `datalist` or a custom list, so controls don't mix native and non-native looks. Groups in a list are its `optgroup`s.
