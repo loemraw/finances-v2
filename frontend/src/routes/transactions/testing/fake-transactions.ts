@@ -38,6 +38,8 @@ export interface Transaction {
 	date: string;
 	payee: string;
 	note: string | null;
+	/** As it is in the books. */
+	text: string;
 	review: 'to_review' | 'reviewed' | null;
 	upcoming: boolean;
 	kind: 'spending' | 'income' | 'move' | 'trade' | 'other';
@@ -56,8 +58,8 @@ interface Stored {
 export const BAD_DATE = 'hledger: Error: This query is invalid: date:nonsense. Expected a date.';
 /** What hledger says about a text that doesn't add up. */
 export const UNBALANCED = 'This transaction is unbalanced.';
-/** What is said when something else needs a look than what the page showed. */
-export const COUNT_IS_OFF = 'There is something new to review.';
+/** What is said when something else needs a look than what the list showed. */
+export const LIST_CHANGED = 'What there is to review changed since you opened it.';
 
 const isOwn = (account: string) => /^(Assets|Liabilities):/.test(account);
 const isCategory = (account: string) => /^(Income|Expenses):/.test(account);
@@ -130,7 +132,7 @@ function read({ id, text: whole }: Stored): Transaction {
 	const change = sum(own.map(({ amount }) => amount));
 	const names = unique(postings.map(({ account }) => account));
 	return {
-		...{ id, date, payee, change, postings },
+		...{ id, date, payee, text: whole, change, postings },
 		note: note.join('|') || null,
 		review: mark === '!' ? 'to_review' : mark === '*' ? 'reviewed' : null,
 		upcoming: date > today(),
@@ -145,6 +147,8 @@ export class FakeTransactions {
 	private stored: Stored[] = [];
 	/** Every category in `accounts.journal`. */
 	private declared = new Set<string>();
+	/** Everything there was to review in some list. Its version is its place here. */
+	private versions: string[] = [];
 	private lastId = 0;
 
 	constructor(private readonly backend: FakeBackend) {
@@ -245,11 +249,27 @@ export class FakeTransactions {
 
 	private list(query: URLSearchParams): Answer {
 		only(Object.fromEntries(query), ['q', 'before', 'limit']);
+		if (Number(query.get('limit') ?? 1) > 1000) throw new Refusal(422, 'limit is too high');
 		const found = this.search(query.get('q') ?? '');
 		const { page, next } = this.backend.page(found, query, 100);
 		const count = (some: Transaction[]) => some.filter((t) => t.review === 'to_review').length;
 		const counts = { to_review: count(this.all), to_review_found: count(found) };
-		return { status: 200, body: { transactions: page, next, ...counts } };
+		const version = this.versionOf(query.get('q') ?? '');
+		return {
+			status: 200,
+			body: { transactions: page, next, ...counts, to_review_version: version }
+		};
+	}
+
+	/** Another one as soon as a search finds others to review, or one of them has another text. */
+	versionOf(q: string): string {
+		const found = JSON.stringify(this.toReview(q).map(({ id, text }) => [id, text]));
+		if (!this.versions.includes(found)) this.versions.push(found);
+		return `version-${this.versions.indexOf(found)}`;
+	}
+
+	private toReview(q: string): Transaction[] {
+		return this.search(q).filter(({ review }) => review === 'to_review');
 	}
 
 	private categories() {
@@ -333,11 +353,10 @@ export class FakeTransactions {
 	}
 
 	private markAll(body: Body): Answer {
-		only(body, ['q', 'count']);
-		const found = this.search(typeof body.q === 'string' ? body.q : '').filter(
-			({ review }) => review === 'to_review'
-		);
-		if (body.count !== found.length) throw new Refusal(409, COUNT_IS_OFF);
+		only(body, ['q', 'version']);
+		if (typeof body.q !== 'string') throw new Refusal(422, 'q must be given');
+		if (body.version !== this.versionOf(body.q)) throw new Refusal(409, LIST_CHANGED);
+		const found = this.toReview(body.q);
 		return this.backend.write(`Mark ${found.length} as reviewed`, () => {
 			for (const { id } of found) this.edit(id, this.textOf(id).replace(' ! ', ' * '));
 			return { status: 204 };
