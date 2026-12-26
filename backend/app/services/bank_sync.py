@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
+from decimal import localcontext
 
 from ..books import Books, Draft
 from ..config import Settings
@@ -21,7 +22,7 @@ from ..schemas import (
 )
 from . import simplefin
 from .bank_answers import Answer
-from .bank_books import Choice, Counts, bring_in, try_out
+from .bank_books import Choice, Counts, bring_in, find_refused, try_out
 from .connections import Connection, Connections, Kept, KeptAccount, Problem
 from .errors import (
     ConflictError,
@@ -31,6 +32,9 @@ from .errors import (
     ServiceUnavailableError,
 )
 from .overview import BanksSaid
+
+# More than any sum of what a bank says has.
+_DIGITS = 100
 
 # What accounts.journal says about each account.
 type TagsOf = Mapping[str, Mapping[str, str]]
@@ -123,12 +127,25 @@ class Banks:
         else:
             accounts = {f"{prefix}{key}": account for key, account in answer.accounts.items()}
 
-            def work(draft: Draft) -> tuple[Counts, TagsOf]:
-                counts = bring_in(draft, prefix, accounts, starts, since, choices)
+            def work(draft: Draft, some: Collection[str] = accounts) -> tuple[Counts, TagsOf]:
+                taken = {reference: accounts[reference] for reference in some}
+                with localcontext(prec=_DIGITS):
+                    counts = bring_in(draft, prefix, taken, starts, since, choices)
                 return counts, draft.accounts()
 
-            # Nobody's own save has to wait for all of a sync.
-            counts, tags_of = books.prepare_and_write("Sync SimpleFIN", work)
+            try:
+                # Nobody's own save has to wait for all of a sync.
+                counts, tags_of = books.prepare_and_write("Sync SimpleFIN", work)
+            except Exception as exc:
+                if isinstance(exc, DomainError) and not isinstance(exc, DomainValidationError):
+                    raise
+                # One account mustn't keep the others from coming in.
+                refused = find_refused(books, [ref for ref in starts if ref in accounts], work)
+                if not refused:
+                    raise
+                for reference, reason in refused.items():
+                    accounts.pop(reference).problem = reason
+                counts, tags_of = books.prepare_and_write("Sync SimpleFIN", work)
             _remember(connection, answer)
             if answer.problem is None or answer.problem.url is None:
                 connection.kept.synced = datetime.now(UTC)
@@ -202,7 +219,7 @@ def _choice(connection: Connection, asked: BankAccountIn) -> Choice:
     account = connection.kept.accounts.get(asked.id)
     if account is None or not account.is_listed:
         raise NotFoundError("The bank doesn't have this account. Load the page again.")
-    if not simplefin.can_be_here(account):
+    if account.balance is None or not simplefin.can_be_here(account.asset):
         reason = account.problem.message if account.problem else "It can't be brought in."
         raise DomainValidationError(f"{account.name}: {reason}")
     return Choice(
@@ -231,10 +248,25 @@ def _remember(connection: Connection, answer: Answer) -> None:
         )
         for key, account in answer.accounts.items()
     }
-    for key, problem in answer.missing.items():
-        if key in before:
-            gone = {"problem": problem, "is_listed": False}
-            kept.accounts[key] = before[key].model_copy(update=gone)
+    for key, unreadable in answer.unreadable.items():
+        last = before.get(key)
+        if last and last.balance is not None:
+            now = {"problem": unreadable.problem, "is_listed": True}
+            kept.accounts[key] = last.model_copy(update=now)
+        else:
+            kept.accounts[key] = KeptAccount(
+                name=unreadable.name,
+                bank=unreadable.bank,
+                asset=unreadable.asset,
+                balance=None,
+                day=None,
+                holdings=0,
+                problem=unreadable.problem,
+            )
+    for key, last in before.items():
+        if gone := answer.missing.get(key):
+            now = {"problem": gone, "is_listed": False}
+            kept.accounts[key] = last.model_copy(update=now)
 
 
 def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
@@ -243,13 +275,16 @@ def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
     for key, account in kept.accounts.items():
         name = here.get(f"{_prefix(connection_id)}{key}")
         is_turned = name is not None and "owed" in tags_of[name]
-        balance = -account.balance if is_turned else account.balance
+        balance = None
+        if account.balance is not None:
+            quantity = plain(-account.balance if is_turned else account.balance)
+            balance = AmountOut(asset=account.asset, quantity=quantity)
         accounts.append(
             BankAccountOut(
                 id=key,
                 name=account.name,
                 bank=account.bank,
-                balance=AmountOut(asset=account.asset, quantity=plain(balance)),
+                balance=balance,
                 balance_date=account.day,
                 holdings=account.holdings,
                 account=name,

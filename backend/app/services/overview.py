@@ -257,6 +257,7 @@ class _Questions:
         self.symbols = symbols
         self.main = main
         self.bank_says = bank_says
+        self.bank_days = {account.day for account in bank_says.values() if account.day}
         today = date.today()
         tomorrow = str(today + timedelta(days=1))
         until = ["-e", tomorrow]
@@ -270,7 +271,7 @@ class _Questions:
             "price list": ["prices", f"date:..{tomorrow}"],
             "holdings": quantities_command(symbols, today),
         }
-        for day in {account.day for account in bank_says.values()}:
+        for day in self.bank_days:
             self.commands[_on(day)] = quantities_command(symbols, date.fromisoformat(day))
         if main is not None:
             as_table = ["-E", "-N", "-O", "csv", "--layout", "bare"]
@@ -316,8 +317,7 @@ class _Reports:
             self._quantities[account] |= quantities
 
         self._bank_says = asked.bank_says
-        days_asked = {account.day for account in asked.bank_says.values()}
-        self._had_on = {day: read_quantities(said[_on(day)]) for day in days_asked}
+        self._had_on = {day: read_quantities(said[_on(day)]) for day in asked.bank_days}
 
         self._prices = {
             symbols[int(row["account"].rpartition(":")[2])]: Decimal(row["balance"])
@@ -394,7 +394,7 @@ class _Reports:
     def _bank_balance(self, identity: Identity) -> BankSaysOut | None:
         """What the bank says an account has, with its sign as in the books."""
         said = self._bank_says.get(identity.id)
-        if said is None:
+        if said is None or said.balance is None or said.day is None:
             return None
         balance = -said.balance if identity.is_owed_as_positive else said.balance
         found = [s for s in self._known if s.casefold() == said.asset.casefold()]

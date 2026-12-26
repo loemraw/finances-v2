@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import { reasonFor, type Schemas } from '$lib/api/client';
-	import { formatQuantity, formatRecentDate } from '$lib/format';
 	import { dayOf, isPastOrToday, today } from '$lib/input';
 	import { Button, focusFirstInvalid, Notice, SelectField, TextField } from '$lib/ui';
 	import AccountFields from '../accounts/AccountFields.svelte';
 	import type { Account } from '../accounts/data';
 	import { AccountChoice } from './account-choice.svelte';
+	import BankBalance from './BankBalance.svelte';
 	import { canBeHere, tellApart, type BankAccount } from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 
@@ -33,6 +33,18 @@
 	let form: HTMLFormElement | undefined = $state();
 	let bringing = $state(false);
 	let isGone = false;
+
+	$effect.pre(() => {
+		for (const at of left) {
+			const choice = choices.find((choice) => choice.at.id === at.id);
+			if (choice) {
+				choice.at = at;
+				if (!canBeHere(at)) {
+					choice.way = ''; // it has no picker any more
+				}
+			}
+		}
+	});
 
 	const id = $props.id();
 	const names = $derived(tellApart(choices.map(({ at }) => at)));
@@ -91,11 +103,7 @@
 									bind:value={choice.way}
 								/>
 							{/if}
-							<span class="ui-rows__figure">
-								{formatQuantity(at.balance.quantity, at.balance.asset)}
-								{at.balance.asset}
-								<span class="ui-rows__note">{formatRecentDate(at.balance_date)}</span>
-							</span>
+							<BankBalance {at} />
 						</div>
 						{#if at.problem}
 							<ProblemNotice problem={at.problem} />

@@ -5,7 +5,8 @@ import { needsOwed, type BankAccount } from './data';
 
 /** What to do with an account that a bank lists. Each starts by being left out. */
 export class AccountChoice {
-	readonly at: BankAccount;
+	/** What the bank last said about it, which another sync may change. */
+	at = $state.raw() as BankAccount;
 	way = $state<'' | 'new' | 'here'>('');
 	readonly draft: AccountDraft;
 	/** The id of the account that it already is. */
@@ -34,7 +35,7 @@ export class AccountChoice {
 			this.way === 'new'
 				? this.draft.kind
 				: (accounts.find(({ id }) => id === this.account)?.kind ?? '');
-		return this.way !== '' && needsOwed(kind, this.at.balance.quantity);
+		return this.way !== '' && needsOwed(kind, this.at.balance?.quantity ?? '0');
 	}
 
 	validate(accounts: Account[]): boolean {

@@ -47,8 +47,9 @@ class KeptAccount(BaseModel):
     name: str
     bank: str
     asset: str
-    balance: Decimal
-    day: str
+    # The last ones that could be read. None together, if there never were any.
+    balance: Decimal | None
+    day: str | None
     holdings: int
     problem: Problem | None = None
     # Whether the bank's last answer had it.

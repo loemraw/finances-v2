@@ -42,8 +42,19 @@ class BankAccount:
 
 
 @dataclass(frozen=True)
+class UnreadableAccount:
+    """One whose balance, or the day of it, is nonsense."""
+
+    name: str
+    bank: str
+    asset: str
+    problem: Problem
+
+
+@dataclass(frozen=True)
 class Answer:
     name: str
     accounts: Mapping[str, BankAccount]  # by the bank's ids
+    unreadable: Mapping[str, UnreadableAccount]
     missing: Mapping[str, Problem]  # accounts it had before, and why they aren't there
     problem: Problem | None

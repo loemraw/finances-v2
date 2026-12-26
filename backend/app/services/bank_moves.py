@@ -28,7 +28,7 @@ def take_apart(books: Books, entry_id: str) -> None:
             raise ConflictError("This isn't a move that a sync made out of two transactions.")
         commands = transaction_commands(draft.names().assets, entry_id)
         *answers, reviewed = draft.outputs(*commands, REVIEWED)
-        move = read_transaction(answers, entry_id)
+        move = read_transaction(answers, entry_id, text)
         # The accounts may have other names than when it came in.
         account_of = {
             (Decimal(posting.amount.quantity), posting.amount.asset): posting.account

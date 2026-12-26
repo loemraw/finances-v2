@@ -71,7 +71,10 @@ export function needsOwed(kind: Kind | '', balance: string): boolean {
 	return isDebt && balance !== '0' && !balance.startsWith('-');
 }
 
-/** Whether an account can be brought in. A bank can make a currency up, named by a web address. */
+/**
+ * Whether an account can be brought in. A bank can make a currency up, named by a web address, or
+ * give a balance that can't be read.
+ */
 export function canBeHere({ balance }: BankAccount): boolean {
-	return balance.asset !== '' && !balance.asset.includes('://');
+	return balance !== null && balance.asset !== '' && !balance.asset.includes('://');
 }

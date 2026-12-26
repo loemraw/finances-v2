@@ -8,8 +8,8 @@
 		countParts,
 		describeAccounts,
 		describeChange,
+		describeOutcome,
 		DIRECTIONS,
-		loadEntry,
 		nameOf,
 		readFailure,
 		titleOf,
@@ -66,54 +66,59 @@
 	let saving = $state(false);
 	let error = $state<string | null>(null);
 	let row: HTMLTableRowElement | undefined = $state();
-	/** The save that's running or was last. */
-	let running: Promise<void> = Promise.resolve();
+	/** The save that's running. It gives the new text of the transaction, or null if it failed. */
+	let running: Promise<string | null> | null = null;
 	/** A category is being saved, or waits for another save of this row. */
 	let isChoosing = false;
 	let isGone = false;
 
 	/** Count a save, so that nothing starts that would get in its way. */
-	async function track(save: () => Promise<void>): Promise<void> {
+	async function track<T>(save: () => Promise<T>): Promise<T> {
 		rowsSaving += 1;
 		try {
-			await save();
+			return await save();
 		} finally {
 			rowsSaving -= 1;
 		}
 	}
 
-	/** Whether it worked. If it didn't, the row says why, or what wasn't saved if it's gone. */
+	/**
+	 * Save a change to the text that someone saw when they made it. Returns the new text. If it
+	 * failed that's null, and the row says why, or the page does if the row is gone.
+	 */
 	async function change(
 		body: Omit<Schemas['TransactionUpdateIn'], 'expected'>,
+		expected: string,
 		saved: string,
-		describeFailure: () => string
-	): Promise<boolean> {
+		describeAttempt: () => string
+	): Promise<string | null> {
 		error = null;
 		saving = true;
-		let isSaved = false;
 		running = track(async () => {
+			let text: string;
 			try {
-				const { text } = await loadEntry(id);
-				await unwrap(
+				({ text } = await unwrap(
 					api.PATCH('/api/transactions/{entry_id}', {
 						params: { path: { entry_id: id } },
-						body: { expected: text, ...body }
+						body: { expected, ...body }
 					})
-				);
-				isSaved = true;
+				));
 			} catch (err) {
-				const { reason, isStale } = readFailure(err);
-				if (isStale) {
-					await onsaved('Nothing was saved.');
+				const failure = readFailure(err);
+				if (failure.isStale || failure.isUnclear) {
+					await onsaved(describeOutcome(failure), body.new_category != null);
 				}
-				tellFailure(isGone, { what: describeFailure(), reason }, (text) => (error = text));
-				return;
+				const attempt = { title, done: describeAttempt() };
+				tellFailure(isGone, attempt, failure, (reason) => (error = reason));
+				return null;
 			}
 			await onsaved(saved, body.new_category != null);
+			return text;
 		});
-		await running;
+		const text = await running;
+		running = null;
 		saving = false;
-		return isSaved;
+		return text;
 	}
 
 	async function choose(value: string) {
@@ -127,19 +132,23 @@
 			return;
 		}
 		isChoosing = true;
-		await running;
+		// What this row saves itself in the meantime is no surprise to anyone.
+		const seen = transaction.text;
+		let expected = (await running) ?? seen;
 		let wanted: string | null = null;
 		while (chosen !== null && chosen !== wanted) {
 			wanted = chosen;
-			const isSaved = await change(
+			const text = await change(
 				{ category: wanted, review: 'reviewed' },
+				expected,
 				`${title} is in ${nameOf(wanted, names)} now.`,
 				// What was chosen last, which may be after this save started.
-				() => `${title} wasn't changed to ${nameOf(chosen ?? value, names)}`
+				() => `changed to ${nameOf(chosen ?? value, names)}`
 			);
-			if (!isSaved) {
+			if (text === null) {
 				break;
 			}
+			expected = text;
 		}
 		// From here on the picker shows what's in the books.
 		chosen = null;
@@ -147,9 +156,13 @@
 	}
 
 	async function addCategory(name: string): Promise<void> {
-		const saved = `${title} is in ${nameOf(name, names)} now.`;
-		const failed = `${title} wasn't changed to ${nameOf(name, names)}`;
-		if (await change({ new_category: name, review: 'reviewed' }, saved, () => failed)) {
+		const text = await change(
+			{ new_category: name, review: 'reviewed' },
+			transaction.text,
+			`${title} is in ${nameOf(name, names)} now.`,
+			() => `changed to ${nameOf(name, names)}`
+		);
+		if (text !== null) {
 			await stopNaming();
 		}
 	}
@@ -162,8 +175,9 @@
 
 	async function markReviewed() {
 		if (!saving) {
-			const failed = `${title} wasn't marked as reviewed`;
-			await change({ review: 'reviewed' }, `${title} is marked as reviewed.`, () => failed);
+			const saved = `${title} is marked as reviewed.`;
+			const attempt = () => 'marked as reviewed';
+			await change({ review: 'reviewed' }, transaction.text, saved, attempt);
 		}
 	}
 
