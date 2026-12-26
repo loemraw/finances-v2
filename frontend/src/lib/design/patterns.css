@@ -74,8 +74,7 @@
 	code,
 	kbd,
 	pre,
-	samp,
-	.ui-mono {
+	samp {
 		font-family: var(--font-mono);
 		font-variant-numeric: tabular-nums;
 	}
@@ -522,49 +521,6 @@
 	}
 
 	/* =========================================================================
-	 * KeyValueList
-	 * ========================================================================= */
-
-	.ui-kv-list {
-		display: block;
-	}
-
-	.ui-kv-list__row {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: var(--space-1);
-		padding-block: var(--kv-padding-y);
-		border-bottom: var(--border-thin) solid var(--kv-border-color);
-	}
-
-	.ui-kv-list__row:first-child {
-		padding-top: 0;
-	}
-
-	.ui-kv-list__row:last-child {
-		padding-bottom: 0;
-		border-bottom: 0;
-	}
-
-	.ui-kv-list__term {
-		font-size: var(--text-sm);
-		font-weight: var(--font-weight-semibold);
-		color: var(--kv-term-ink);
-	}
-
-	.ui-kv-list__value {
-		font-size: var(--text-base);
-		color: var(--kv-value-ink);
-		overflow-wrap: anywhere;
-	}
-
-	.ui-kv-list__value--mono,
-	.ui-kv-list__value[data-mono='true'] {
-		font-family: var(--font-mono);
-		font-variant-numeric: tabular-nums;
-	}
-
-	/* =========================================================================
 	 * Fields
 	 * ========================================================================= */
 
@@ -1008,12 +964,6 @@
 			min-height: 2.25rem;
 		}
 
-		.ui-kv-list__row {
-			grid-template-columns: minmax(10rem, var(--kv-term-width)) minmax(0, 1fr);
-			gap: var(--space-4);
-			align-items: baseline;
-		}
-
 		.ui-page-back a {
 			min-height: auto;
 			padding-block: 0;
@@ -1209,10 +1159,6 @@
 
 	.ui-stack--sm {
 		gap: var(--space-2);
-	}
-
-	.ui-stack--lg {
-		gap: var(--space-6);
 	}
 
 	.ui-panel {
