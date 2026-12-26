@@ -48,6 +48,7 @@ NO_ACCOUNT = "There's no such account. It may have been renamed."
 Tags = Mapping[str, str]
 # What the banks last said about each account they keep, by what its `synced:` tag says.
 BanksSaid = Mapping[str, KeptAccount]
+OWED_KINDS = (Kind.CREDIT_CARD, Kind.LOAN)
 
 
 def titled(name: str, bank: str | None) -> str:
@@ -79,9 +80,14 @@ class Identity:
         return "everyday" in self.tags
 
     @property
-    def is_owed_as_positive(self) -> bool:
-        """Whether its bank gives what's owed as a positive number."""
-        return "owed" in self.tags
+    def owed(self) -> bool | None:
+        """Whether its bank gives what's owed as a positive number. None if nobody has said."""
+        said = self.tags.get("owed")
+        return None if said is None or self.kind not in OWED_KINDS else said != "no"
+
+    def asks_owed(self, balance: Decimal) -> bool:
+        """Whether someone has to say so before the bank's balance means anything."""
+        return self.kind in OWED_KINDS and self.owed is None and balance > 0
 
     @property
     def closed(self) -> str | None:
@@ -396,7 +402,7 @@ class _Reports:
         said = self._bank_says.get(identity.id)
         if said is None or said.balance is None or said.day is None:
             return None
-        balance = -said.balance if identity.is_owed_as_positive else said.balance
+        balance = -said.balance if identity.owed else said.balance
         found = [s for s in self._known if s.casefold() == said.asset.casefold()]
         asset = said.asset if said.asset in found or not found else found[0]
         # Something may have happened since the day that the bank speaks of.
@@ -405,6 +411,7 @@ class _Reports:
             balance=AmountOut(asset=asset, quantity=plain(balance)),
             date=said.day,
             differs=identity.is_everyday
+            and not identity.asks_owed(said.balance)
             and all(quantities.get(asset, 0) != balance for quantities in had),
         )
 

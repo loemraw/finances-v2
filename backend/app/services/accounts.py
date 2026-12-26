@@ -23,6 +23,7 @@ from .errors import ConflictError, DomainValidationError, NotFoundError
 from .figures import Question, confirm, read_prices, read_quantity, renamed
 from .overview import (
     NO_ACCOUNT,
+    OWED_KINDS,
     UNEXPLAINED,
     BanksSaid,
     Identity,
@@ -34,7 +35,6 @@ from .overview import (
     titled,
 )
 
-OWED_KINDS = (Kind.CREDIT_CARD, Kind.LOAN)
 _EVERYDAY_KINDS = (Kind.CHECKING, Kind.SAVINGS, Kind.CREDIT_CARD)
 _BREAKING_RE = re.compile(r"[;\x00-\x1f\x7f-\x9f\u2028\u2029]|\s{2}|(?! )\s|^\s|\s$")
 MONEY_DECIMALS = 2

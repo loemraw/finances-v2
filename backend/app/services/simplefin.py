@@ -87,6 +87,7 @@ def claim_address(token: str, *, base_url: str) -> str:
         padded = packed + "=" * (-len(packed) % 4)
         address = base64.b64decode(padded, validate=True).decode("ascii").strip()
         parts = urlsplit(address)
+        _ = parts.port  # raises if it can't be one
         is_address = parts.scheme in ("http", "https") and bool(parts.hostname)
     except ValueError:
         raise wrong from None
@@ -198,6 +199,7 @@ def fetch(
         },
         missing={key: problems.get(key, gone) for key in known if key not in listed},
         problem=general,
+        is_incomplete=any(_is_about_all(error) for error in errors),
     )
 
 
@@ -240,6 +242,8 @@ def _read_accounts(
             account.holdings = _read_holdings(item, asset)
             transactions = map(_read_transaction, _dicts(item, "transactions"))
             account.transactions = {t.id: t for t in transactions if t is not None}
+        except _UnfitHoldingError as exc:
+            account.problem = Problem(message=str(exc))
         except (*_NOT_READ, UpstreamProviderError):
             account.problem = nonsense
     return found, unreadable
@@ -267,12 +271,17 @@ def _read_transaction(item: _Json) -> BankTransaction | None:
     return BankTransaction(
         id=_id(item),
         day=min(happened, date.today()),
+        is_day_known=bool(item.get("transacted_at")),
         posted=posted,
         amount=_number(item, "amount"),
         payee=_text(item, "payee"),
         description=_text(item, "description"),
         memo=_text(item, "memo"),
     )
+
+
+class _UnfitHoldingError(Exception):
+    """The reason, for the person."""
 
 
 def _read_holdings(item: _Json, currency: str) -> list[BankHolding]:
@@ -283,9 +292,19 @@ def _read_holdings(item: _Json, currency: str) -> list[BankHolding]:
         # Cash is what's left of the balance. Some banks list it here as well.
         if not shares or symbol.upper() == currency:
             continue
-        if (_text(held, "currency") or currency).upper() != currency or not (symbol or name):
-            raise ValueError
-        value = _number(held, "market_value")
+        if not (symbol or name):
+            raise _UnfitHoldingError("SimpleFIN lists something in this account without its name.")
+        called = one_line(symbol or name)
+        given = (_text(held, "currency") or currency).upper()
+        if given != currency:
+            raise _UnfitHoldingError(
+                f"SimpleFIN gives the value of {called} in {one_line(given)}, and the app can only "
+                f"keep it in {currency}, as the account is."
+            )
+        try:
+            value = _number(held, "market_value")
+        except ValueError:
+            raise _UnfitHoldingError(f"SimpleFIN doesn't say what {called} is worth.") from None
         holdings.append(BankHolding(symbol=symbol, name=name, shares=shares, value=value))
     return holdings
 
@@ -349,6 +368,10 @@ def _dicts(answer: _Json, key: str) -> list[_Json]:
 
 def _is_for_people(error: _Json) -> bool:
     return not str(error.get("code")).startswith("gen.api")
+
+
+def _is_about_all(error: _Json) -> bool:
+    return not error.get("conn_id") and not error.get("account_id")
 
 
 def _assign(

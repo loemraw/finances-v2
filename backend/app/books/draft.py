@@ -32,7 +32,7 @@ from .records import Entry, Snapshot
 
 _PRICES = "prices.journal"
 # What the banks sent, as comments. Only books that a bank fills have it.
-_BANK = "bank.journal"
+BANK = "bank.journal"
 _YEAR_FILE_RE = re.compile(r"transactions/\d{4}\.journal")
 # What every account holds, and the accounts that hold nothing.
 _BALANCES = [
@@ -263,7 +263,7 @@ class Draft:
 
     def read(self, file: str) -> str:
         """The text of one of the books' files, such as prices.journal."""
-        if file == _BANK and file not in self._documents:
+        if file == BANK and file not in self._documents:
             # Undoing the change that started it takes the include away, but keeps later lines.
             return decode(self._start.files.get(file, b""))
         if file not in self._documents:
@@ -273,7 +273,7 @@ class Draft:
     def put(self, file: str, text: str) -> None:
         """Replace the text of one of the books' files, or start bank.journal or a new year."""
         if file not in self._documents:
-            if file == _BANK:
+            if file == BANK:
                 self._append(MAIN, f"include {file}", blank_line=False)
             elif not _YEAR_FILE_RE.fullmatch(file):
                 raise DomainValidationError(f"{file} isn't one of the books' files.")

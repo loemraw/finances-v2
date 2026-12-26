@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from ..books import Books, Draft, posted_accounts
 from .accounts import accounts_in
-from .bank_books import REVIEWED, compose, last_categories
+from .bank_books import REVIEWED, compose, days_after_updates, last_categories
 from .bank_journal import FILE, BankJournal, fingerprint
 from .errors import ConflictError
 from .overview import is_owned
@@ -45,14 +45,16 @@ def take_apart(books: Books, entry_id: str) -> None:
             )
 
         categories = last_categories(reviewed)
+        account_id_of = {half.number: account_of[half.amount, half.asset] for half in halves}
+        late = days_after_updates(draft, [(half, account_id_of[half.number]) for half in halves])
         is_replaced = False
         for half in halves:
-            account = accounts[account_of[half.amount, half.asset]]
+            account = accounts[account_id_of[half.number]]
             if not account.is_everyday:
                 # Only what it holds is recorded, not what happens in it.
                 journal.became(half, None, None, apart=True)
                 continue
-            single = compose(half, account.id, draft, categories)
+            single = compose(half, account.id, late.get(half.number, half.day), draft, categories)
             if is_replaced:
                 single_id = draft.add(single)
             else:

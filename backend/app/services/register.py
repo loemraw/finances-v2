@@ -22,7 +22,7 @@ from ..schemas import EntryOut, RegisterEntryOut, RegisterOut
 from .bank_moves import is_recognized_move
 from .errors import NotFoundError
 from .overview import NO_ACCOUNT, UNEXPLAINED, identities, is_owned
-from .unmoved import Unmoved, read_unmoved, unmoved_command
+from .unmoved import Update, read_unmoved, unmoved_command
 
 
 def read_register(
@@ -98,7 +98,7 @@ class _Row:
     is_update: bool
 
 
-def _add_unmoved(rows: list[_Row], update: Unmoved) -> None:
+def _add_unmoved(rows: list[_Row], update: Update) -> None:
     """Put an update that changed nothing where it belongs, oldest first."""
     if any(row.transaction == update.transaction for row in rows):
         return
