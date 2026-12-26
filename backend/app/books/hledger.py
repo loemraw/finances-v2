@@ -23,6 +23,12 @@ _TIMEOUT_SECONDS = 120
 _CHECK = ["check", "commodities", "accounts"]
 _LIST = ["print", "-O", "json"]
 _LIST_IDS = ["tags", "^id$", "--values", "--parsed"]
+_LIST_NAMES = [
+    ["accounts"],
+    ["accounts", "--declared"],
+    ["commodities"],
+    ["commodities", "--declared"],
+]
 # Stands between the output of two commands. No line of a report is just this.
 _BREAK = "=== next ==="
 _EXACT_PLACES = 18
@@ -47,6 +53,16 @@ class Transaction:
     file: str  # relative to the folder
     line: int
     id: str | None
+
+
+@dataclass(frozen=True)
+class Names:
+    """What the accounts and assets are called: all of them, and those with a declaration."""
+
+    accounts: Sequence[str]
+    declared_accounts: Sequence[str]
+    assets: Sequence[str]
+    declared_assets: Sequence[str]
 
 
 class Hledger:
@@ -96,11 +112,20 @@ class Hledger:
             files.add(str(path.relative_to(folder)))
         return frozenset(files)
 
-    def check(self, folder: Path) -> list[Transaction]:
-        """Every transaction of the books, by date. Raises if hledger refuses them."""
-        return _transactions(json.loads(self._run_all(folder, _CHECK, _LIST)), folder)
+    def names(self, folder: Path) -> Names:
+        return _names(self.outputs(folder, _LIST_NAMES, ""))
 
-    def check_some(self, folder: Path, ids: Set[str]) -> tuple[list[Transaction], Counter[str]]:
+    def check(self, folder: Path) -> tuple[list[Transaction], Names]:
+        """Every transaction of the books, by date. Raises if hledger refuses them.
+
+        The names come with it, because the files are read anyway.
+        """
+        [_, listed, *names] = self.outputs(folder, [_CHECK, _LIST, *_LIST_NAMES], "")
+        return _transactions(json.loads(listed), folder), _names(names)
+
+    def check_some(
+        self, folder: Path, ids: Set[str]
+    ) -> tuple[list[Transaction], Counter[str], Names]:
         """Like `check`, but lists only transactions with one of these ids, or without any.
 
         Also gives every id in the books, in lower case, and how often it's there. Unlike
@@ -109,10 +134,10 @@ class Hledger:
         query = 'not tag:"^id$=."'
         if ids:
             query += f' or tag:"^id$=^({"|".join(sorted(ids))})$"'
-        output = self._run_all(folder, _CHECK, [*_LIST, f"expr:{query}"], _LIST_IDS)
-        listed, end = json.JSONDecoder().raw_decode(output)
-        values = Counter(value.lower() for value in output[end:].split("\n") if value)
-        return _transactions(listed, folder), values
+        commands = [_CHECK, [*_LIST, f"expr:{query}"], _LIST_IDS, *_LIST_NAMES]
+        [_, listed, ids_found, *names] = self.outputs(folder, commands, "")
+        values = Counter(value.lower() for value in ids_found.split("\n") if value)
+        return _transactions(json.loads(listed), folder), values, _names(names)
 
     def undeclared(self, folder: Path) -> set[tuple[str, ...]]:
         """The accounts and assets that are used without a declaration, as in `Block.key`.
@@ -174,6 +199,10 @@ def _transactions(listed: list[dict[str, Any]], folder: Path) -> list[Transactio
         line = start["sourceLine"]
         found.setdefault((file, line), Transaction(file, line, entry_id))
     return list(found.values())
+
+
+def _names(outputs: list[str]) -> Names:
+    return Names(*([line for line in output.splitlines() if line.strip()] for output in outputs))
 
 
 def without_folder(message: str, folder: Path) -> str:
