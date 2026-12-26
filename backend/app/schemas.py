@@ -219,6 +219,7 @@ class EntryOut(BaseModel):
     text: str
     file: str
     line: int
+    recognized_move: bool  # a sync made it out of two transactions
 
 
 class EntryDeleteIn(_Input):

@@ -166,6 +166,11 @@ class Books:
         """The day of each transaction by its id, or None if its year isn't written with it."""
         return days_of(self._documents())
 
+    def read(self, file: str) -> str:
+        """The text of a file of the books, or nothing if there's no such file."""
+        document = self._documents().get(file)
+        return document.text() if document else ""
+
     def accounts(self) -> dict[str, dict[str, str]]:
         """The accounts declared in accounts.journal, with their tags."""
         return declared(self._documents(), "account")

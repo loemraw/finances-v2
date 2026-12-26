@@ -35,6 +35,7 @@ from ..schemas import (
 )
 from ..services import (
     accounts,
+    bank_moves,
     history,
     overview,
     register,
@@ -131,6 +132,16 @@ def change_transaction(
     books: OpenBooks, entry_id: str, body: TransactionUpdateIn
 ) -> TransactionOut:
     return transaction_edits.change_transaction(books, entry_id, body)
+
+
+@router.post(
+    "/transactions/{entry_id}/apart",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["transactions"],
+)
+def take_apart(books: OpenBooks, entry_id: str) -> Response:
+    bank_moves.take_apart(books, entry_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/categories", tags=["transactions"])

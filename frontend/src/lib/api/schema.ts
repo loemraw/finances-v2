@@ -349,6 +349,23 @@ export interface paths {
         patch: operations["change_transaction_api_transactions__entry_id__patch"];
         trace?: never;
     };
+    "/api/transactions/{entry_id}/apart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Take Apart */
+        post: operations["take_apart_api_transactions__entry_id__apart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -589,6 +606,8 @@ export interface components {
             id: string;
             /** Line */
             line: number;
+            /** Recognized Move */
+            recognized_move: boolean;
             /** Text */
             text: string;
         };
@@ -1599,6 +1618,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TransactionOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    take_apart_api_transactions__entry_id__apart_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

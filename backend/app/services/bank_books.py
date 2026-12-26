@@ -32,7 +32,8 @@ from .overview import OWNED, UNEXPLAINED, Identity
 OPENING = "Equity:Opening balances"
 _UNKNOWN_OUT = "Expenses:Unknown"
 _UNKNOWN_IN = "Income:Unknown"
-_CATEGORIES = "^(Income|Expenses):"
+# What `last_categories` reads.
+REVIEWED = ["register", "-O", "csv", "status:*", "^(Income|Expenses):"]
 # Banks may still add transactions to days that a sync has covered.
 _OVERLAP = timedelta(days=14)
 _MOST_DAYS_OF_A_MOVE = 5
@@ -184,9 +185,7 @@ def bring_in(
     """
     started = datetime.now(UTC)
     journal = BankJournal(draft.read(FILE))
-    [reviewed, used] = draft.outputs(
-        ["register", "-O", "csv", "status:*", _CATEGORIES], ["accounts", "--used", OWNED]
-    )
+    [reviewed, used] = draft.outputs(REVIEWED, ["accounts", "--used", OWNED])
     _choose(draft, journal, since, choices)
     links = _links(draft, journal, prefix)
     if any(ref not in starts or _start(links[ref].progress) < starts[ref] for ref in links):
@@ -199,7 +198,7 @@ def bring_in(
     ready = [(link, at) for link, at in present if link.progress.synced or not at.problem]
     is_empty = {link.id for link, _ in ready} - set(used.splitlines())
 
-    work = _Work(draft, journal, links, _last_categories(reviewed))
+    work = _Work(draft, journal, links, last_categories(reviewed))
     for link, at in ready:
         work.take(link, at)
     work.write_entries()
@@ -585,14 +584,15 @@ def _without_id(entry: Entry) -> str:
     return entry.text.replace("\r\n", "\n").replace(f"  ; id:{entry.id}", "", 1)
 
 
-def _last_categories(reviewed: str) -> dict[str, str]:
+def last_categories(reviewed: str) -> dict[str, str]:
     """The category last used for each payee, going by reviewed transactions with only one."""
     parts: defaultdict[str, list[dict[str, str]]] = defaultdict(list)
     for row in table(reviewed):
         parts[row["txnidx"]].append(row)
     found = {}
     for rows in parts.values():
-        if len(rows) == 1:
+        # A posting that takes what's left over may be listed once for each asset.
+        if len({row["account"] for row in rows}) == 1:
             payee = rows[0]["description"].partition("|")[0].strip()
             found[payee.casefold()] = rows[0]["account"].strip("()[]")
     return found

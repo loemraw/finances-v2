@@ -9,6 +9,7 @@ from decimal import Decimal
 from ..books import Books, amount_of, exact_name, exactly, table
 from ..money import plain
 from ..schemas import EntryOut, RegisterEntryOut, RegisterOut
+from .bank_moves import is_recognized_move
 from .errors import NotFoundError
 from .overview import OWNED, UNEXPLAINED
 from .unmoved import Unmoved, read_unmoved, unmoved_command
@@ -106,7 +107,13 @@ def _add_unmoved(rows: list[_Row], update: Unmoved) -> None:
 
 def read_entry(books: Books, entry_id: str) -> EntryOut:
     entry = books.entry(entry_id)
-    return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
+    return EntryOut(
+        id=entry.id,
+        text=entry.text,
+        file=entry.file,
+        line=entry.line,
+        recognized_move=is_recognized_move(books, entry.id, entry.text),
+    )
 
 
 def delete_entry(books: Books, entry_id: str, *, expected: str) -> None:

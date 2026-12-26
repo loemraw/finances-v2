@@ -18,6 +18,7 @@ from ..schemas import (
 from .accounts import checked
 from .errors import ConflictError, DomainValidationError
 from .overview import main_asset
+from .register import read_entry
 from .search import TO_REVIEW, search_terms
 from .transactions import categories_among, is_owned, read_transaction, transaction_commands
 
@@ -128,8 +129,7 @@ def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> E
     with books.write("Edit a transaction") as draft:
         draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
         draft.replace(entry_id, text, expected=expected)
-    entry = books.entry(entry_id)
-    return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
+    return read_entry(books, entry_id)
 
 
 def review_all(books: Books, *, q: str, count: int) -> None:
