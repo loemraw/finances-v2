@@ -69,7 +69,8 @@ class Store:
     @property
     def is_unused(self) -> bool:
         """Whether the folder is empty, or was left behind by a creation that didn't get far."""
-        names = {path.name for path in self.folder.iterdir()} - {UNFINISHED}
+        # macOS puts a .DS_Store in every folder that someone looks at.
+        names = {path.name for path in self.folder.iterdir()} - {UNFINISHED, ".DS_Store"}
         return not names or (
             names == {".git"} and self._private.is_dir() and not self.has_pending_write
         )

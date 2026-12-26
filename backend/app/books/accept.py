@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ..services.errors import DomainValidationError
 from .hledger import Hledger, Transaction
-from .journal import Document, decode, encode, new_id, with_id
+from .journal import Document, decode, new_id, with_id
 from .records import Snapshot
 
 # A query gets slower with each id in it, until listing everything is faster.
@@ -112,21 +112,17 @@ def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None)
     `start` is an earlier state that was accepted. The closer it is, the less there is to do.
     """
     workspace.show(files)
-    included: Set[str]
-    if start and _same_includes(start.files, files):
-        included = start.views.keys()
-    else:
-        included = workspace.included_files()
+    assumed = start.views.keys() if start and _same_includes(start.files, files) else None
+    included = workspace.included_files() if assumed is None else assumed
     for _ in range(2):
         workspace.show(files)
-        views = {
-            name: start.views[name]
-            if start and name in start.views and start.files[name] == files[name]
-            else FileView(files[name])
-            for name in sorted(included)
-        }
+        views = _views(files, included, start)
         transactions = _confirm_changes(views, start, workspace) if start else None
         if transactions is None:
+            if included is assumed:
+                # hledger may read other files after all.
+                included = workspace.included_files()
+                views = _views(files, included, start)
             transactions = _confirm_all(views, workspace)
         complete = _give_ids(files, views, transactions)
         if complete == files:
@@ -135,11 +131,24 @@ def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None)
     raise DomainValidationError("Some transactions couldn't be given an id.")
 
 
+def _views(files: Snapshot, included: Set[str], start: Accepted | None) -> dict[str, FileView]:
+    return {
+        name: start.views[name]
+        if start and name in start.views and start.files[name] == files[name]
+        else FileView(files[name])
+        for name in sorted(included)
+    }
+
+
 def _same_includes(one: Snapshot, other: Snapshot) -> bool:
     """Whether hledger reads the same files: they have the same names, and the same includes."""
 
     def includes(content: bytes) -> list[bytes]:
-        return [line for line in content.split(b"\n") if b"include" in line]
+        if b"include" not in content:
+            return []
+        # An include in a `comment` block is none, so the start and end of those count as well.
+        lines = content.split(b"\n")
+        return [line for line in lines if b"include" in line or b"comment" in line]
 
     return one.keys() == other.keys() and all(
         content == other[name] or includes(content) == includes(other[name])
@@ -204,9 +213,9 @@ def _give_ids(
 ) -> Snapshot:
     changed: dict[str, Document] = {}
     seen: set[str] = set()
-    for found in transactions:
+    # hledger lists them by date. Of two with the same id, the copy is the one further down.
+    for found in sorted(transactions, key=lambda found: (found.file, found.line)):
         entry_id = found.id
-        # Of two transactions with the same id, the later one is the copy.
         if entry_id is None or entry_id in seen:
             entry_id = new_id()
             view = views[found.file]
@@ -214,4 +223,4 @@ def _give_ids(
             index = view.lines.index(found.line)
             document.replace(index, with_id(document.blocks[index].text, entry_id))
         seen.add(entry_id)
-    return {**files, **{name: encode(document.saved()) for name, document in changed.items()}}
+    return {**files, **{name: document.saved() for name, document in changed.items()}}

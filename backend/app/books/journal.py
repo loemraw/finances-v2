@@ -15,6 +15,9 @@ from functools import cached_property
 
 from ..services.errors import DomainValidationError
 
+# Some Windows editors start a file with it. hledger skips it.
+_BYTE_ORDER_MARK = "\ufeff"
+
 _FULL_DATE_RE = re.compile(r"(\d{4})[-/.]\d{1,2}[-/.]\d{1,2}(?=[\s=]|$)")
 # The part of a transaction's first line in which a semicolon doesn't start a comment.
 _BEFORE_COMMENT_RE = re.compile(r"[^\s;]+[^\S\n]*[*!]?[^\S\n]*(?:\([^)\n]*\))?")
@@ -188,7 +191,8 @@ class Document:
     """A journal file that can be changed one entry at a time. All else stays byte for byte."""
 
     def __init__(self, text: str) -> None:
-        self.blocks = list(_split(text))
+        self.has_mark = text.startswith(_BYTE_ORDER_MARK)
+        self.blocks = list(_split(text.removeprefix(_BYTE_ORDER_MARK)))
         only_windows = 0 < text.count("\n") == text.count("\r\n")
         self._newline = "\r\n" if only_windows else "\n"
         # Made when it's needed. A bulk change would be slow if each step made it anew.
@@ -198,13 +202,18 @@ class Document:
         other = Document("")
         other.blocks = [copy.copy(block) for block in self.blocks]
         other._newline = self._newline
+        other.has_mark = self.has_mark
         return other
 
     def text(self) -> str:
+        """All of it, apart from a byte order mark."""
         return "".join(block.text + block.gap for block in self.blocks)
 
-    def saved(self) -> str:
-        """The text as it should be written, now that it has changed."""
+    def content(self) -> bytes:
+        return self._with_mark(self.text())
+
+    def saved(self) -> bytes:
+        """The content as it should be written, now that it has changed."""
         text = self.text()
         if text and not text.endswith("\n"):
             # hledger refuses a file that ends right after `end comment`.
@@ -212,7 +221,10 @@ class Document:
         # An entry added after an unfinished `comment` block, for one, would vanish into it.
         if [b.text for b in _split(text) if b.text] != [b.text for b in self.blocks if b.text]:
             raise DomainValidationError("The entry would run into the text around it.")
-        return text
+        return self._with_mark(text)
+
+    def _with_mark(self, text: str) -> bytes:
+        return encode(_BYTE_ORDER_MARK + text if self.has_mark else text)
 
     def lines(self) -> Iterator[tuple[int, Block]]:
         """Each entry with the number of its first line."""

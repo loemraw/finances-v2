@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from sys import getsizeof
 from typing import Any
 
 from ..services.errors import (
@@ -31,7 +32,9 @@ include transactions/*.journal
 """
 _FIRST_MESSAGE = "New books"
 _ATTEMPTS = 5
-_KEPT_REPORTS = 200
+# In bytes. A list of every transaction can take 2 kB for each.
+_MOST_KEPT = 16 * 2**20
+_MOST_KEPT_OF_ONE = 2 * 2**20
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,16 @@ class _Seen:
     problem: str
 
 
+@dataclass
+class _Outputs:
+    """What hledger said about these files on this day, by its arguments."""
+
+    files: Snapshot
+    day: date  # part of what a report with "this month" depends on
+    texts: dict[tuple[str, ...], str] = field(default_factory=dict)
+    size: int = 0
+
+
 class Books:
     def __init__(self, store: Store, hledger: Hledger) -> None:
         """Use `create` or `open` instead."""
@@ -50,7 +63,7 @@ class Books:
         self._hledger = hledger
         self._seen: _Seen | None = None
         self._last_accepted: Accepted | None = None
-        self._outputs: tuple[Snapshot, date, dict[tuple[str, ...], str]] = ({}, date.min, {})
+        self._outputs = _Outputs({}, date.min)
 
     @classmethod
     def create(cls, folder: Path, *, hledger: str) -> Books:
@@ -230,19 +243,24 @@ class Books:
         """hledger's answer, from before if nothing has changed since then."""
         self._notice_changes()
         with self._store.reading() as files:
-            today = date.today()  # part of what a report with "this month" depends on
-            seen_files, day, outputs = self._outputs
-            if seen_files != files or day != today or len(outputs) >= _KEPT_REPORTS:
-                outputs = {}
-                self._outputs = (files, today, outputs)
-            if args in outputs:
-                return outputs[args]
+            today = date.today()
+            kept = self._outputs
+            if kept.files != files or kept.day != today:
+                kept = self._outputs = _Outputs(files, today)
+            if args in kept.texts:
+                return kept.texts[args]
             output = self._hledger.run(self._store.folder, *args)
+            size = sum(map(getsizeof, (output, *args)))
+            if size > _MOST_KEPT_OF_ONE:
+                return output
             seen = self._seen
             # Someone may have saved a file while hledger was reading. And of files that aren't
             # accepted, there's no telling what else they include.
             if seen and seen.accepted and seen.files == files == self._store.files():
-                outputs[args] = output
+                if kept.size + size > _MOST_KEPT:
+                    kept = self._outputs = _Outputs(files, today)
+                kept.texts[args] = output
+                kept.size += size
             return output
 
     def _position(self, ids: Sequence[str], change_id: str) -> int:

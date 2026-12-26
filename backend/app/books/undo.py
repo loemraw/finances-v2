@@ -13,7 +13,7 @@ from contextlib import suppress
 from difflib import SequenceMatcher
 
 from ..services.errors import ConflictError, DomainValidationError
-from .journal import Block, Document, decode, encode, with_id, without_given_id
+from .journal import Block, Document, decode, with_id, without_given_id
 from .records import Snapshot
 
 _CHANGED_SINCE = (
@@ -39,15 +39,16 @@ def undo(
         old, new, current = (
             Document(decode(files.get(name, b""))) for files in (before, after, now)
         )
+        had_ids = all(block.id for block in _transactions(old))
         _recognize(old, current)
         _recognize(new, current)
         put_back.update(block.id for block in old.blocks if block.id)
-        if now.get(name) == after.get(name) and all(b.id for b in _transactions(old)):
+        if now.get(name) == after.get(name) and had_ids:
             restored = before.get(name)
         else:
             _undo_in_file(old, new, current)
-            restored = encode(current.saved())
-            if not restored and name not in before:
+            restored = current.saved()
+            if not current.text() and name not in before:
                 restored = None
         if restored is None:
             result.pop(name, None)
@@ -84,7 +85,7 @@ def merge(current: bytes, before: bytes, after: bytes) -> bytes | None:
         return None
     try:
         _undo_in_file(new, old, now)
-        return encode(now.saved())
+        return now.saved()
     except (ConflictError, DomainValidationError):
         return None
 
