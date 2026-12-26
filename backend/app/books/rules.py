@@ -201,7 +201,7 @@ def set_monthly(
 
     From a month on, each later month that was set by itself keeps what it has. Without a target
     there's none in these months. Only this account's rules in the app's form change, and in those
-    only what has to. If all these months have this target already, nothing does.
+    only what has to. If all these months have this target already, set the same way, nothing does.
     """
     only_month = months.end is not None
     own = [
@@ -215,7 +215,7 @@ def set_monthly(
         if not only_month and o.rule.only_month and o.rule.months.first > months.first
     ]
     changing = months.without(o.rule.months for o in kept)
-    if target and _is_set(own, changing, target):
+    if target and _is_set(own, changing, target, only_month):
         return
     added: list[tuple[int, str]] = []  # each with its first month
     for one in own:
@@ -266,12 +266,17 @@ class _Own:
         return self.text if self.left == self.rule.months else with_months(self.text, self.left)
 
 
-def _is_set(own: Sequence[_Own], months: Sequence[Months], target: tuple[Decimal, str]) -> bool:
-    """Whether each of these months has this target already, and only once."""
+def _is_set(
+    own: Sequence[_Own],
+    months: Sequence[Months],
+    target: tuple[Decimal, str],
+    only_month: bool,
+) -> bool:
+    """Whether each of these months has this target already, set in the same way, and only once."""
     about = [one for one in own if any(one.rule.months.overlaps(part) for part in months)]
     covered = [one.rule.months for one in about]
     return (
-        all(one.target == target for one in about)
+        all(one.target == target and one.rule.only_month == only_month for one in about)
         and not any(part.without(covered) for part in months)
         and not any(one.overlaps(other) for one, other in combinations(covered, 2))
     )
