@@ -41,7 +41,15 @@ from .bank_text import for_a_line, for_a_name
 from .connections import Problem
 from .errors import ConflictError, DomainError, DomainValidationError, NotFoundError
 from .figures import Question, ask_worth, confirm, read_prices, read_quantity, read_worth
-from .overview import OWED_KINDS, OWNED, UNEXPLAINED, Identity, quantities_command, read_quantities
+from .overview import (
+    OWED_KINDS,
+    OWNED,
+    UNEXPLAINED,
+    Identity,
+    is_category,
+    quantities_command,
+    read_quantities,
+)
 from .unmoved import read_updates
 
 OPENING = "Equity:Opening balances"
@@ -923,7 +931,7 @@ def reviewed_command(accounts: Mapping[str, Identity]) -> list[str]:
 def last_categories(reviewed: str, accounts: Mapping[str, Identity]) -> dict[str, str]:
     """The category last used for each payee, going by reviewed transactions with only one.
 
-    It can be any account that isn't an everyday one, such as a mortgage.
+    Without any expense or income, it's the only other account, such as a mortgage.
     """
     parts: defaultdict[str, list[dict[str, str]]] = defaultdict(list)
     for row in table(reviewed):
@@ -932,6 +940,7 @@ def last_categories(reviewed: str, accounts: Mapping[str, Identity]) -> dict[str
     for rows in parts.values():
         # A posting that takes what's left over may be listed once for each asset.
         names = {without_lot(row["account"].strip("()[]")) for row in rows}
+        names = set(filter(is_category, names)) or names
         if len(names) == 1:
             [name] = names
             payee = rows[0]["description"].partition("|")[0].strip()
