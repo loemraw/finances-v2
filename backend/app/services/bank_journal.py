@@ -3,7 +3,7 @@
 Each line is a comment with JSON in it. One with an `id` is a transaction at the bank. One without
 says how far an account is: from which day on it takes transactions (`since`), when its last
 complete sync was (`synced`), which accounts at the bank it was before (`before`), and whether it
-was in the books already, where someone may have entered what posts later (`continues`).
+had transactions already, so that someone may have entered what posts later (`continues`).
 
 `account` is what the `synced:` tag of an account in the books says. As all of this is in the
 books, undoing a sync also undoes what the app knows about it.

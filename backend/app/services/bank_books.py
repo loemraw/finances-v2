@@ -197,7 +197,7 @@ def _choose(
     for choice in choices:
         asked, reference = choice.asked, choice.reference
         assert since is not None  # it comes with the choices
-        first = since
+        after_latest: date | None = None
         before: tuple[str, ...] = ()
         try:
             if asked.new is not None:
@@ -207,7 +207,7 @@ def _choose(
                 account_id, kind = account.id, account.kind
                 if account.closed is not None:
                     raise ConflictError("This account is archived. Unarchive it first.")
-                first = _after_latest(draft, account_id) or since
+                after_latest = _after_latest(draft, account_id)
                 if was := draft.accounts().get(account_id, {}).get("synced"):
                     # Whatever has come into it before doesn't come again.
                     before = tuple(n for n in journal.names_of(was) if n != reference)
@@ -218,7 +218,12 @@ def _choose(
         is_turned = asked.owed and kind in OWED_KINDS
         draft.tag_account(account_id, {"synced": reference, "owed": "" if is_turned else None})
         journal.set_progress(
-            reference, since=first, synced=None, before=before, continues=asked.new is None
+            reference,
+            since=after_latest or since,
+            synced=None,
+            before=before,
+            # One without any transactions gets an opening balance, like a new one.
+            continues=after_latest is not None,
         )
 
 
