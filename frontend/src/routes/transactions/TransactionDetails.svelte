@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import {
 		Button,
+		CodeBlock,
 		KeyValueList,
 		LoadProblem,
 		Notice,
@@ -11,15 +12,16 @@
 		TextField
 	} from '$lib/ui';
 	import {
-		describeOutcome,
 		describeParts,
 		loadEntry,
+		outcomeOf,
 		readFailure,
 		titleOf,
 		type Entry,
 		type Names,
 		type Transaction
 	} from './data';
+	import type { Outcome } from './shown';
 	import { tellFailure } from './unsaved.svelte';
 
 	interface Props {
@@ -28,19 +30,26 @@
 		disabled: boolean;
 		/** Runs a save, and counts it. */
 		track: <T>(save: () => Promise<T>) => Promise<T>;
-		onsaved: (saved: string) => Promise<void>;
-		ondeleted: (saved: string) => Promise<void>;
+		onsaved: (outcome: Outcome) => Promise<void>;
+		/** Why the last save failed. */
+		problem: string | null;
 		onclose: () => Promise<void>;
 	}
 
-	let { transaction, names, disabled, track, onsaved, ondeleted, onclose }: Props = $props();
+	let {
+		transaction,
+		names,
+		disabled,
+		track,
+		onsaved,
+		problem = $bindable(),
+		onclose
+	}: Props = $props();
 
 	/** What's in the books. A save only replaces this. */
 	let entry = $state.raw<Entry | null>(null);
 	let text = $state('');
 	let loadError = $state<string | null>(null);
-	/** Why the last save failed. */
-	let problem = $state<string | null>(null);
 	/** It has changed since it was opened, so what's in the books is shown next to what's typed. */
 	let isBehind = $state(false);
 	let isConfirming = $state(false);
@@ -63,13 +72,19 @@
 			const next = await loadEntry(transaction.id);
 			// What has been typed stays, and so does what it was typed over.
 			if (entry === null || text === entry.text) {
-				entry = next;
-				text = next.text;
+				takeOver(next);
 			}
 			loadError = null;
 		} catch (err) {
 			loadError = entry === null ? readFailure(err).reason : null;
 		}
+	}
+
+	/** Show what's in the books, for someone who hasn't typed anything. */
+	function takeOver(next: Entry) {
+		entry = next;
+		text = next.text;
+		isBehind = false;
 	}
 
 	/** Save or delete, going by the text that was shown. */
@@ -96,18 +111,29 @@
 
 	async function explain(err: unknown, done: string) {
 		const failure = readFailure(err);
-		tellFailure(isGone, { title, done }, failure, (reason) => (problem = reason));
+		tellFailure(isGone, { title, done }, failure, ({ what, reason }) => {
+			problem = failure.isUnclear ? `${what} ${reason}` : reason;
+		});
 		if (failure.isStale) {
 			try {
-				entry = await loadEntry(transaction.id);
-				isBehind = true;
+				const next = await loadEntry(transaction.id);
+				if (text !== entry?.text) {
+					entry = next;
+					isBehind = true;
+				} else {
+					takeOver(next);
+					if (busy === 'saving') {
+						// Nothing was typed, so nothing is lost.
+						problem = null;
+					}
+				}
 			} catch (again) {
 				problem = readFailure(again).reason;
 			}
 		}
 		if (failure.isStale || failure.isUnclear) {
 			// The row may be outdated too. Saving again doesn't have to wait for that.
-			void onsaved(describeOutcome(failure));
+			void onsaved(outcomeOf(failure));
 		}
 	}
 
@@ -121,7 +147,7 @@
 					body: { expected, text: typed }
 				})
 			);
-			await onsaved(`${title} is saved.`);
+			await onsaved({ text: `${title} is saved`, isSaved: true });
 			if (!isGone) {
 				await onclose();
 			}
@@ -136,7 +162,7 @@
 					body: { expected }
 				})
 			);
-			await ondeleted(`Deleted ${title}.`);
+			await onsaved({ text: `Deleted ${title}`, isSaved: true, canUndo: true });
 		});
 	}
 
@@ -173,9 +199,17 @@
 
 	async function ask(isAsking: boolean) {
 		isConfirming = isAsking;
+		if (!isAsking && !isBehind) {
+			// It's kept, and the text is the one in the books, so nothing is wrong any more.
+			problem = null;
+		}
 		await tick();
 		section?.querySelector<HTMLElement>(isAsking ? '[data-confirm]' : '[data-delete]')?.focus();
 	}
+
+	onMount(() => {
+		problem = null;
+	});
 
 	onDestroy(() => {
 		isGone = true;
@@ -208,7 +242,7 @@
 				{#if isBehind}
 					<div class="ui-field">
 						<p class="ui-field__label">In the books now</p>
-						<pre class="ui-code ui-compare__now">{entry.text}</pre>
+						<CodeBlock class="ui-compare__now" label="In the books now" text={entry.text} />
 					</div>
 				{/if}
 			</div>

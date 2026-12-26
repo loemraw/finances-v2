@@ -2,23 +2,25 @@
 	import { onDestroy, tick } from 'svelte';
 	import { api, unwrap, type Schemas } from '$lib/api/client';
 	import { formatDate } from '$lib/format';
-	import { Button, Notice, Reason, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
+	import { Button, focusLost, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
 	import {
 		categoryToChoose,
 		countParts,
 		describeAccounts,
 		describeChange,
-		describeOutcome,
 		DIRECTIONS,
 		nameOf,
+		outcomeOf,
 		readFailure,
 		titleOf,
 		type Names,
 		type Transaction
 	} from './data';
 	import NewCategoryForm from './NewCategoryForm.svelte';
+	import SaveFailure from './SaveFailure.svelte';
+	import type { Outcome } from './shown';
 	import TransactionDetails from './TransactionDetails.svelte';
-	import { tellFailure } from './unsaved.svelte';
+	import { tellFailure, type Told } from './unsaved.svelte';
 
 	interface Props {
 		transaction: Transaction;
@@ -29,25 +31,22 @@
 		disabled: boolean;
 		/** How many rows are saving, this one included. */
 		rowsSaving: number;
-		/** Load the page again. The text says what was saved, in case that fails. */
-		onsaved: (saved: string, isNewCategory?: boolean) => Promise<void>;
-		ondeleted: (saved: string) => Promise<void>;
+		/** Load the page again, and say what was saved. */
+		onsaved: (outcome: Outcome) => Promise<void>;
 	}
 
-	let {
-		transaction,
-		names,
-		groups,
-		disabled,
-		rowsSaving = $bindable(),
-		onsaved,
-		ondeleted
-	}: Props = $props();
+	let { transaction, names, groups, disabled, rowsSaving = $bindable(), onsaved }: Props = $props();
 
 	const NEW = 'new';
+	const CHANGED = {
+		what: "This changed since you opened it, so your change wasn't saved.",
+		reason: 'Check it and try again.'
+	};
 
 	const id = $derived(transaction.id);
 	const title = $derived(titleOf(transaction));
+	const payee = $derived(transaction.payee || 'No payee');
+	const isToReview = $derived(transaction.review === 'to_review');
 	const category = $derived(categoryToChoose(transaction));
 	const options = $derived.by(() => {
 		// Such as the other side of an opening balance.
@@ -64,7 +63,12 @@
 	let isNaming = $state(false);
 	let isOpen = $state(false);
 	let saving = $state(false);
-	let error = $state<string | null>(null);
+	/** Why the last save failed, and the text that the transaction had then. */
+	let failed = $state.raw<{ told: Told; text: string } | null>(null);
+	/** Why saving or deleting in the details failed. */
+	let problem = $state<string | null>(null);
+	/** Another text means that saving it has worked since. */
+	const error = $derived(failed?.text === transaction.text ? failed.told : null);
 	let row: HTMLTableRowElement | undefined = $state();
 	/** The save that's running. It gives the new text of the transaction, or null if it failed. */
 	let running: Promise<string | null> | null = null;
@@ -92,7 +96,7 @@
 		saved: string,
 		describeAttempt: () => string
 	): Promise<string | null> {
-		error = null;
+		failed = null;
 		saving = true;
 		running = track(async () => {
 			let text: string;
@@ -106,13 +110,16 @@
 			} catch (err) {
 				const failure = readFailure(err);
 				if (failure.isStale || failure.isUnclear) {
-					await onsaved(describeOutcome(failure), body.new_category != null);
+					await onsaved({ ...outcomeOf(failure), isNewCategory: body.new_category != null });
 				}
 				const attempt = { title, done: describeAttempt() };
-				tellFailure(isGone, attempt, failure, (reason) => (error = reason));
+				tellFailure(isGone, attempt, failure, (told) => {
+					failed = { told: failure.isStale ? CHANGED : told, text: transaction.text };
+				});
 				return null;
 			}
-			await onsaved(saved, body.new_category != null);
+			problem = null;
+			await onsaved({ text: saved, isSaved: true, isNewCategory: body.new_category != null });
 			return text;
 		});
 		const text = await running;
@@ -141,9 +148,9 @@
 			const text = await change(
 				{ category: wanted, review: 'reviewed' },
 				expected,
-				`${title} is in ${nameOf(wanted, names)} now.`,
+				`${payee} is now in ${nameOf(wanted, names)}`,
 				// What was chosen last, which may be after this save started.
-				() => `changed to ${nameOf(chosen ?? value, names)}`
+				() => `changed to "${nameOf(chosen ?? value, names)}"`
 			);
 			if (text === null) {
 				break;
@@ -159,8 +166,8 @@
 		const text = await change(
 			{ new_category: name, review: 'reviewed' },
 			transaction.text,
-			`${title} is in ${nameOf(name, names)} now.`,
-			() => `changed to ${nameOf(name, names)}`
+			`${payee} is now in ${nameOf(name, names)}`,
+			() => `changed to "${nameOf(name, names)}"`
 		);
 		if (text !== null) {
 			await stopNaming();
@@ -169,15 +176,16 @@
 
 	async function stopNaming() {
 		isNaming = false;
-		error = null;
+		failed = null;
 		await focusOn('select');
 	}
 
 	async function markReviewed() {
 		if (!saving) {
-			const saved = `${title} is marked as reviewed.`;
 			const attempt = () => 'marked as reviewed';
-			await change({ review: 'reviewed' }, transaction.text, saved, attempt);
+			await change({ review: 'reviewed' }, transaction.text, `${payee} is reviewed`, attempt);
+			// A button that can't be pressed loses the focus.
+			await focusLost(() => row?.querySelector<HTMLElement>('[data-mark]'));
 		}
 	}
 
@@ -210,17 +218,20 @@
 <tr data-transaction={id} bind:this={row}>
 	<td class="ui-table__date" data-fold="detail">{formatDate(transaction.date)}</td>
 	<td data-fold="main">
-		<span id="{uid}-payee">{transaction.payee || 'No payee'}</span>
-		{#if transaction.review === 'to_review'}
+		<span id="{uid}-payee">{payee}</span>
+		{#if isToReview && !saving}
 			<span class="ui-table__tag ui-table__warning">To review</span>
 		{/if}
+		<SavingNote
+			{saving}
+			class={isToReview ? 'ui-table__tag' : 'ui-table__tag ui-table__tag--over'}
+		/>
 		{#if transaction.upcoming}
 			<span class="ui-table__tag">Upcoming</span>
 		{/if}
 		{#if transaction.note}
 			<span class="ui-table__comment">{transaction.note}</span>
 		{/if}
-		<SavingNote {saving} />
 	</td>
 	<td class="ui-table__category" data-fold="category">
 		{#if category !== null && id}
@@ -229,7 +240,8 @@
 				labelHidden
 				{options}
 				{disabled}
-				bind:value={() => (isNaming ? NEW : (chosen ?? category)), (value) => void choose(value)}
+				value={isNaming ? NEW : (chosen ?? category)}
+				onchoose={(value) => void choose(value)}
 			/>
 		{:else if transaction.categories.length > 1}
 			Split, {countParts(transaction)} parts
@@ -243,16 +255,15 @@
 			<div>{amount}</div>
 		{/each}
 	</td>
-	<td
-		class="ui-table__action"
-		data-fold="action"
-		data-wide={transaction.review === 'to_review' ? 'true' : undefined}
-	>
+	<td class="ui-table__action" data-fold="action" data-wide={isToReview ? 'true' : undefined}>
 		{#if id}
 			<div class="ui-table__buttons">
-				{#if transaction.review === 'to_review'}
-					<Button aria-describedby="{uid}-payee" {disabled} onclick={markReviewed}
-						>Mark as reviewed</Button
+				{#if isToReview}
+					<Button
+						aria-describedby="{uid}-payee"
+						data-mark
+						disabled={disabled || saving}
+						onclick={markReviewed}>Mark as reviewed</Button
 					>
 				{/if}
 				<Button
@@ -268,7 +279,7 @@
 {#if error}
 	<tr class="ui-table__more" data-transaction={id}>
 		<td colspan="6" data-fold="all">
-			<Notice tone="error"><Reason reason={error} /></Notice>
+			<Notice tone="error"><SaveFailure {...error} /></Notice>
 		</td>
 	</tr>
 {/if}
@@ -295,7 +306,7 @@
 				{disabled}
 				{track}
 				{onsaved}
-				{ondeleted}
+				bind:problem
 				onclose={close}
 			/>
 		</td>

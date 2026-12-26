@@ -6,21 +6,21 @@ import type { Failure } from './data';
  * until they have seen it, on whichever page they are.
  */
 
-interface Unsaved {
-	/** Such as "Whole Foods, Dec 1 wasn't changed to Household". */
+export interface Told {
+	/** Such as `Whole Foods, Dec 1 wasn't changed to "Household".` */
 	what: string;
 	reason: string;
 }
 
-/** What someone tried to do, such as "Whole Foods, Dec 1" and "changed to Household". */
+/** What someone tried to do, such as "Whole Foods, Dec 1" and `changed to "Household"`. */
 interface Attempt {
 	title: string;
 	done: string;
 }
 
-let unsaved = $state.raw<Unsaved[]>([]);
+let unsaved = $state.raw<Told[]>([]);
 
-export function listUnsaved(): Unsaved[] {
+export function listUnsaved(): Told[] {
 	return unsaved;
 }
 
@@ -36,12 +36,15 @@ export function tellFailure(
 	isGone: boolean,
 	{ title, done }: Attempt,
 	{ reason, isUnclear }: Failure,
-	showHere: (reason: string) => void
+	showHere: (told: Told) => void
 ): void {
+	const tell = (who: string): Told => ({
+		what: `${who} ${isUnclear ? 'may not have been' : "wasn't"} ${done}.`,
+		reason
+	});
 	if (isGone || navigating.to) {
-		const what = `${title} ${isUnclear ? 'may not have been' : "wasn't"} ${done}`;
-		unsaved = [...unsaved, { what, reason }];
+		unsaved = [...unsaved, tell(title)];
 	} else {
-		showHere(reason);
+		showHere(tell('This'));
 	}
 }
