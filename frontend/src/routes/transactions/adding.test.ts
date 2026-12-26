@@ -9,6 +9,8 @@ import {
 	pick,
 	press,
 	settle,
+	statusText,
+	textOf,
 	transactions
 } from '../accounts/testing/harness';
 import {
@@ -19,7 +21,10 @@ import {
 	fill,
 	listed,
 	openAdding,
+	MARKET,
 	openList,
+	searched,
+	WHOLE_FOODS,
 	words
 } from './testing/helpers';
 
@@ -200,6 +205,98 @@ describe('adding a transaction', () => {
 		const isMarked = field(wrong).getAttribute('aria-invalid') === 'true';
 		expect(isMarked || screen.queryByRole('alert') !== null).toBe(true);
 		expect(transactions.all).toHaveLength(4);
+		expect(field('Payee')).toHaveValue('Lunch place');
+	});
+});
+
+describe('after adding a transaction', () => {
+	const LUNCH_PLACE = 'Lunch place, Dec 21';
+
+	it('the list is back with its search, and says what was added', async () => {
+		addBooks();
+		await openAdding(LUNCH, '/transactions?q=whole');
+		await press('Add');
+		await backInList();
+
+		expect(searched()).toBe('whole');
+		expect(listed()).toEqual([WHOLE_FOODS, MARKET]);
+		await waitFor(() => expect(statusText()).toContain(`Added ${LUNCH_PLACE}`));
+
+		await pick('Show it');
+		await waitFor(() => expect(listed()).toContain(LUNCH_PLACE));
+		expect(transactions.all).toHaveLength(5);
+	});
+
+	it('the focus is on what it says', async () => {
+		addBooks();
+		await openAdding(LUNCH);
+		await press('Add');
+		await backInList();
+
+		await waitFor(() => {
+			const focused = document.activeElement!;
+			expect(focused).not.toBe(document.body);
+			expect(textOf(focused)).toContain(`Added ${LUNCH_PLACE}`);
+			const statuses = screen.getAllByRole('status');
+			expect(statuses.some((at) => at.contains(focused) || focused.contains(at))).toBe(true);
+		});
+	});
+
+	it('nothing is said when it was cancelled, and the focus is back on the link', async () => {
+		addBooks();
+		await openAdding(LUNCH, '/transactions?q=whole');
+		await pick('Cancel');
+		await backInList();
+
+		expect(searched()).toBe('whole');
+		expect(statusText()).not.toContain('Added');
+		await waitFor(() =>
+			expect(screen.getByRole('link', { name: 'Add transaction' })).toHaveFocus()
+		);
+	});
+});
+
+it('the form for a new transaction starts in "Date"', async () => {
+	addBooks();
+	await openAdding({});
+	await waitFor(() => expect(field('Date')).toHaveFocus());
+});
+
+describe('adding when no answer comes', () => {
+	const DENIAL = /(wasn't|was not|hasn't been|not been) (added|saved)/i;
+
+	it.each([
+		{ what: 'although it was saved', isSaved: true },
+		{ what: 'because it never arrived', isSaved: false }
+	])('says that it is not clear, and leaves the rest to the person: $what', async ({ isSaved }) => {
+		addBooks();
+		await openAdding(LUNCH);
+		if (isSaved) backend.losesAnswer = true;
+		else backend.offline = true;
+		await press('Add');
+		await waitFor(() => expect(screen.queryAllByRole('alert')).not.toEqual([]));
+		backend.offline = false;
+		await settle();
+
+		const said = screen.getAllByRole('alert').map(textOf).join(' ');
+		expect(said).toMatch(/(isn't|not) clear/i);
+		expect(said, 'to look for it first').toMatch(/\blook\b/i);
+		expect(said).not.toMatch(DENIAL);
+		for (const [label, value] of Object.entries(LUNCH)) {
+			expect(field(label)).toHaveDisplayValue(value);
+		}
+		expect(backend.sent, 'nothing is sent again').toHaveLength(1);
+		expect(transactions.all).toHaveLength(isSaved ? 5 : 4);
+	});
+
+	it('is not what a refusal says', async () => {
+		addBooks();
+		await openAdding(LUNCH);
+		backend.failNext('POST', /transactions$/, 'There is no category called that', 422);
+		await press('Add');
+
+		await findAlert('There is no category called that');
+		expect(textOf(document.body)).not.toMatch(/(isn't|not) clear/i);
 		expect(field('Payee')).toHaveValue('Lunch place');
 	});
 });

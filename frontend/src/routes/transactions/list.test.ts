@@ -5,6 +5,7 @@ import {
 	choose,
 	field,
 	findAlert,
+	findAlertAsWritten,
 	offersOlder,
 	open,
 	pick,
@@ -14,7 +15,7 @@ import {
 	transactions,
 	type
 } from '../accounts/testing/harness';
-import { BAD_DATE } from './testing/fake-transactions';
+import { BAD_DATE, BAD_EXPRESSION } from './testing/fake-transactions';
 import {
 	addAccounts,
 	addBooks,
@@ -299,6 +300,56 @@ describe('searching', () => {
 		await settle();
 
 		expect(field('Search transactions')).toHaveValue('whole foods');
+	});
+
+	it('shows where hledger stopped, in a place the keyboard reaches', async () => {
+		addBooks();
+		await open('/transactions?q=expr:(a');
+
+		await findAlertAsWritten(BAD_EXPRESSION);
+		const said = screen
+			.getAllByRole('alert')
+			.flatMap((alert) => [alert, ...alert.querySelectorAll<HTMLElement>('*')])
+			.filter((element) => element.textContent.includes(BAD_EXPRESSION));
+		expect(said.some((element) => element.tabIndex === 0)).toBe(true);
+	});
+
+	it.each([
+		{ q: '48.59', amount: '48.59', finds: ['Kiosk, Dec 22'] },
+		{ q: '$500', amount: '500', finds: ['Landlord, Dec 21'] },
+		{ q: '>500', amount: '500', finds: [RENT] }
+	])('offers to search for the amount $q', async ({ q, amount, finds }) => {
+		addBooks();
+		for (const [date, payee, size] of [
+			['2026-12-21', 'Landlord', '500.00'],
+			['2026-12-22', 'Kiosk', '48.59']
+		]) {
+			transactions.add(
+				`${date} * ${payee}\n    Expenses:Household  ${size} USD\n    Assets:Ally Bank:Checking`
+			);
+		}
+		await open('/transactions');
+		await search(q);
+		await screen.findByText('Nothing found');
+
+		const link = screen.getByRole('link', { name: /^Search for the amount / });
+		if (q === '48.59') expect(link).toHaveAccessibleName('Search for the amount 48.59');
+		else expect(link).toHaveAccessibleName(expect.stringContaining(amount));
+		await pick(/^Search for the amount /);
+		await waitFor(() => expect(listed()).toEqual(finds));
+	});
+
+	it('offers help when nothing is found, but no amount for what is none', async () => {
+		addBooks();
+		await open('/transactions?q=coffee+2');
+		const nothing = await screen.findByText('Nothing found');
+
+		expect(screen.queryByRole('link', { name: /amount/i })).toBeNull();
+		const after = screen
+			.getAllByRole('link', { name: 'Search help' })
+			.filter((link) => nothing.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING);
+		expect(after, 'below "Nothing found"').toHaveLength(1);
+		expect(after[0]!.getAttribute('href')).toMatch(/^https:\/\/hledger\.org\/.*quer/);
 	});
 
 	it('filters to what needs a look', async () => {
