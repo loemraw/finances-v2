@@ -316,6 +316,7 @@ describe('going to another month', () => {
 		expect(said()[0]!.replace(reason, '')).toContain(name);
 	}
 
+	// With the app's layout, which tells what wasn't saved on whichever page someone is.
 	it.each([
 		{ what: 'a change', opener: 'Change target for Groceries', button: 'Save', reason: REASON },
 		{ what: 'removing', opener: 'Change target for Groceries', button: 'Remove target' },
@@ -331,7 +332,7 @@ describe('going to another month', () => {
 		async ({ opener, button, reason = REASON }) => {
 			addMonth();
 			budget.addTarget(GROCERIES, '-500', '2026-10');
-			await openBudget();
+			await openBudget('/budgets', 'December 2026', true);
 			const isNew = opener === 'Add a target';
 			const form = await openForm(opener, isNew ? opener : FORM);
 			if (isNew) await choose(field('What for', form), 'Clothes');
@@ -340,7 +341,7 @@ describe('going to another month', () => {
 			await press(button, form);
 			await waitFor(() => expect(backend.sent).toHaveLength(1));
 
-			await openBudget('/budgets?month=2026-11', 'November 2026');
+			await openBudget('/budgets?month=2026-11', 'November 2026', true);
 			expect(screen.queryByRole('alert')).toBeNull();
 			if (reason === REASON) backend.failNext('PUT', /./, reason);
 			else backend.offline = true;
@@ -350,20 +351,21 @@ describe('going to another month', () => {
 			backend.offline = false;
 			expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('November 2026');
 			expect(backend.saved).toEqual([]);
-			expect(statusText()).not.toMatch(/saved|removed|The target for/i);
+			const claimed = statusText().replace(/It isn't clear whether[^.]*\./, '');
+			expect(claimed).not.toMatch(/saved|removed|The target for/i);
 		}
 	);
 
 	it('says it there also when the save fails while that month is still loading', async () => {
 		addMonth();
-		await openBudget();
+		await openBudget('/budgets', 'December 2026', true);
 		const form = await openForm('Set a target for Groceries', FORM);
 		await fillIn(form, '600', 'Only December');
 		const release = backend.hold('PUT', /./);
 		await press('Save', form);
 		await waitFor(() => expect(backend.sent).toHaveLength(1));
 
-		const show = await prepare('/budgets?month=2026-11');
+		const show = await prepare('/budgets?month=2026-11', true);
 		backend.failNext('PUT', /./, REASON);
 		release();
 		await settle();
