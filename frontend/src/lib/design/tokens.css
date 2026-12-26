@@ -121,6 +121,13 @@
 		--page-header-border-color: var(--color-border);
 		--page-header-gap: var(--space-3);
 
+		/* Key-Value List */
+		--kv-term-ink: var(--color-ink-muted);
+		--kv-value-ink: var(--color-ink);
+		--kv-border-color: var(--color-border);
+		--kv-padding-y: var(--space-3);
+		--kv-term-width: 14rem;
+
 		/* Fields */
 		--field-bg: var(--color-surface);
 		--field-ink: var(--color-ink);
