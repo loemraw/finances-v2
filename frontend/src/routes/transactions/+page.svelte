@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { navigating } from '$app/state';
 	import { loadProblem } from '$lib/books/book';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
-	import { searchAddress } from '$lib/navigation';
+	import { addAddress, searchAddress } from '$lib/navigation';
 	import { Button, LinkButton, LoadProblem, Notice, PageHeader, Reason, TextField } from '$lib/ui';
 	import { HELP_ADDRESS, lastAccountNames, loadAccountNames } from './data';
+	import { takeCancelled } from './shown';
 	import TransactionList from './TransactionList.svelte';
 	import UnsavedNotice from './UnsavedNotice.svelte';
 	import type { PageProps } from './$types';
@@ -26,6 +28,8 @@
 	let problem = $state(untrack(() => (data.state === 'failed' ? data.problem : null)));
 	let accounts = $state.raw(lastAccountNames());
 	let isNamed = $state(false);
+	let isNothingFound = $state(false);
+	let header: HTMLElement | undefined = $state();
 	let search: HTMLFormElement | undefined = $state();
 
 	async function loadRest() {
@@ -43,7 +47,7 @@
 	}
 
 	async function find(q: string) {
-		sent = q === data.q ? null : q;
+		sent = q;
 		isTyping = false;
 		// A newer search replaces one that is still loading.
 		await goto(searchAddress(q), { keepFocus: true });
@@ -60,13 +64,29 @@
 		void find('');
 	}
 
-	const asked = $derived(data.q);
-	$effect(() => {
+	/** Take up what the address asks for, once it's there. */
+	function arrive(q: string) {
+		if (!navigating.to) {
+			// It only loaded again.
+			return;
+		}
 		// Going back or following a link always changes the field.
-		if (asked !== sent || !isTyping) {
-			typed = asked;
+		if (q !== sent || !isTyping) {
+			typed = q;
+		}
+		if (takeCancelled()) {
+			header?.querySelector('a')?.focus();
+		} else if (q !== sent && (q || !isFirst)) {
+			header?.querySelector('h1')?.focus({ preventScroll: true });
 		}
 		sent = null;
+		isFirst = false;
+	}
+
+	let isFirst = true;
+	$effect(() => {
+		const { q } = data;
+		untrack(() => arrive(q));
 	});
 
 	onMount(() => {
@@ -76,11 +96,13 @@
 	});
 </script>
 
-<PageHeader title="Transactions">
-	{#snippet actions()}
-		<LinkButton href="/transactions/new">Add transaction</LinkButton>
-	{/snippet}
-</PageHeader>
+<div bind:this={header}>
+	<PageHeader title="Transactions">
+		{#snippet actions()}
+			<LinkButton href={addAddress(data.q)}>Add transaction</LinkButton>
+		{/snippet}
+	</PageHeader>
+</div>
 
 <BooksProblem {problem} oncheck={checkAgain} />
 
@@ -100,7 +122,9 @@
 	{#if data.q}
 		<Button onclick={clear}>Clear search</Button>
 	{/if}
-	<a class="ui-inline-link" href={HELP_ADDRESS} target="_blank" rel="noreferrer">Search help</a>
+	{#if data.state !== 'ready' || !isNothingFound}
+		<a class="ui-inline-link" href={HELP_ADDRESS} target="_blank" rel="noreferrer">Search help</a>
+	{/if}
 </form>
 
 <UnsavedNotice />
@@ -108,7 +132,7 @@
 {#if data.state === 'ready'}
 	{#if isNamed}
 		{#key data}
-			<TransactionList initial={data} {accounts} />
+			<TransactionList initial={data} {accounts} bind:isNothingFound />
 		{/key}
 	{/if}
 {:else if data.state === 'refused'}
