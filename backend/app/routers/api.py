@@ -11,18 +11,38 @@ from ..schemas import (
     AccountOut,
     AccountsOut,
     AccountUpdateIn,
+    BankAccountsIn,
     BookOut,
+    CategoriesOut,
+    ConnectionOut,
+    ConnectionsOut,
     EntryDeleteIn,
     EntryOut,
+    EntryUpdateIn,
     HealthOut,
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
     MainAssetIn,
     RegisterOut,
+    ReviewAllIn,
+    SyncOut,
+    TokenIn,
+    TransactionCreateIn,
+    TransactionOut,
+    TransactionsOut,
+    TransactionUpdateIn,
 )
-from ..services import accounts, history, overview, register
-from .deps import AppSettings, OpenBooks
+from ..services import (
+    accounts,
+    bank_moves,
+    history,
+    overview,
+    register,
+    transaction_edits,
+    transactions,
+)
+from .deps import AppSettings, OpenBooks, OurBanks
 
 router = APIRouter(prefix="/api")
 
@@ -47,30 +67,32 @@ def put_main_asset(books: OpenBooks, body: MainAssetIn) -> BookOut:
 
 
 @router.get("/accounts", tags=["accounts"])
-def list_accounts(books: OpenBooks) -> AccountsOut:
-    return overview.read_overview(books).accounts
+def list_accounts(books: OpenBooks, banks: OurBanks) -> AccountsOut:
+    return overview.read_overview(books, banks.said()).accounts
 
 
 @router.post("/accounts", status_code=status.HTTP_201_CREATED, tags=["accounts"])
-def create_account(books: OpenBooks, body: AccountCreateIn) -> AccountOut:
-    return accounts.create_account(books, body)
+def create_account(books: OpenBooks, banks: OurBanks, body: AccountCreateIn) -> AccountOut:
+    return accounts.create_account(books, body, banks.said())
 
 
 @router.get("/account", tags=["accounts"])
-def get_account(books: OpenBooks, account_id: AccountId) -> AccountOut:
-    return overview.read_overview(books).account(account_id)
+def get_account(books: OpenBooks, banks: OurBanks, account_id: AccountId) -> AccountOut:
+    return overview.read_overview(books, banks.said()).account(account_id)
 
 
 @router.patch("/account", tags=["accounts"])
-def change_account(books: OpenBooks, account_id: AccountId, body: AccountUpdateIn) -> AccountOut:
-    return accounts.change_account(books, account_id, body)
+def change_account(
+    books: OpenBooks, banks: OurBanks, account_id: AccountId, body: AccountUpdateIn
+) -> AccountOut:
+    return accounts.change_account(books, account_id, body, banks.said())
 
 
 @router.post("/account/updates", status_code=status.HTTP_201_CREATED, tags=["accounts"])
 def record_update(
-    books: OpenBooks, account_id: AccountId, body: HoldingUpdateIn
+    books: OpenBooks, banks: OurBanks, account_id: AccountId, body: HoldingUpdateIn
 ) -> HoldingUpdateOut:
-    return accounts.record_update(books, account_id, body)
+    return accounts.record_update(books, account_id, body, banks.said())
 
 
 @router.get("/account/register", tags=["accounts"])
@@ -84,14 +106,99 @@ def get_register(
     return register.read_register(books, account_id, asset, before=before, limit=limit)
 
 
+@router.get("/transactions", tags=["transactions"])
+def list_transactions(
+    books: OpenBooks,
+    q: Annotated[str, Query(description="Words, and hledger's own terms")] = "",
+    before: Before = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> TransactionsOut:
+    return transactions.read_transactions(books, q, before=before, limit=limit)
+
+
+@router.post("/transactions", status_code=status.HTTP_201_CREATED, tags=["transactions"])
+def add_transaction(books: OpenBooks, body: TransactionCreateIn) -> TransactionOut:
+    return transaction_edits.add_transaction(books, body)
+
+
+@router.post("/transactions/review", status_code=status.HTTP_204_NO_CONTENT, tags=["transactions"])
+def review_all(books: OpenBooks, body: ReviewAllIn) -> Response:
+    transaction_edits.review_all(books, q=body.q, count=body.count)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.patch("/transactions/{entry_id}", tags=["transactions"])
+def change_transaction(
+    books: OpenBooks, entry_id: str, body: TransactionUpdateIn
+) -> TransactionOut:
+    return transaction_edits.change_transaction(books, entry_id, body)
+
+
+@router.post(
+    "/transactions/{entry_id}/apart",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["transactions"],
+)
+def take_apart(books: OpenBooks, entry_id: str) -> Response:
+    bank_moves.take_apart(books, entry_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/categories", tags=["transactions"])
+def list_categories(books: OpenBooks) -> CategoriesOut:
+    return transactions.read_categories(books)
+
+
 @router.get("/entries/{entry_id}", tags=["entries"])
 def get_entry(books: OpenBooks, entry_id: str) -> EntryOut:
     return register.read_entry(books, entry_id)
 
 
+@router.put("/entries/{entry_id}", tags=["entries"])
+def replace_entry(books: OpenBooks, entry_id: str, body: EntryUpdateIn) -> EntryOut:
+    return transaction_edits.replace_entry(books, entry_id, expected=body.expected, text=body.text)
+
+
 @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["entries"])
 def delete_entry(books: OpenBooks, entry_id: str, body: EntryDeleteIn) -> Response:
     register.delete_entry(books, entry_id, expected=body.expected)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/connections", tags=["connections"])
+def list_connections(books: OpenBooks, banks: OurBanks) -> ConnectionsOut:
+    return banks.list(books)
+
+
+@router.post("/connections/simplefin", status_code=status.HTTP_201_CREATED, tags=["connections"])
+def connect_simplefin(books: OpenBooks, banks: OurBanks, body: TokenIn) -> ConnectionOut:
+    return banks.connect(books, body.token)
+
+
+@router.post("/connections/{connection_id}/accounts", tags=["connections"])
+def bring_in_accounts(
+    books: OpenBooks, banks: OurBanks, connection_id: str, body: BankAccountsIn
+) -> SyncOut:
+    return banks.bring_in(books, connection_id, body)
+
+
+@router.post("/connections/{connection_id}/sync", tags=["connections"])
+def sync_connection(books: OpenBooks, banks: OurBanks, connection_id: str) -> SyncOut:
+    return banks.sync(books, connection_id)
+
+
+@router.put("/connections/{connection_id}/token", tags=["connections"])
+def use_new_token(
+    books: OpenBooks, banks: OurBanks, connection_id: str, body: TokenIn
+) -> ConnectionOut:
+    return banks.use_new_token(books, connection_id, body.token)
+
+
+@router.delete(
+    "/connections/{connection_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["connections"]
+)
+def disconnect(banks: OurBanks, connection_id: str) -> Response:
+    banks.disconnect(connection_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

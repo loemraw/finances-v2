@@ -4,9 +4,17 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from .money import canonicalize_quantity, canonicalize_rate
 from .validation import normalize_iso_date
@@ -31,6 +39,10 @@ def _price(raw: str) -> str:
     return canonicalize_rate(raw, field="The price")
 
 
+def _amount(raw: str) -> str:
+    return canonicalize_quantity(raw, field="The amount")
+
+
 def _written_out(raw: str) -> str:
     if "e" in raw.lower():
         raise ValueError("Write the number out, without an exponent")
@@ -44,6 +56,7 @@ Note = Annotated[str, StringConstraints(max_length=500), Trimmed]
 Day = Annotated[date, BeforeValidator(_day)]
 WrittenOut = AfterValidator(_written_out)
 Quantity = Annotated[str, WrittenOut, AfterValidator(canonicalize_quantity)]
+Amount = Annotated[str, WrittenOut, AfterValidator(_amount)]
 Price = Annotated[str, WrittenOut, AfterValidator(_price)]
 
 
@@ -90,6 +103,19 @@ class TotalOut(BaseModel):
     missing: list[str]
 
 
+class AmountOut(BaseModel):
+    asset: str
+    quantity: str
+
+
+class BankSaysOut(BaseModel):
+    """What the bank of a synced account last said that it has, with the sign it has here."""
+
+    balance: AmountOut
+    date: str
+    differs: bool
+
+
 class HoldingOut(BaseModel):
     asset: str
     quantity: str
@@ -109,6 +135,7 @@ class AccountOut(BaseModel):
     updated: str | None
     total: TotalOut
     holdings: list[HoldingOut]
+    bank_says: BankSaysOut | None
 
 
 class BankTotalOut(BaseModel):
@@ -191,10 +218,165 @@ class EntryOut(BaseModel):
     text: str
     file: str
     line: int
+    recognized_move: bool  # a sync made it out of two transactions
 
 
 class EntryDeleteIn(_Input):
     expected: str
+
+
+# Banks
+
+
+class ProblemOut(BaseModel):
+    message: str
+    url: str | None
+
+
+class BankAccountOut(BaseModel):
+    id: str
+    name: str
+    bank: str
+    balance: AmountOut
+    balance_date: str
+    holdings: int
+    account: str | None
+    problem: ProblemOut | None
+
+
+class ConnectionOut(BaseModel):
+    id: str
+    provider: Literal["simplefin"]
+    name: str
+    synced: datetime | None
+    problem: ProblemOut | None
+    accounts: list[BankAccountOut]
+
+
+class ConnectionsOut(BaseModel):
+    connections: list[ConnectionOut]
+
+
+class TokenIn(_Input):
+    token: Annotated[str, StringConstraints(max_length=5000)]
+
+
+class BankAccountIn(_Input):
+    """An account at the bank to bring in: as a new one, or into one that's already here."""
+
+    id: str
+    owed: bool | None = None  # whether a positive balance is what's owed
+    new: AccountCreateIn | None = None
+    account: str | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> Self:
+        if (self.new is None) == (self.account is None):
+            raise ValueError("Say for each account whether it's a new one or which one it is.")
+        return self
+
+
+class BankAccountsIn(_Input):
+    since: Day
+    accounts: Annotated[list[BankAccountIn], Field(min_length=1)]
+
+
+class SyncOut(BaseModel):
+    added: int
+    moves: int
+    balances: int
+    connection: ConnectionOut
+
+
+# Transactions
+
+
+class TransactionKind(StrEnum):
+    SPENDING = "spending"
+    INCOME = "income"
+    MOVE = "move"
+    TRADE = "trade"
+    OTHER = "other"
+
+
+class Review(StrEnum):
+    """hledger's own marks: `!` for what's to review, and `*` for what's reviewed."""
+
+    TO_REVIEW = "to_review"
+    REVIEWED = "reviewed"
+
+
+class PostingOut(BaseModel):
+    """`cost` is what all of it cost together, also where the books say what one did."""
+
+    account: str
+    amount: AmountOut
+    cost: AmountOut | None
+    note: str | None
+
+
+class TransactionOut(BaseModel):
+    id: str
+    date: str
+    payee: str
+    note: str | None
+    review: Review | None
+    upcoming: bool
+    kind: TransactionKind
+    change: list[AmountOut]
+    accounts: list[str]
+    categories: list[str]
+    postings: list[PostingOut]
+
+
+class TransactionsOut(BaseModel):
+    transactions: list[TransactionOut]
+    next: str | None
+    to_review: int
+    to_review_found: int
+
+
+class TransactionCreateIn(_Input):
+    """`amount` is the change in `account`, or what's moved from it to `to_account`."""
+
+    date: Day
+    payee: Text
+    note: Note | None = None
+    amount: Amount
+    asset: Text | None = None
+    account: str
+    category: str | None = None
+    to_account: str | None = None
+
+
+class TransactionUpdateIn(_Input):
+    """Only what's given changes. A null for `review` takes the mark away."""
+
+    expected: str
+    category: str | None = None
+    new_category: Annotated[str, StringConstraints(max_length=240), Trimmed] | None = None
+    review: Review | None = None
+
+
+class ReviewAllIn(_Input):
+    q: str
+    count: Annotated[int, Field(ge=0)]
+
+
+class EntryUpdateIn(_Input):
+    expected: str
+    text: str
+
+
+class CategoryOut(BaseModel):
+    """`used` counts the parts of transactions in it."""
+
+    id: str
+    used: int
+
+
+class CategoriesOut(BaseModel):
+    categories: list[CategoryOut]
 
 
 # History

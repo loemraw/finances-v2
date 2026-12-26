@@ -3,6 +3,7 @@ import { fireEvent, screen } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
+	banks,
 	choose,
 	field,
 	findAlert,
@@ -13,6 +14,16 @@ import {
 	settle,
 	type
 } from './testing/harness';
+import {
+	addBooks,
+	askToDelete,
+	MARKET,
+	openAdding,
+	openList,
+	openText,
+	picker,
+	WHOLE_FOODS
+} from '../transactions/testing/helpers';
 import { diffOf } from './testing/fake-backend';
 
 /**
@@ -117,6 +128,45 @@ describe('every button has a box', () => {
 		addEverything();
 		await open('/history');
 		await settle();
+		expectBoxes();
+	});
+
+	it('on the page of the banks, with each form open', async () => {
+		const problem = { message: 'Log in again.', url: 'https://bridge.example' };
+		banks.addConnection([banks.accountAt('Chase', 'Sapphire', '450.25')], { problem });
+		await open('/banks');
+		const forms = {
+			'Use a new token': 'Use this token',
+			Disconnect: 'Keep it',
+			'Connect SimpleFIN': 'Connect'
+		};
+		for (const [opener, button] of Object.entries(forms)) {
+			await press(opener);
+			await screen.findByRole('button', { name: button });
+			expectBoxes();
+		}
+	});
+
+	it("on an account's page when the bank disagrees", async () => {
+		const { account } = addEverything();
+		banks.addConnection([banks.accountAt('Vanguard', 'Brokerage', '7', { account })]);
+		await open(pathTo(account));
+		await screen.findByRole('button', { name: 'Record it' });
+		expectBoxes();
+	});
+
+	it('in the transactions, their details and the form for a new one', async () => {
+		const { wholeFoods } = addBooks();
+		await openList('/transactions?q=whole');
+		await screen.findByRole('button', { name: 'Mark all 2 as reviewed' });
+		await openText(WHOLE_FOODS, wholeFoods);
+		expectBoxes();
+		await askToDelete();
+		await choose(picker(MARKET), 'Something new…');
+		await screen.findByLabelText('Name');
+		expectBoxes();
+
+		await openAdding({});
 		expectBoxes();
 	});
 

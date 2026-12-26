@@ -11,16 +11,18 @@ from typing import Any
 
 from ..services.errors import ConflictError, DomainValidationError, NotFoundError
 from .accept import Accepted, Workspace, accept
-from .hledger import Names, parse_report, table
+from .hledger import MAIN, Names, parse_report, table
 from .journal import (
     ACCOUNTS,
     Document,
     declared,
+    decode,
     new_id,
     shown_decimals,
     single_transaction,
     transaction_id,
     with_id,
+    with_mark,
     with_renamed_account,
     with_tags,
     writable,
@@ -29,6 +31,8 @@ from .names import account_name, asset_name, tag_value
 from .records import Entry, Snapshot
 
 _PRICES = "prices.journal"
+# What the banks sent, as comments. Only books that a bank fills have it.
+_BANK = "bank.journal"
 _YEAR_FILE_RE = re.compile(r"transactions/\d{4}\.journal")
 # What every account holds, and the accounts that hold nothing.
 _BALANCES = [
@@ -45,6 +49,11 @@ def find_entry(documents: dict[str, Document], entry_id: str) -> tuple[Document,
             line = next(line for i, (line, _) in enumerate(document.lines()) if i == index)
             return document, index, Entry(entry_id, text, file, line)
     raise NotFoundError("There's no such transaction.")
+
+
+def days_of(documents: dict[str, Document]) -> dict[str, str | None]:
+    blocks = (block for document in documents.values() for block in document.blocks)
+    return {block.id: block.date for block in blocks if block.id}
 
 
 def _declared(names: Names) -> dict[str, set[str]]:
@@ -129,6 +138,10 @@ class Draft:
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents, entry_id)[2]
 
+    def days(self) -> dict[str, str | None]:
+        """Like `Books.days`."""
+        return days_of(self._documents)
+
     def add(self, text: str) -> str:
         """Add one transaction to the file of its year, and return its id."""
         text, year = single_transaction(text)
@@ -149,6 +162,26 @@ class Draft:
             raise DomainValidationError("The id of a transaction can't be changed.")
         document, index = self._expected_entry(entry_id, expected)
         document.replace(index, document.in_own_newlines(text))
+
+    def unchanged(self, entry_id: str, expected: str) -> Entry:
+        """A transaction that's still the text the person saw. Raises if it isn't."""
+        entry = self.entry(entry_id)
+        if not _same_text(entry.text, expected):
+            raise ConflictError("This changed since you opened it. Look at it again first.")
+        return entry
+
+    def set_mark(self, ids: Collection[str], mark: str) -> None:
+        """Mark transactions with `!` or `*`, or with nothing. All else in them stays."""
+        for file, document in list(self._documents.items()):
+            for index, block in enumerate(document.blocks):
+                if block.id in ids and (text := with_mark(block.text, mark)) != block.text:
+                    self._editable(file).replace(index, text)
+
+    def set_account(self, entry_id: str, old: str, new: str) -> None:
+        """Give what one transaction books to an account to another. All else in it stays."""
+        document, index, entry = find_entry(self._documents, entry_id)
+        text = with_renamed_account(document.blocks[index], old, account_name(new), ())
+        self._editable(entry.file).replace(index, text)
 
     def delete(self, entry_id: str, *, expected: str) -> None:
         document, index = self._expected_entry(entry_id, expected)
@@ -230,14 +263,20 @@ class Draft:
 
     def read(self, file: str) -> str:
         """The text of one of the books' files, such as prices.journal."""
+        if file == _BANK and file not in self._documents:
+            # Undoing the change that started it takes the include away, but keeps later lines.
+            return decode(self._start.files.get(file, b""))
         if file not in self._documents:
             raise DomainValidationError(f"{file} isn't one of the books' files.")
         return self._documents[file].text()
 
     def put(self, file: str, text: str) -> None:
-        """Replace the text of one of the books' files, or start the file of a new year."""
-        if file not in self._documents and not _YEAR_FILE_RE.fullmatch(file):
-            raise DomainValidationError(f"{file} isn't one of the books' files.")
+        """Replace the text of one of the books' files, or start bank.journal or a new year."""
+        if file not in self._documents:
+            if file == _BANK:
+                self._append(MAIN, f"include {file}", blank_line=False)
+            elif not _YEAR_FILE_RE.fullmatch(file):
+                raise DomainValidationError(f"{file} isn't one of the books' files.")
         old = self._documents.get(file)
         new = self._documents[file] = Document(writable(text))
         new.has_mark = new.has_mark or (old is not None and old.has_mark)
@@ -277,9 +316,8 @@ class Draft:
 
     def _expected_entry(self, entry_id: str, expected: str) -> tuple[Document, int]:
         """Where to change a transaction, if it's still the text the person saw."""
+        self.unchanged(entry_id, expected)
         _, index, entry = find_entry(self._documents, entry_id)
-        if not _same_text(entry.text, expected):
-            raise ConflictError("This changed since you opened it. Look at it again first.")
         return self._editable(entry.file), index
 
     def _has(self, entry_id: str) -> bool:

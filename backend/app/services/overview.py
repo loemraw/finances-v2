@@ -17,15 +17,18 @@ from ..money import plain
 from ..schemas import (
     AccountOut,
     AccountsOut,
+    AmountOut,
     AssetOut,
     AssetShareOut,
     AssetTotalOut,
+    BankSaysOut,
     BankTotalOut,
     BookOut,
     HoldingOut,
     Kind,
     TotalOut,
 )
+from .connections import KeptAccount
 from .errors import DomainValidationError, NotFoundError
 from .unmoved import read_unmoved, unmoved_command
 
@@ -43,6 +46,8 @@ _PRICE_PLACES = 40
 NO_ACCOUNT = "There's no such account. It may have been renamed."
 
 Tags = Mapping[str, str]
+# What the banks last said about each account they keep, by what its `synced:` tag says.
+BanksSaid = Mapping[str, KeptAccount]
 
 
 def titled(name: str, bank: str | None) -> str:
@@ -72,6 +77,11 @@ class Identity:
     @property
     def is_everyday(self) -> bool:
         return "everyday" in self.tags
+
+    @property
+    def is_owed_as_positive(self) -> bool:
+        """Whether its bank gives what's owed as a positive number."""
+        return "owed" in self.tags
 
     @property
     def closed(self) -> str | None:
@@ -137,32 +147,65 @@ class Overview:
         return found
 
 
-def read_overview(books: Books) -> Overview:
+def read_overview(books: Books, said: BanksSaid) -> Overview:
     """Everything the list and the account pages show, as of today."""
-    asked = _Questions(books.names().assets, main_asset(books.assets()))
+    accounts, assets = books.accounts(), books.assets()
+    asked = _Questions(books.names().assets, main_asset(assets), _bank_says(accounts, said))
     try:
         answers = books.outputs(*asked.commands.values(), also=asked.also)
-        return _overview(asked, answers, books.accounts(), books.assets())
+        return _overview(asked, answers, accounts, assets)
     except DomainValidationError as exc:
         # In the same words as the notice about it, so that a page needs to show only one.
         raise DomainValidationError(books.problem() or str(exc)) from exc
 
 
-def foresee[T](draft: Draft, answer: Callable[[Overview], T]) -> Callable[[], T]:
+def foresee[T](draft: Draft, answer: Callable[[Overview], T], said: BanksSaid) -> Callable[[], T]:
     """The answer to a save, from what `read_overview` will say once the draft is saved.
 
     It's worked out before anything is written. A problem with it refuses the save, and once
     that's done nothing can fail any more.
     """
-    asked = _Questions(draft.symbols(), main_asset(draft.assets()))
+    accounts, assets = draft.accounts(), draft.assets()
+    asked = _Questions(draft.symbols(), main_asset(assets), _bank_says(accounts, said))
     found: list[T] = []
 
     def read(answers: list[str]) -> None:
-        overview = _overview(asked, answers, draft.accounts(), draft.assets())
+        overview = _overview(asked, answers, accounts, assets)
         found.append(answer(overview))
 
     draft.foresee(*asked.commands.values(), read=read, also=asked.also)
     return lambda: found[0]
+
+
+def _bank_says(accounts: Mapping[str, Tags], said: BanksSaid) -> dict[str, KeptAccount]:
+    """What its bank says about each account, by the account's own tag, not one from above it."""
+    return {
+        name: said[tags["synced"]] for name, tags in accounts.items() if tags.get("synced") in said
+    }
+
+
+def quantities_command(symbols: Iterable[str], day: date | None = None) -> list[str]:
+    """What to ask hledger about how much every account holds: at the end of a day, or of all."""
+    exact = ["-E", "-O", "csv", *exactly(symbols)]
+    until = ["-e", str(day + timedelta(days=1))] if day else []
+    return ["balance", "-N", "--layout", "bare", *exact, OWNED, *until]
+
+
+def read_quantities(answer: str) -> dict[str, dict[str, Decimal]]:
+    """How much of each asset every account holds, its lots included."""
+    found: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
+    with localcontext(prec=_DIGITS):
+        for row in table(answer):
+            account, asset, held = row["account"], row["commodity"], Decimal(row["balance"])
+            if asset:
+                quantities = found[without_lot(account)]
+                quantities[asset] = quantities.get(asset, Decimal(0)) + held
+            elif held:
+                raise DomainValidationError(
+                    f"{account} holds {plain(held)} of something without a name. Add what it is, "
+                    "such as USD, to the amounts in the books that have only a number."
+                )
+    return found
 
 
 def _overview(
@@ -208,9 +251,12 @@ def _overview(
 class _Questions:
     """What to ask hledger about these assets, as of today."""
 
-    def __init__(self, symbols: Sequence[str], main: str | None) -> None:
+    def __init__(
+        self, symbols: Sequence[str], main: str | None, bank_says: Mapping[str, KeptAccount]
+    ) -> None:
         self.symbols = symbols
         self.main = main
+        self.bank_says = bank_says
         today = date.today()
         tomorrow = str(today + timedelta(days=1))
         until = ["-e", tomorrow]
@@ -222,14 +268,20 @@ class _Questions:
             "moves": ["register", *exact, OWNED, *until],
             "unmoved": unmoved_command(OWNED, *until),
             "price list": ["prices", f"date:..{tomorrow}"],
-            "holdings": ["balance", "-N", "--layout", "bare", *exact, OWNED, *until],
+            "holdings": quantities_command(symbols, today),
         }
+        for day in {account.day for account in bank_says.values()}:
+            self.commands[_on(day)] = quantities_command(symbols, date.fromisoformat(day))
         if main is not None:
             as_table = ["-E", "-N", "-O", "csv", "--layout", "bare"]
             worth = [f"--value=end,{main}", *exactly([main], places=_PRICE_PLACES)]
             self.commands["prices"] = ["balance", *as_table, f"^{_ONE_OF}:", *until, *worth]
         one_of_each = [f'  {_ONE_OF}:{number}  1 "{s}"' for number, s in enumerate(symbols)]
         self.also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
+
+
+def _on(day: str) -> str:
+    return f"holdings on {day}"
 
 
 class _Reports:
@@ -260,16 +312,12 @@ class _Reports:
         for found in read_unmoved(said["unmoved"]):
             self._saw(found.account, found.asset, found.day)
 
-        for row in table(said["holdings"]):
-            account, asset, held = row["account"], row["commodity"], Decimal(row["balance"])
-            if asset:
-                quantities = self._quantities[without_lot(account)]
-                quantities[asset] = quantities.get(asset, Decimal(0)) + held
-            elif held:
-                raise DomainValidationError(
-                    f"{account} holds {plain(held)} of something without a name. Add what it is, "
-                    "such as USD, to the amounts in the books that have only a number."
-                )
+        for account, quantities in read_quantities(said["holdings"]).items():
+            self._quantities[account] |= quantities
+
+        self._bank_says = asked.bank_says
+        days_asked = {account.day for account in asked.bank_says.values()}
+        self._had_on = {day: read_quantities(said[_on(day)]) for day in days_asked}
 
         self._prices = {
             symbols[int(row["account"].rpartition(":")[2])]: Decimal(row["balance"])
@@ -340,6 +388,24 @@ class _Reports:
             updated=max(filter(None, days), default=None),
             total=self.total(holdings),
             holdings=holdings,
+            bank_says=self._bank_balance(identity),
+        )
+
+    def _bank_balance(self, identity: Identity) -> BankSaysOut | None:
+        """What the bank says an account has, with its sign as in the books."""
+        said = self._bank_says.get(identity.id)
+        if said is None:
+            return None
+        balance = -said.balance if identity.is_owed_as_positive else said.balance
+        found = [s for s in self._known if s.casefold() == said.asset.casefold()]
+        asset = said.asset if said.asset in found or not found else found[0]
+        # Something may have happened since the day that the bank speaks of.
+        had = [self._quantities[identity.id], self._had_on[said.day].get(identity.id, {})]
+        return BankSaysOut(
+            balance=AmountOut(asset=asset, quantity=plain(balance)),
+            date=said.day,
+            differs=identity.is_everyday
+            and all(quantities.get(asset, 0) != balance for quantities in had),
         )
 
     def assets(self, held: Set[str]) -> list[AssetOut]:
@@ -385,7 +451,7 @@ def read_book(books: Books) -> BookOut:
     """The main asset, the assets and the banks, also of books that hledger can't read."""
     problem = books.problem()
     try:
-        return read_overview(books).book.model_copy(update={"problem": problem})
+        return read_overview(books, {}).book.model_copy(update={"problem": problem})
     except DomainValidationError as exc:
         # Someone may have broken them right after the first look.
         problem = books.problem() or str(exc)

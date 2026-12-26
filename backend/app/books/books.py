@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -19,7 +19,7 @@ from ..services.errors import (
     ServiceUnavailableError,
 )
 from .accept import Accepted, Workspace, accept
-from .draft import Draft, find_entry
+from .draft import Draft, days_of, find_entry
 from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode
@@ -174,6 +174,15 @@ class Books:
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents(), entry_id)[2]
 
+    def days(self) -> dict[str, str | None]:
+        """The day of each transaction by its id, or None if its year isn't written with it."""
+        return days_of(self._documents())
+
+    def read(self, file: str) -> str:
+        """The text of a file of the books, or nothing if there's no such file."""
+        document = self._documents().get(file)
+        return document.text() if document else ""
+
     def accounts(self) -> dict[str, dict[str, str]]:
         """The accounts declared in accounts.journal, with their tags."""
         return declared(self._documents(), "account")
@@ -196,18 +205,46 @@ class Books:
 
     @contextmanager
     def write(self, message: str) -> Iterator[Draft]:
-        """Change the books: all that's done to the draft is applied when the block ends."""
+        """Change the books: all that's done to the draft is applied when the block ends.
+
+        Nobody else can write until then. For what takes longer than a usual save, there's
+        `prepare_and_write`.
+        """
         with self._store.writing():
             start = self._accepted()
-            with (
-                self._store.scratch() as scratch,
-                closing(Draft(start, Workspace(scratch, self._hledger), message)) as draft,
-            ):
+            with self._store.scratch() as scratch, self._draft(start, scratch, message) as draft:
                 yield draft
+                self._apply(start, draft.finish(), draft.message)
+
+    def prepare_and_write[T](self, message: str, work: Callable[[Draft], T]) -> T:
+        """Like `write`, but others can write as well while `work` changes the draft.
+
+        If someone does, `work` is called again with a new draft. The last time, they wait.
+        """
+        for _ in range(_ATTEMPTS):
+            with ExitStack() as stack:
+                with self._store.writing():
+                    start = self._accepted()
+                    scratch = stack.enter_context(self._store.scratch())
+                draft = stack.enter_context(self._draft(start, scratch, message))
+                answer = work(draft)
                 result = draft.finish()
-                if result.files != start.files:
-                    self._store.apply(start.files, result.files, draft.message)
-                    self._remember(_Seen(result.files, result, ""))
+                if result.files == start.files:
+                    return answer
+                with self._store.writing():
+                    if self._accepted().files == start.files:
+                        self._apply(start, result, draft.message)
+                        return answer
+        with self.write(message) as draft:
+            return work(draft)
+
+    def _draft(self, start: Accepted, scratch: Path, message: str) -> closing[Draft]:
+        return closing(Draft(start, Workspace(scratch, self._hledger), message))
+
+    def _apply(self, start: Accepted, result: Accepted, message: str) -> None:
+        if result.files != start.files:
+            self._store.apply(start.files, result.files, message)
+            self._remember(_Seen(result.files, result, ""))
 
     def undo(self, change_id: str) -> Change:
         """Put back what one change touched, as a new change. Undoing that one redoes it."""

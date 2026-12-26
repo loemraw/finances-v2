@@ -18,7 +18,7 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 - **Desktop (`>= 768px`):** Compact single-row monochrome top bar (brand + primary nav left, quiet theme toggle + utility links right) over a centered max-width content container with flush outer gridlines. Active routes use bold ink and a solid bottom bar anchored to the topbar hairline.
 - **Mobile (`< 768px`):** Top bar collapses to brand + bordered `Menu` button opening a flat stacked drawer. All interactive touch targets stay `>= 44×44px` with zero horizontal overflow.
 - **Buttons and links:** Buttons are always boxed, and underlined text is always a link. There are no exceptions, not even for small actions such as "Delete".
-- **Tables:** Full columns on desktop. On mobile each row folds into two lines, with secondary columns under the name, instead of scrolling sideways (`data-fold` in `Table.svelte`).
+- **Tables:** Full columns on desktop. On mobile each row folds into two lines, with secondary columns under the name, instead of scrolling sideways (`data-fold` in `Table.svelte`). Rows with a picker, as on Transactions, take a third line for it, and a fourth if there are two buttons.
 - **hledger's messages:** Never wrapped, because they mark places in the lines above. The block scrolls sideways by itself, also with the keyboard (`Reason.svelte`, used for every error).
 - **Skip link:** First focusable control jumps to `<main id="main-content">`, rendering as a full-width top focus bar above the header when focused. Programmatic `tabindex="-1"` landmark targets suppress click outlines.
 
@@ -37,4 +37,4 @@ Rules for adding or changing UI primitives:
 1. Keep base component styling in `patterns.css` inside `@layer components`—do not use Svelte scoped `<style>` blocks, so custom CSS never fights hashed selectors.
 2. Label every component and sub-part with stable semantic `.ui-*` classes and `data-ui` / `data-*` state attributes, and accept an optional `class` prop.
 3. Reference CSS custom properties only; never hardcode hex colors outside `src/lib/design/` or use inline `style=` attributes (enforced by `frontend/eslint.config.js` and `tests/unit/test_layering.py`).
-4. Lists of choices use the browser's own picker through `SelectField`, never a `datalist` or a custom list, so controls don't mix native and non-native looks.
+4. Lists of choices use the browser's own picker through `SelectField`, never a `datalist` or a custom list, so controls don't mix native and non-native looks. Groups in a list are its `optgroup`s.

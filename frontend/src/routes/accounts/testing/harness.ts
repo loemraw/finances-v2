@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { FakeTransactions } from '../../transactions/testing/fake-transactions';
 import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
 import Host from './Host.svelte';
+import { FakeBanks } from '../../banks/testing/fake-banks';
 
 /**
  * Renders the real pages with only HTTP and SvelteKit's own modules faked.
@@ -37,11 +39,17 @@ class BrowserRequest extends NodeRequest {
 
 export let backend = new FakeBackend();
 
+/** The transactions in the backend's books. */
+export let transactions = new FakeTransactions(backend);
+
 /** Where the pages asked to go. */
 export const destinations = kit.destinations;
 
 /** The address of the page that is open. */
 export const address = () => kit.normal(kit.page.url);
+
+/** The banks that are connected, and SimpleFIN behind them. */
+export let banks = new FakeBanks(backend);
 
 /** The address of an account's page, or of one below it such as `/edit`. */
 export function pathTo(account: StoredAccount | string, below = ''): string {
@@ -92,11 +100,13 @@ beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
 	expect(new Date().getDate(), 'the tests run in New York time').toBe(24);
 	backend = new FakeBackend();
+	transactions = new FakeTransactions(backend);
 	destinations.length = 0;
 	kit.navigating.reset();
 	shown = null;
 	loading = false;
 	layouts = new Map();
+	banks = new FakeBanks(backend);
 });
 
 afterEach(async () => {
@@ -349,7 +359,7 @@ export async function findAlertAsWritten(words: string): Promise<void> {
 export function statusText(): string {
 	return screen
 		.queryAllByRole('status')
-		.map((status) => status.textContent)
+		.map((status) => status.textContent.replace(/\s+/g, ' ')) // as a browser shows it
 		.join('\n');
 }
 

@@ -13,7 +13,7 @@ export { default as Notice } from './Notice.svelte';
 export { default as PageHeader } from './PageHeader.svelte';
 export { default as Reason } from './Reason.svelte';
 export { default as SavingNote } from './SavingNote.svelte';
-export { default as SelectField, type SelectOption } from './SelectField.svelte';
+export { default as SelectField, type SelectGroup, type SelectOption } from './SelectField.svelte';
 export { default as Table } from './Table.svelte';
 export { default as TextField } from './TextField.svelte';
 export { default as ThemeToggle } from './ThemeToggle.svelte';

@@ -16,6 +16,7 @@ from .config import Settings, get_settings
 from .routers.api import router as api_router
 from .routers.deps import answer_errors
 from .routers.guard import WriteGuard
+from .services.bank_sync import Banks
 from .services.overview import UNEXPLAINED
 
 
@@ -29,6 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="finances-v2 API", version=cfg.app_version, lifespan=lifespan)
     app.state.settings = cfg
+    app.state.banks = Banks(cfg)
     answer_errors(app)
     app.add_middleware(WriteGuard, allowed_origins=cfg.cors_origin_list())
     app.add_middleware(

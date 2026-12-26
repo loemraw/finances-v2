@@ -2,11 +2,25 @@
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
-	import { formatDate, formatList, formatMoney, formatPrice, formatQuantity } from '$lib/format';
-	import { accountAddress } from '$lib/navigation';
+	import {
+		formatDate,
+		formatList,
+		formatMoney,
+		formatPrice,
+		formatQuantity,
+		formatRecentDate
+	} from '$lib/format';
+	import { accountAddress, accountSearch, searchAddress } from '$lib/navigation';
 	import { Button, Figure, LinkButton, Notice, PageHeader, Reason, Table } from '$lib/ui';
 	import AddHoldingForm from './AddHoldingForm.svelte';
-	import { assetName, isZero, loadRegister, type Holding, type RegisterEntry } from './data';
+	import {
+		assetName,
+		isZero,
+		loadRegister,
+		type BankSays,
+		type Holding,
+		type RegisterEntry
+	} from './data';
 	import History from './History.svelte';
 	import { HoldingDraft } from './holding-draft.svelte';
 	import {
@@ -46,7 +60,9 @@
 	 */
 	let isStale = $state(false);
 	let openForm = $state.raw<
-		{ kind: 'update'; asset: string; startOnPrice: boolean } | { kind: 'add' } | null
+		| { kind: 'update'; asset: string; startOnPrice: boolean; said?: BankSays }
+		| { kind: 'add' }
+		| null
 	>(null);
 	let draft = $state.raw<HoldingDraft | null>(null);
 	/** The asset chosen in the history, whose entries may still be on their way. */
@@ -70,10 +86,18 @@
 	const updating = $derived.by(() => {
 		const form = openForm;
 		return form?.kind === 'update'
-			? account.holdings.find((h) => h.asset === form.asset)
+			? (account.holdings.find((h) => h.asset === form.asset) ?? nothingOf(form.asset))
 			: undefined;
 	});
 
+	/** A bank can say that there is something that the account has never held. */
+	const nothingOf = (asset: string): Holding => ({
+		asset,
+		quantity: '0',
+		price: null,
+		price_date: null,
+		value: null
+	});
 	const money = (amount: string) => formatMoney(amount, main);
 	const count = (n: number) => `${n} empty ${n === 1 ? 'holding' : 'holdings'}`;
 	const nameOf = (asset: string) => assetName(asset, loaded.book.assets);
@@ -170,13 +194,27 @@
 	}
 
 	function openUpdate(holding: Holding) {
-		if (updating?.asset === holding.asset) {
+		if (openForm?.kind === 'update' && openForm.asset === holding.asset && !openForm.said) {
 			void focusOn('form input');
 			return;
 		}
 		clearStatus();
 		void choose(holding.asset);
 		openForm = { kind: 'update', asset: holding.asset, startOnPrice: false };
+	}
+
+	/** Update the holding with what the bank says, to look at before it's saved. */
+	function openSaid(said: BankSays) {
+		const { asset } = said.balance;
+		if (openForm?.kind === 'update' && openForm.said) {
+			void focusOn('form input');
+			return;
+		}
+		clearStatus();
+		if (account.holdings.some((holding) => holding.asset === asset)) {
+			void choose(asset);
+		}
+		openForm = { kind: 'update', asset, startOnPrice: false, said };
 	}
 
 	function openAdd() {
@@ -197,7 +235,7 @@
 		}
 		if (holding) {
 			openForm = { kind: 'update', asset: holding.asset, startOnPrice: holding.price === null };
-		} else if (account.holdings.length === 0) {
+		} else if (account.holdings.length === 0 && !account.bank_says) {
 			openAdd();
 		}
 	}
@@ -324,6 +362,7 @@
 <div bind:this={body}>
 	<PageHeader title={account.name} lead={[account.bank, account.last4].filter(Boolean).join(' ')}>
 		{#snippet actions()}
+			<LinkButton href={searchAddress(accountSearch(account.id))}>All activity</LinkButton>
 			{#if !isArchived}
 				<Button
 					data-add-holding
@@ -371,6 +410,23 @@
 				</p>
 			{/if}
 		</Figure>
+	{/if}
+
+	{#if account.bank_says?.differs && !isArchived}
+		{@const said = account.bank_says}
+		<div class="ui-section">
+			<Notice>
+				<div class="ui-stack ui-stack--sm">
+					<p>
+						The bank has {formatQuantity(said.balance.quantity, said.balance.asset)}
+						{said.balance.asset} as of {formatRecentDate(said.date)}
+					</p>
+					<div>
+						<Button disabled={busy || isStale} onclick={() => openSaid(said)}>Record it</Button>
+					</div>
+				</div>
+			</Notice>
+		</div>
 	{/if}
 
 	{@render result('holdings')}
@@ -448,12 +504,16 @@
 	{/if}
 
 	{#if updating && openForm?.kind === 'update'}
-		{#key updating.asset}
+		{#key openForm}
 			<UpdateForm
 				accountId={account.id}
 				holding={updating}
 				{main}
 				startOnPrice={openForm.startOnPrice}
+				said={openForm.said && {
+					quantity: openForm.said.balance.quantity,
+					day: openForm.said.date
+				}}
 				bind:busy
 				onsaved={(saved) => updating && finishUpdate(updating.asset, saved)}
 				oncancel={closeForm}

@@ -91,9 +91,9 @@ def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> s
     return f"{prefix}0.{'0' * (-split)}{digit_str}"
 
 
-def canonicalize_quantity(raw: object) -> str:
+def canonicalize_quantity(raw: object, *, field: str = "quantity") -> str:
     """Canonicalize a signed exact decimal quantity string."""
-    return _canonicalize_decimal(raw, field="quantity", allow_negative=True)
+    return _canonicalize_decimal(raw, field=field, allow_negative=True)
 
 
 def canonicalize_rate(raw: object, *, field: str = "rate") -> str:
