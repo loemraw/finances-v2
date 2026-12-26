@@ -1,5 +1,6 @@
 import { reasonFor } from '$lib/api/client';
-import { loadBook, type Book, type Fetch } from '$lib/books/book';
+import { withBook, type Book, type Failed, type Fetch, type Ready } from '$lib/books/book';
+import { isCategory, loadBudget } from '../budgets/data';
 import {
 	isZero,
 	loadAccount,
@@ -14,14 +15,19 @@ import {
  * What each page shows. Its `load` gets this before the page appears, and the page gets it again
  * to refresh. A failure is part of the result, so that the page can show it.
  */
-type Ready<T> = { state: 'ready'; problem: string | null } & T;
-type Failed = { state: 'failed'; problem: string | null; reason: string };
 type NotFound = { state: 'not-found'; problem: string | null };
 
 export type ListPage = Ready<{ book: Book; list: Accounts }> | Failed;
 export type NewPage = Ready<{ banks: string[] }> | Failed;
-export type EditPage = Ready<{ account: Account; banks: string[] }> | NotFound | Failed;
+export type EditPage = Ready<EditData> | NotFound | Failed;
 export type AccountPage = Ready<AccountData> | NotFound | Failed;
+
+export interface EditData {
+	account: Account;
+	banks: string[];
+	/** The categories that the budget can show it under, or null if there is no budget. */
+	categories: string[] | null;
+}
 
 export interface AccountData {
 	book: Book;
@@ -40,23 +46,6 @@ export interface HoldingHistory {
 	problem: string | null;
 }
 
-/** Read what a page needs along with the book, which every page needs to say what's wrong. */
-async function withBook<T>(
-	fetch: Fetch | undefined,
-	read: (book: Promise<Book>) => Promise<T>
-): Promise<T | Failed> {
-	const book = loadBook(fetch);
-	try {
-		return await read(book);
-	} catch (err) {
-		const problem = await book.then(
-			({ problem }) => problem,
-			() => null
-		);
-		return { state: 'failed', problem, reason: reasonFor(err) };
-	}
-}
-
 export function loadListPage(fetch?: Fetch): Promise<ListPage> {
 	return withBook<ListPage>(fetch, async (loading) => {
 		const [book, list] = await Promise.all([loading, loadAccounts(fetch)]);
@@ -73,11 +62,20 @@ export function loadNewPage(fetch?: Fetch): Promise<NewPage> {
 
 export function loadEditPage(id: string, fetch?: Fetch): Promise<EditPage> {
 	return withBook<EditPage>(fetch, async (loading) => {
-		const [{ banks, problem }, account] = await Promise.all([loading, loadAccount(id, fetch)]);
+		const [{ banks, problem }, account, categories] = await Promise.all([
+			loading,
+			loadAccount(id, fetch),
+			loadCategories(loading, fetch)
+		]);
 		return account === null
 			? { state: 'not-found', problem }
-			: { state: 'ready', problem, account, banks };
+			: { state: 'ready', problem, account, banks, categories };
 	});
+}
+
+async function loadCategories(loading: Promise<Book>, fetch?: Fetch): Promise<string[] | null> {
+	const { main } = await loading;
+	return main === null ? null : (await loadBudget(null, fetch)).targetable.filter(isCategory);
 }
 
 /** With the history of the given asset, or of the first one there is any of. */

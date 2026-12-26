@@ -9,8 +9,9 @@
 	import { AccountDraft } from './account-draft.svelte';
 	import AccountFields from './AccountFields.svelte';
 	import type { Account } from './data';
+	import type { EditData } from './pages';
 
-	let { account, banks }: { account: Account; banks: string[] } = $props();
+	let { account, banks, categories }: EditData = $props();
 
 	const draft = untrack(() => new AccountDraft(banks, account));
 	let error = $state<string | null>(null);
@@ -66,7 +67,7 @@
 </script>
 
 <form class="ui-form" novalidate onsubmit={save} bind:this={form}>
-	<AccountFields {draft} />
+	<AccountFields {draft} {categories} />
 	{#if error}
 		<Notice tone="error">{error}</Notice>
 	{/if}

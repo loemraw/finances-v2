@@ -5,6 +5,9 @@ export const NO_BANK = '';
 /** Not a name that a bank can have, because the backend trims those. */
 export const NEW_BANK = ' new';
 
+/** The budget shows the account on a line of its own. */
+export const OWN_LINE = '';
+
 /** What someone has typed about an account itself. */
 export class AccountDraft {
 	name = $state('');
@@ -15,6 +18,8 @@ export class AccountDraft {
 	/** Asked once, when the account is added. */
 	kind = $state<Kind | ''>('');
 	isEveryday = $state(false);
+	/** The category to show it under in the budget, or OWN_LINE. */
+	budgetUnder = $state(OWN_LINE);
 	errors = $state<{ name?: string; bank?: string; last4?: string; kind?: string }>({});
 	/** The banks to choose from. Without any, the bank is only typed. */
 	readonly banks: string[];
@@ -27,6 +32,7 @@ export class AccountDraft {
 		this.bank = banks.length === 0 ? NEW_BANK : (account?.bank ?? NO_BANK);
 		this.last4 = account?.last4 ?? '';
 		this.isEveryday = account?.everyday ?? false;
+		this.budgetUnder = account?.budget_under ?? OWN_LINE;
 	}
 
 	validate(): boolean {
@@ -56,9 +62,14 @@ export class AccountDraft {
 	changes(): Schemas['AccountUpdateIn'] {
 		const typed = { ...this.#typed(), everyday: this.isEveryday };
 		const account = this.account;
-		return Object.fromEntries(
+		const changed: Schemas['AccountUpdateIn'] = Object.fromEntries(
 			Object.entries(typed).filter(([key, value]) => value !== account?.[key as keyof typeof typed])
 		);
+		// The budget shows an everyday account nowhere, so nobody was asked.
+		if (!this.isEveryday && this.budgetUnder !== (account?.budget_under ?? OWN_LINE)) {
+			changed.budget_under = this.budgetUnder || null;
+		}
+		return changed;
 	}
 
 	#typed() {
