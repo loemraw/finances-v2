@@ -132,9 +132,15 @@ export class FakeBudget {
 		return this.backend.accounts.find((account) => account.id === id)?.budget_under ?? null;
 	}
 
+	/** Whether it is an everyday account, which can become one after it got a target. */
+	private isEveryday(id: string): boolean {
+		return this.backend.accounts.some((account) => account.id === id && account.everyday);
+	}
+
 	/** Everything a target can be set on, with the categories that are only a level. */
 	private get targetable(): string[] {
 		const all = [...this.declared].flatMap((id) => {
+			if (this.isEveryday(id)) return [];
 			if (!/^(Income|Expenses):/.test(id)) return this.underOf(id) === null ? [id] : [];
 			const levels = id.split(':');
 			return levels.slice(1).map((_, index) => levels.slice(0, index + 2).join(':'));
@@ -185,7 +191,7 @@ export class FakeBudget {
 		const month = this.read(query.get('month') ?? current);
 		if (this.backend.main === null) throw new Refusal(409, NO_MAIN);
 
-		const all = this.happened.filter((one) => one.month === month);
+		const all = this.happened.filter((one) => one.month === month && !this.isEveryday(one.id));
 		const counted = all.filter((one) => !one.id.startsWith('Equity:'));
 		const unexplained = all.filter((one) => one.id === 'Equity:Unexplained changes');
 		const places = [...new Set(counted.map((one) => one.id))].map((id) => {
@@ -269,9 +275,12 @@ export class FakeBudget {
 		if (typeof only_month !== 'boolean') throw new Refusal(422, 'only_month must be given');
 		if (body.amount === undefined) throw new Refusal(422, 'amount must be given');
 		const amount = body.amount === null ? null : decimal(body, 'amount');
-		const under = this.underOf(id);
+		// One that's there can always be removed, whatever has become of what it's for.
+		const isRemoval = amount === null && this.rules.some((rule) => rule.id === id);
+		const under = isRemoval ? null : this.underOf(id);
 		if (under !== null) throw new Refusal(409, `${id} is shown under ${under}`);
-		if (!this.targetable.includes(id)) throw new Refusal(422, `There is nothing called ${id}`);
+		if (!isRemoval && !this.targetable.includes(id))
+			throw new Refusal(422, `There is nothing called ${id}`);
 		const inTheWay = [...this.declared].find(
 			(other) =>
 				other !== id &&

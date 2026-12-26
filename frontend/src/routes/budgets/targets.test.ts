@@ -8,12 +8,14 @@ import {
 	field,
 	findAlert,
 	open,
+	optionsOf,
 	prepare,
 	press,
 	settle,
 	statusText,
 	textOf
 } from '../accounts/testing/harness';
+import { click, dropDisabledFocus } from '../transactions/testing/helpers';
 import {
 	addMonth,
 	BROKERAGE,
@@ -23,9 +25,11 @@ import {
 	formCalled,
 	formIsClosed,
 	isChosen,
+	line,
 	listed,
 	openBudget,
 	openForm,
+	table,
 	words
 } from './testing/helpers';
 
@@ -219,7 +223,131 @@ describe('removing a target', () => {
 	});
 });
 
+describe('what a target can be added for', () => {
+	it('leaves out what is inside something that has one', async () => {
+		addMonth();
+		budget.spend(DECEMBER, {
+			'Expenses:Home:Mortgage:Interest': '-900',
+			'Expenses:Home:Mortgage insurance': '-40',
+			'Expenses:Home:Repairs': '-60'
+		});
+		budget.addTarget('Expenses:Home:Mortgage', '-1000', '2026-10');
+		await openBudget();
+		const offered = async (month: string) => {
+			const form = await openForm('Add a target', 'Add a target');
+			expect(form).toHaveTextContent(`From ${month} on`);
+			return optionsOf(field('What for', form));
+		};
+
+		const now = await offered('December');
+		expect(now).not.toContain('Home: Mortgage: Interest');
+		expect(now).not.toContain('Home: Mortgage');
+		expect(now).toEqual(expect.arrayContaining(['Home: Mortgage insurance', 'Home: Repairs']));
+
+		// It had none yet in September.
+		await openBudget('/budgets?month=2026-09', 'September 2026');
+		expect(await offered('September')).toEqual(
+			expect.arrayContaining(['Home: Mortgage', 'Home: Mortgage: Interest'])
+		);
+	});
+});
+
+describe('an account with a target that becomes an everyday one', () => {
+	it.each([
+		{ what: 'every month', only_month: false, after: ['-400', null, null, null] },
+		{ what: 'December', only_month: true, after: [null, null, null, null] }
+	])('keeps the target of $what, which can only be removed', async ({ only_month, after }) => {
+		addMonth();
+		budget.addTarget(BROKERAGE, '-400', only_month ? DECEMBER : '2026-10', { only_month });
+		backend.accountCalled('Brokerage')!.everyday = true;
+		await openBudget();
+
+		expect(listed('Targets', ['Brokerage'])).toEqual(['Brokerage']);
+		expect(listed('Everything else', ['Brokerage'])).toEqual([]);
+		// The spec has no words for that nothing counts toward it any more.
+		expect(textOf(table('Targets'))).toMatch(/\bcounts?\b/i);
+		expect(words('Brokerage')).not.toMatch(/\d (left|over|to come|extra)/);
+		const buttons = within(line('Brokerage')).getAllByRole('button');
+		expect(buttons).toHaveLength(1);
+		expect(buttons[0]).toHaveAccessibleName(/^Remove target/);
+		expect(screen.queryByRole('button', { name: /^(Set|Change).*Brokerage/ })).toBeNull();
+
+		await click(buttons[0]!);
+		await waitFor(() => expect(listed('Targets', ['Brokerage'])).toEqual([]));
+		await settle();
+		expect(targets(BROKERAGE)).toEqual(after);
+		expect(backend.sent).toHaveLength(1);
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(document.activeElement, 'its button is gone').not.toBe(document.body);
+	});
+});
+
 describe('a target that is not saved', () => {
+	it.each(['The disk is full', "Couldn't reach the app"])(
+		'keeps the focus on the page when removing fails: %s',
+		async (reason) => {
+			addMonth();
+			budget.addTarget(GROCERIES, '-500', '2026-10');
+			await openBudget();
+			const form = await openForm('Change target for Groceries', FORM);
+			const release = backend.hold('PUT', /./);
+			await click(within(form).getByRole('button', { name: 'Remove target' }));
+			await waitFor(() => expect(backend.sent).toHaveLength(1));
+			dropDisabledFocus();
+			if (reason === 'The disk is full') backend.failNext('PUT', /./, reason);
+			else backend.offline = true;
+			release();
+
+			await findAlert(reason);
+			await settle();
+			expect(document.activeElement).not.toBe(document.body);
+		}
+	);
+
+	const TRAVEL = 'Expenses:Travel';
+	const LOST = [
+		{ what: 'a change', id: GROCERIES, had: '-500', opener: 'Change target for Groceries' },
+		{ what: 'a new one', id: GROCERIES, had: null, opener: 'Set a target for Groceries' },
+		{ what: 'an added one', id: TRAVEL, had: null, opener: 'Add a target' },
+		// Without its target, a line in which nothing happened is gone, and what is open in it.
+		{ what: 'a removal', id: TRAVEL, had: '-250', opener: 'Change target for Travel' }
+	];
+	it.each(LOST.flatMap((one) => [false, true].map((isOffline) => ({ ...one, isOffline }))))(
+		'shows what is so when only the answer is lost: $what, with "Try again": $isOffline',
+		async ({ what, id, had, opener, isOffline }) => {
+			addMonth();
+			budget.declare(TRAVEL);
+			if (had) budget.addTarget(id, had, '2026-10');
+			await openBudget();
+			const isAdded = opener === 'Add a target';
+			const name = id === TRAVEL ? 'Travel' : 'Groceries';
+			const form = await openForm(opener, isAdded ? opener : `Target for ${name}`);
+			if (isAdded) await choose(field('What for', form), name);
+			backend.losesAnswer = true;
+			backend.offlineAfterSave = isOffline;
+			if (what === 'a removal') await press('Remove target', form);
+			else {
+				await fillIn(form, '600', 'From December on');
+				await press('Save', form);
+			}
+
+			if (isOffline) {
+				const again = await screen.findByRole('button', { name: 'Try again' });
+				backend.offline = backend.offlineAfterSave = false;
+				await click(again);
+			}
+
+			const isThere = what !== 'a removal';
+			await waitFor(() => expect(listed('Targets', [name])).toEqual(isThere ? [name] : []));
+			await settle();
+			if (isThere) expect(words(name)).toMatch(/600\.00/);
+			expect(budget.target(id, DECEMBER)?.amount).toBe(isThere ? '-600' : undefined);
+			const said = [...screen.queryAllByRole('alert').map(textOf), statusText()].join(' ');
+			expect(said).toMatch(/(isn't|not) clear|may not have been/i);
+			expect(backend.sent, 'nothing is sent again by itself').toHaveLength(1);
+		}
+	);
+
 	it.each([
 		{ why: 'another one is in the way', button: 'Save', reason: 'Restaurants' },
 		{ why: 'saving fails', button: 'Save', reason: 'The disk is full' },
