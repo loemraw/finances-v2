@@ -2,27 +2,31 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
-from dataclasses import dataclass, field
-from datetime import date
+from collections.abc import Callable, Iterator, Sequence, Set
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 from sys import getsizeof
+from threading import Lock
 from typing import Any
 
 from ..services.errors import (
     ConflictError,
     DomainValidationError,
     NotFoundError,
+    ServiceUnavailableError,
 )
 from .accept import Accepted, Workspace, accept
 from .draft import Draft, find_entry
 from .git import Commit
-from .hledger import MAIN, Hledger, parse_report
-from .journal import Document, decode
+from .hledger import MAIN, Hledger, Names, parse_report
+from .journal import ACCOUNTS, Document, declared, decode
+from .names import account_name
 from .records import Change, Entry, Snapshot
 from .store import Store
-from .undo import added_declarations, undo
+from .undo import added_declarations, has_newer_account_under, standings, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -32,9 +36,23 @@ include transactions/*.journal
 """
 _FIRST_MESSAGE = "New books"
 _ATTEMPTS = 5
+_PROCESSES = 4
 # In bytes. A list of every transaction can take 2 kB for each.
 _MOST_KEPT = 16 * 2**20
 _MOST_KEPT_OF_ONE = 2 * 2**20
+
+# The old name would come back for what was there before, and the rest would stay behind.
+_SPLIT = (
+    "The account was used again under its new name, so this can't be undone any more. "
+    "Change the name or the bank back on the account's page instead."
+)
+# An account passes its tags on to those below it, so the newer one would get those of the old one.
+_IN_THE_WAY = (
+    "There's a newer account under the old name now, so this can't be undone any more. Give that "
+    "one another name or bank first."
+)
+
+type _Question = tuple[str | tuple[str, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -48,11 +66,11 @@ class _Seen:
 
 @dataclass
 class _Outputs:
-    """What hledger said about these files on this day, by its arguments."""
+    """What hledger said about these files on this day, by what it was asked."""
 
     files: Snapshot
     day: date  # part of what a report with "this month" depends on
-    texts: dict[tuple[str, ...], str] = field(default_factory=dict)
+    texts: dict[_Question, list[str]] = field(default_factory=dict)
     size: int = 0
 
 
@@ -64,10 +82,14 @@ class Books:
         self._seen: _Seen | None = None
         self._last_accepted: Accepted | None = None
         self._outputs = _Outputs({}, date.min)
+        self._asking: dict[_Question, Lock] = {}
 
     @classmethod
-    def create(cls, folder: Path, *, hledger: str) -> Books:
-        """Start new, empty books in a folder that doesn't exist yet or is empty."""
+    def create(cls, folder: Path, *, hledger: str, accounts: Sequence[str] = ()) -> Books:
+        """Start new, empty books in a folder that doesn't exist yet or is empty.
+
+        `accounts` are declared from the start, so no undo can remove them.
+        """
         program = Hledger(hledger)
         if folder.exists() and not folder.is_dir():
             raise ConflictError("There's already a file where the books should go.")
@@ -87,7 +109,7 @@ class Books:
             store.folder.chmod(0o700)
             files = {
                 MAIN: _MAIN_TEXT,
-                "accounts.journal": b"",
+                ACCOUNTS: "".join(f"account {account_name(name)}\n" for name in accounts).encode(),
                 "prices.journal": b"",
                 "budget.journal": b"",
                 f"transactions/{date.today().year}.journal": b"",
@@ -110,6 +132,10 @@ class Books:
 
     # Reading
 
+    @property
+    def hledger_version(self) -> str:
+        return self._hledger.version
+
     def report(self, *args: str) -> Any:
         """What `hledger ARGS -O json` says about the files as they are now.
 
@@ -121,24 +147,50 @@ class Books:
         """The lines of `hledger ARGS` that aren't empty."""
         return [line for line in self._output(*args).splitlines() if line.strip()]
 
-    def entry(self, entry_id: str) -> Entry:
+    def outputs(self, *commands: Sequence[str], also: str = "") -> list[str]:
+        """What each of several commands says about the same state of the books.
+
+        A few of them run at once, and each run reads the files only once, so this is much faster
+        than one after the other. `also` is journal text to read as if it were in the books.
+        """
+        return list(
+            self._answer((*map(tuple, commands), also), lambda: self._run_some(commands, also))
+        )
+
+    def names(self) -> Names:
+        """The names of the accounts and assets. The last check has listed them already."""
         self._notice_changes()
         with self._store.reading() as files:
             seen = self._seen
-            accepted = seen.accepted if seen and seen.files == files else None
-            documents = (
-                accepted.documents
-                if accepted
-                else {name: Document(decode(content)) for name, content in files.items()}
-            )
-            return find_entry(documents, entry_id)[2]
+            if seen and seen.accepted and seen.files == files:
+                return seen.accepted.names
+            return self._hledger.names(self._store.folder)
+
+    def problem(self) -> str | None:
+        """hledger's message, if a change made by hand doesn't pass its check."""
+        self._notice_changes()
+        return (self._seen.problem if self._seen else "") or None
+
+    def entry(self, entry_id: str) -> Entry:
+        return find_entry(self._documents(), entry_id)[2]
+
+    def accounts(self) -> dict[str, dict[str, str]]:
+        """The accounts declared in accounts.journal, with their tags."""
+        return declared(self._documents(), "account")
+
+    def assets(self) -> dict[str, dict[str, str]]:
+        """The assets declared in accounts.journal, with their tags."""
+        return declared(self._documents(), "commodity")
 
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""
         self._notice_changes(also_commits=True)
-        ids = self._store.git.history()
+        history = self._store.git.history()
+        ids = list(history)
         start = 0 if before is None else self._position(ids, before) + 1
-        return self._changes(ids[start : start + max(limit, 0)])
+        standing = standings(history)
+        changes = self._changes(ids[start : start + max(limit, 0)])
+        return [replace(change, undone=standing[change.id].undone) for change in changes]
 
     # Writing
 
@@ -147,8 +199,10 @@ class Books:
         """Change the books: all that's done to the draft is applied when the block ends."""
         with self._store.writing():
             start = self._accepted()
-            with self._store.scratch() as scratch:
-                draft = Draft(start, Workspace(scratch, self._hledger), message)
+            with (
+                self._store.scratch() as scratch,
+                closing(Draft(start, Workspace(scratch, self._hledger), message)) as draft,
+            ):
                 yield draft
                 result = draft.finish()
                 if result.files != start.files:
@@ -156,35 +210,53 @@ class Books:
                     self._remember(_Seen(result.files, result, ""))
 
     def undo(self, change_id: str) -> Change:
-        """Put back what one change touched, as a new change."""
+        """Put back what one change touched, as a new change. Undoing that one redoes it."""
         with self._store.writing():
             start = self._accepted()
             git = self._store.git
-            ids = git.history()
-            [commit] = git.commits([ids[self._position(ids, change_id)]])
+            history = git.history()
+            self._position(list(history), change_id)
+            standing = standings(history)[change_id]
+            [commit, original] = git.commits([change_id, standing.original])
             if commit.parent is None:
                 raise ConflictError(
                     "The first change is where the books begin. It can't be undone."
                 )
+            if standing.undone:
+                raise ConflictError("This change is undone already.")
             before, after = git.files(commit.parent), git.files(commit.id)
             files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
                 workspace = Workspace(scratch, self._hledger)
                 try:
                     added = added_declarations(before, after)
+                    # Where accounts lost their declaration, those that got one have a new name.
+                    renamed = _accounts(added_declarations(after, before))
+                    names = _accounts(added) if renamed else set()
+                    if names and has_newer_account_under(names, after, start.files):
+                        raise ConflictError(_SPLIT)
+                    if has_newer_account_under(renamed, after, start.files):
+                        raise ConflictError(_IN_THE_WAY)
                     if added and start.files != after:
                         # What a later change uses as well has to stay declared.
                         workspace.show(files)
                         if keep := added & workspace.undeclared():
+                            if names and _accounts(keep):
+                                raise ConflictError(_SPLIT)
                             files = undo(before, after, start.files, start.documents, keep)
                     result = accept(files, workspace, start)
                 except DomainValidationError as exc:
                     raise ConflictError(
-                        f"The books wouldn't be right any more without this change: {exc}"
+                        f"The books wouldn't be right any more without this change:\n{exc}"
                     ) from exc
-            undone = self._store.apply(start.files, result.files, f"Undo: {commit.message}")
+            message = f"{'Redo' if standing.takes_back else 'Undo'}: {original.message}"
+            undone = self._store.apply(start.files, result.files, message, undoes=commit.id)
             self._remember(_Seen(result.files, result, ""))
-            return self._changes([undone])[0]
+            try:
+                return self._changes([undone])[0]
+            except ServiceUnavailableError:
+                # It's undone all the same, so this mustn't look as if it weren't.
+                return Change(undone, datetime.now(UTC), message, "")
 
     # Changes made by hand
 
@@ -223,7 +295,7 @@ class Books:
         recorded = store.git.files(store.head) if store.head else files
         seen = self._seen
         if seen is None or seen.files != files:
-            seen = self._look_at(files)
+            seen = self._look_at(files, recorded)
         if seen.accepted and seen.accepted.files != recorded:
             by_hand = files != recorded
             message = "Changed by hand" if by_hand else "Added missing ids"
@@ -236,28 +308,51 @@ class Books:
         self._seen = seen
         self._last_accepted = seen.accepted or self._last_accepted
 
-    def _look_at(self, files: Snapshot) -> _Seen:
+    def _look_at(self, files: Snapshot, recorded: Snapshot) -> _Seen:
         with self._store.scratch() as scratch:
             try:
-                accepted = accept(files, Workspace(scratch, self._hledger), self._last_accepted)
+                workspace = Workspace(scratch, self._hledger)
+                accepted = accept(files, workspace, self._last_accepted, recorded)
                 return _Seen(files, accepted, "")
             except DomainValidationError as exc:
                 return _Seen(files, None, str(exc))
 
     # Details
 
-    def _output(self, *args: str) -> str:
-        """hledger's answer, from before if nothing has changed since then."""
+    def _documents(self) -> dict[str, Document]:
         self._notice_changes()
         with self._store.reading() as files:
+            seen = self._seen
+            if seen and seen.accepted and seen.files == files:
+                return seen.accepted.documents
+            return {name: Document(decode(content)) for name, content in files.items()}
+
+    def _output(self, *args: str) -> str:
+        [output] = self._answer(args, lambda: [self._hledger.run(self._store.folder, *args)])
+        return output
+
+    def _run_some(self, commands: Sequence[Sequence[str]], also: str) -> list[str]:
+        count = min(_PROCESSES, len(commands))
+        with ThreadPoolExecutor(count) as pool:
+            folder = self._store.folder
+            shares = [commands[start::count] for start in range(count)]
+            answers = list(pool.map(lambda s: self._hledger.outputs(folder, s, also), shares))
+        return [answers[index % count][index // count] for index in range(len(commands))]
+
+    def _answer(self, question: _Question, ask: Callable[[], list[str]]) -> list[str]:
+        """hledger's answer, from before if nothing has changed since then."""
+        self._notice_changes()
+        # Two pages may want the same report at once. The second one gets what the first one asked.
+        with self._asking.setdefault(question, Lock()), self._store.reading() as files:
             today = date.today()
             kept = self._outputs
             if kept.files != files or kept.day != today:
                 kept = self._outputs = _Outputs(files, today)
-            if args in kept.texts:
-                return kept.texts[args]
-            output = self._hledger.run(self._store.folder, *args)
-            size = sum(map(getsizeof, (output, *args)))
+                self._asking = {}
+            if question in kept.texts:
+                return kept.texts[question]
+            output = ask()
+            size = sum(map(getsizeof, (*output, *question)))
             if size > _MOST_KEPT_OF_ONE:
                 return output
             seen = self._seen
@@ -266,7 +361,7 @@ class Books:
             if seen and seen.accepted and seen.files == files == self._store.files():
                 if kept.size + size > _MOST_KEPT:
                     kept = self._outputs = _Outputs(files, today)
-                kept.texts[args] = output
+                kept.texts[question] = output
                 kept.size += size
             return output
 
@@ -280,3 +375,7 @@ class Books:
         commits: list[Commit] = self._store.git.commits(ids)
         diffs = self._store.git.diffs(commits)
         return [Change(c.id, c.at, c.message, diffs[c.id]) for c in commits]
+
+
+def _accounts(declarations: Set[tuple[str, ...]]) -> set[str]:
+    return {name for kind, name in declarations if kind == "account"}

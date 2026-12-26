@@ -32,6 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
+INSTALLED_HLEDGER = ROOT / ".local" / "bin" / "hledger"  # from scripts/install-hledger
 
 # The main checkout's ports. A linked worktree picks its own.
 PROFILES = {
@@ -216,13 +217,12 @@ def stack_env(profile: str, *, mode: str) -> dict[str, str]:
     ports = load_ports(profile)
     origin_port = app_port(ports, mode)
     pdir = profile_dir(profile)
-    db_path = (pdir / "app.db").resolve()
     key_path = (pdir / "fernet.key").resolve()
     env = os.environ.copy()
     env.update(
         {
             "PYTHONPATH": str(ROOT),
-            "DATABASE_URL": f"sqlite:///{db_path}",
+            "BOOKS_DIR": str((pdir / "books").resolve()),
             "FERNET_KEY_FILE": str(key_path),
             "SIMPLEFIN_BASE_URL": f"http://127.0.0.1:{ports['simplefin_port']}",
             "PLAID_BASE_URL": f"http://127.0.0.1:{ports['plaid_port']}",
@@ -233,6 +233,8 @@ def stack_env(profile: str, *, mode: str) -> dict[str, str]:
             ),
         }
     )
+    if INSTALLED_HLEDGER.is_file():
+        env.setdefault("HLEDGER_BIN", str(INSTALLED_HLEDGER))
     for env_name, path in ensure_plaid_credentials(profile).items():
         env[env_name] = str(path.resolve())
     if mode == "spa":
@@ -286,18 +288,8 @@ def ensure_key(profile: str) -> Path:
     return key_path
 
 
-def run_migrations(profile: str, env: dict[str, str]) -> None:
-    subprocess.run(
-        ["uv", "run", "--project", str(BACKEND_DIR), "alembic", "upgrade", "head"],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        check=True,
-    )
-
-
 def run_seed(profile: str, seed_profile: str, env: dict[str, str]) -> None:
     ensure_key(profile)
-    run_migrations(profile, env)
     subprocess.run(
         [
             "uv",
@@ -392,7 +384,7 @@ def cmd_reset(profile: str, seed_profile: str, mode: str) -> None:
     pdir.mkdir(parents=True, exist_ok=True)
     env = stack_env(profile, mode=mode)
     run_seed(profile, seed_profile, env)
-    print(f"[{profile}] isolated database & fake state reset and seeded ({seed_profile}).")
+    print(f"[{profile}] books and fake state started over ({seed_profile}).")
 
 
 def cmd_seed(profile: str, seed_profile: str, mode: str) -> None:

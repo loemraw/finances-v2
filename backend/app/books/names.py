@@ -50,3 +50,13 @@ def asset_name(symbol: str) -> str:
     if all(char.isalpha() or unicodedata.category(char) == "Sc" for char in symbol):
         return symbol
     return f'"{symbol}"'
+
+
+def tag_value(value: str) -> str:
+    """The value itself, once it's known to fit in a tag. hledger ends one at a comma."""
+    if "," in value or (value and _breaks_a_line(value)):
+        raise DomainValidationError(
+            f"“{value.strip()}” can't be saved: it can't start or end with a space, or contain a "
+            "comma, a semicolon, a line break or two spaces in a row."
+        )
+    return value

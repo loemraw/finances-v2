@@ -20,12 +20,12 @@ up *args:
 down *args:
     ./dev/stack down "$@"
 
-# Reset the isolated dev DB & boundary fakes and re-seed (--seed-profile realistic|empty)
+# Start over with new made-up books and fakes (--seed-profile realistic|empty)
 [positional-arguments]
 reset *args:
     ./dev/stack reset "$@"
 
-# Seed the isolated dev DB if empty (--seed-profile realistic|empty)
+# Start made-up books if there are none yet (--seed-profile realistic|empty)
 [positional-arguments]
 seed *args:
     ./dev/stack seed "$@"
@@ -51,14 +51,14 @@ gen-client:
 
 # Format backend and frontend code
 fmt:
-    uv run --project backend ruff check --fix backend/app backend/migrations dev tests/unit tests/acceptance
-    uv run --project backend ruff format backend/app backend/migrations dev tests/unit tests/acceptance
+    uv run --project backend ruff check --fix backend/app dev tests/unit tests/acceptance
+    uv run --project backend ruff format backend/app dev tests/unit tests/acceptance
     npm --prefix frontend run format
 
 # Run fast unit tests only
 test-unit:
     npm --prefix frontend run test:unit
-    PYTHONPATH="$PWD:$PWD/backend" uv run --project backend pytest -q tests/unit
+    PYTHONPATH="$PWD:$PWD/backend" uv run --project backend pytest -q -n auto tests/unit
 
 # Run owner-owned black-box acceptance tests only
 test-acceptance:

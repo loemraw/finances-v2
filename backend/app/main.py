@@ -1,4 +1,4 @@
-"""FastAPI application factory with CORS and optional single-origin SPA serving."""
+"""The FastAPI app: the API on the books, and the built pages at the same address."""
 
 from __future__ import annotations
 
@@ -11,38 +11,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import models
+from .books import Books
 from .config import Settings, get_settings
-from .db import Base, build_engine, build_session_factory
-from .ledger import install_ledger_triggers
 from .routers.api import router as api_router
+from .routers.deps import answer_errors
+from .routers.guard import WriteGuard
+from .services.overview import UNEXPLAINED
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    _ = models.__all__
     cfg = settings or get_settings()
-    engine = build_engine(cfg.database_url)
-    session_factory = build_session_factory(engine)
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        with engine.begin() as conn:
-            Base.metadata.create_all(conn)
-            install_ledger_triggers(conn, Base.metadata)
-        try:
-            yield
-        finally:
-            engine.dispose()
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.books = open_books(cfg)
+        yield
 
-    app = FastAPI(
-        title="finances-v2 API",
-        version=cfg.app_version,
-        lifespan=lifespan,
-    )
+    app = FastAPI(title="finances-v2 API", version=cfg.app_version, lifespan=lifespan)
     app.state.settings = cfg
-    app.state.engine = engine
-    app.state.session_factory = session_factory
-
+    answer_errors(app)
+    app.add_middleware(WriteGuard, allowed_origins=cfg.cors_origin_list())
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origin_list(),
@@ -55,6 +43,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _mount_spa(app, cfg.web_dir)
 
     return app
+
+
+def open_books(settings: Settings) -> Books:
+    """The books in BOOKS_DIR, or new ones if there's nothing there yet."""
+    folder, hledger = settings.books_dir, settings.hledger_bin
+    if folder.is_dir() and any(folder.glob("*.journal")):
+        return Books.open(folder, hledger=hledger)
+    return Books.create(folder, hledger=hledger, accounts=[UNEXPLAINED])
 
 
 def _mount_spa(app: FastAPI, web_dir: Path) -> None:

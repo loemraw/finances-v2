@@ -2,13 +2,13 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
+	import { today } from '$lib/input';
 	import { goOn } from '$lib/moves';
-	import { upFrom } from '$lib/navigation';
-	import { Button, focusFirstInvalid, LinkButton, Notice } from '$lib/ui';
+	import { accountAddress, upFrom } from '$lib/navigation';
+	import { Button, focusFirstInvalid, LinkButton, Notice, Reason, SavingNote } from '$lib/ui';
 	import { AccountDraft } from './account-draft.svelte';
 	import AccountFields from './AccountFields.svelte';
 	import type { Account } from './data';
-	import SavingNote from './SavingNote.svelte';
 
 	let { account, banks }: { account: Account; banks: string[] } = $props();
 
@@ -20,20 +20,18 @@
 
 	async function update(
 		kind: 'save' | 'archive',
-		changes: Partial<Schemas['AccountUpdateIn']>,
-		next: string
+		changes: Schemas['AccountUpdateIn'],
+		next: (account: Account) => string
 	) {
 		if (running) {
 			return;
 		}
 		running = kind;
 		error = null;
+		let changed: Account;
 		try {
-			await unwrap(
-				api.PATCH('/api/accounts/{account_id}', {
-					params: { path: { account_id: account.id } },
-					body: { reason: 'Update account', ...changes }
-				})
+			changed = await unwrap(
+				api.PATCH('/api/account', { params: { query: { id: account.id } }, body: changes })
 			);
 		} catch (err) {
 			error = reasonFor(err);
@@ -41,7 +39,7 @@
 			return;
 		}
 		if (!isGone) {
-			await goOn(next);
+			await goOn(next(changed));
 		}
 	}
 
@@ -54,11 +52,12 @@
 			void focusFirstInvalid(form);
 			return;
 		}
-		void update('save', draft.values(), `/accounts/${account.id}`);
+		// A new name or bank also gives it another address.
+		void update('save', draft.changes(), ({ id }) => accountAddress(id));
 	}
 
 	function archive() {
-		void update('archive', { status: 'archived', reason: 'Archive account' }, '/accounts');
+		void update('archive', { closed: today() }, () => '/accounts');
 	}
 
 	onDestroy(() => {
@@ -69,7 +68,7 @@
 <form class="ui-form" novalidate onsubmit={save} bind:this={form}>
 	<AccountFields {draft} />
 	{#if error}
-		<Notice tone="error">{error}</Notice>
+		<Notice tone="error"><Reason reason={error} /></Notice>
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary" disabled={running === 'archive'}>Save changes</Button>

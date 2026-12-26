@@ -1,21 +1,12 @@
-"""Integer minor-unit (cents) monetary math and exact decimal amount/quantity/rate helpers."""
+"""Exact decimal numbers as text. No amount ever becomes a float."""
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation
 
 MAX_DECIMAL_RAW_LENGTH = 80
 MAX_DECIMAL_FRACTIONAL_DIGITS = 18
 MAX_DECIMAL_TOTAL_DIGITS = 38
-DECIMAL_SCALE: int = 10**MAX_DECIMAL_FRACTIONAL_DIGITS
-_POW10: tuple[int, ...] = tuple(int(10**i) for i in range(MAX_DECIMAL_FRACTIONAL_DIGITS + 1))
-
-
-def cents_to_decimal_str(cents: int) -> str:
-    """Format signed integer cents as a 2-decimal string without currency symbols."""
-    sign = "-" if cents < 0 else ""
-    whole, frac = divmod(abs(cents), 100)
-    return f"{sign}{whole}.{frac:02d}"
 
 
 def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> str:
@@ -100,101 +91,27 @@ def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> s
     return f"{prefix}0.{'0' * (-split)}{digit_str}"
 
 
-def canonicalize_decimal_value(value: Decimal, *, field: str = "amount") -> str:
-    """Canonicalize an exact Decimal, rounding ROUND_HALF_UP to 18 fractional digits only when
-    the value carries more than 18."""
-    if not value.is_finite():
-        raise ValueError(f"Non-finite decimal {field}: {value!r}")
-    exponent = value.as_tuple().exponent
-    if isinstance(exponent, int) and exponent < -MAX_DECIMAL_FRACTIONAL_DIGITS:
-        with localcontext() as ctx:
-            ctx.prec = MAX_DECIMAL_RAW_LENGTH * 4
-            try:
-                value = value.quantize(
-                    Decimal(1).scaleb(-MAX_DECIMAL_FRACTIONAL_DIGITS), rounding=ROUND_HALF_UP
-                )
-            except InvalidOperation as exc:
-                raise ValueError(f"{field} is out of range") from exc
-    return canonicalize_amount(format(value, "f"), field=field)
-
-
-def sum_decimals(values: list[Decimal]) -> Decimal:
-    """Sum Decimals exactly (the default 28-digit context would round wide values)."""
-    with localcontext() as ctx:
-        ctx.prec = MAX_DECIMAL_RAW_LENGTH * 4
-        return sum(values, Decimal(0))
-
-
 def canonicalize_quantity(raw: object) -> str:
     """Canonicalize a signed exact decimal quantity string."""
     return _canonicalize_decimal(raw, field="quantity", allow_negative=True)
 
 
-def canonicalize_rate(raw: object) -> str:
+def canonicalize_rate(raw: object, *, field: str = "rate") -> str:
     """Canonicalize a non-negative exact decimal rate string (rejects any `-`, even `-0`)."""
-    return _canonicalize_decimal(raw, field="rate", allow_negative=False)
+    return _canonicalize_decimal(raw, field=field, allow_negative=False)
 
 
-def canonicalize_amount(raw: object, *, field: str = "amount") -> str:
-    """Canonicalize a signed exact decimal transaction amount string."""
-    return _canonicalize_decimal(raw, field=field, allow_negative=True)
+def plain(number: Decimal) -> str:
+    """A number from a report with every digit it has: no exponent, and no zeros at the end."""
+    text = f"{number:f}"
+    if "." in text:
+        text = text.rstrip("0").removesuffix(".")
+    return "0" if number == 0 else text
 
 
-def amount_sign(canonical: str) -> int:
-    """Return -1, 0, or 1 for a canonical decimal string."""
-    if canonical == "0":
-        return 0
-    return -1 if canonical.startswith("-") else 1
-
-
-def negate_amount(canonical: str) -> str:
-    """Return the exact negation of a canonical decimal string."""
-    if canonical == "0":
-        return "0"
-    if canonical.startswith("-"):
-        return canonical[1:]
-    return f"-{canonical}"
-
-
-def amount_to_scaled_int(canonical: str) -> int:
-    """Convert a canonical exact decimal string (<= 18 frac digits) to an int scaled by 10**18."""
-    if canonical == "0":
-        return 0
-    negative = canonical.startswith("-")
-    body = canonical[1:] if negative else canonical
-    dot = body.find(".")
-    if dot == -1:
-        scaled = int(body) * DECIMAL_SCALE
-    else:
-        frac_str = body[dot + 1 :]
-        frac_len = len(frac_str)
-        if frac_len > MAX_DECIMAL_FRACTIONAL_DIGITS:
-            raise ValueError(
-                f"Decimal has more than {MAX_DECIMAL_FRACTIONAL_DIGITS} fractional digits"
-            )
-        whole_part = int(body[:dot]) if dot > 0 else 0
-        frac_part = int(frac_str) if frac_len else 0
-        frac_scale = _POW10[MAX_DECIMAL_FRACTIONAL_DIGITS - frac_len]
-        scaled = whole_part * DECIMAL_SCALE + frac_part * frac_scale
-    return -scaled if negative else scaled
-
-
-def scaled_int_to_canonical_str(value: int) -> str:
-    """Format an unbounded 10**18-scaled int as a canonical decimal string (unbounded width)."""
-    if value == 0:
-        return "0"
-    sign = "-" if value < 0 else ""
-    whole, frac = divmod(abs(value), DECIMAL_SCALE)
-    if frac == 0:
-        return f"{sign}{whole}"
-    frac_str = f"{frac:0{MAX_DECIMAL_FRACTIONAL_DIGITS}d}".rstrip("0")
-    return f"{sign}{whole}.{frac_str}"
-
-
-def amount_abs_sort_key(canonical: str) -> str:
-    """Return a 38-digit zero-padded fixed-point key for |canonical| matching SQLite comparisons."""
-    body = canonical[1:] if canonical.startswith("-") else canonical
-    dot = body.find(".")
-    if dot == -1:
-        return f"{body.zfill(MAX_DECIMAL_TOTAL_DIGITS)}."
-    return f"{body[:dot].zfill(MAX_DECIMAL_TOTAL_DIGITS)}{body[dot:]}"
+def grouped(number: Decimal, decimals: int) -> str:
+    """For people: with commas between the thousands, and at least so many decimals."""
+    whole, _, fraction = plain(number).partition(".")
+    fraction = fraction.ljust(decimals, "0")
+    sign = "-" if whole.startswith("-") else ""
+    return f"{sign}{int(whole.lstrip('-')):,}" + (f".{fraction}" if fraction else "")

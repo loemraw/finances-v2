@@ -1,65 +1,108 @@
-"""Core HTTP API router delegating to app.services."""
+"""The HTTP API. Each route hands over to app.services."""
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Query, Response, status
 
-from ..schemas import HealthOut, LedgerCommitOut, SettingOut, SettingUpdateIn
-from ..services import system
-from ..services.errors import DomainError
-from .accounts import router as accounts_router
-from .asset_rates import router as asset_rates_router
-from .budgets import router as budgets_router
-from .deps import (
-    AppSettings,
-    DbSession,
-    get_app_settings,
-    get_db,
-    raise_http_for_domain_error,
+from ..schemas import (
+    AccountCreateIn,
+    AccountOut,
+    AccountsOut,
+    AccountUpdateIn,
+    BookOut,
+    EntryDeleteIn,
+    EntryOut,
+    HealthOut,
+    HistoryOut,
+    HoldingUpdateIn,
+    HoldingUpdateOut,
+    MainAssetIn,
+    RegisterOut,
 )
-from .funds import router as funds_router
-from .plaid import router as plaid_router
-from .transactions import router as transactions_router
-
-__all__ = ["AppSettings", "DbSession", "get_app_settings", "get_db", "router"]
+from ..services import accounts, history, overview, register
+from .deps import AppSettings, OpenBooks
 
 router = APIRouter(prefix="/api")
 
-
-@router.get("/health", response_model=HealthOut, tags=["system"])
-def health(db: DbSession, settings: AppSettings) -> HealthOut:
-    return system.get_health(db, version=settings.app_version)
-
-
-@router.get("/settings", response_model=list[SettingOut], tags=["system"])
-def list_settings(db: DbSession) -> list[SettingOut]:
-    return system.list_settings(db)
+# An account's full name. It goes in the query because one written by hand may contain a slash.
+AccountId = Annotated[str, Query(alias="id")]
+Before = Annotated[str | None, Query(description="The `next` of the page before")]
 
 
-@router.put("/settings/{key}", response_model=SettingOut, tags=["system"])
-def put_setting(key: str, body: SettingUpdateIn, db: DbSession) -> SettingOut:
-    try:
-        return system.upsert_setting(db, key=key, value=body.value, reason=body.reason)
-    except DomainError as exc:
-        raise_http_for_domain_error(exc)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+@router.get("/health", tags=["system"])
+def get_health(books: OpenBooks, settings: AppSettings) -> HealthOut:
+    return HealthOut(status="ok", version=settings.app_version, hledger=books.hledger_version)
 
 
-@router.get("/history/commits", response_model=list[LedgerCommitOut], tags=["history"])
-def history_commits(
-    db: DbSession,
-    limit: Annotated[int, Query(ge=1, le=200)] = 25,
-    table_name: Annotated[str | None, Query()] = None,
-) -> list[LedgerCommitOut]:
-    return system.list_ledger_commits(db, limit=limit, table_name=table_name)
+@router.get("/book", tags=["book"])
+def get_book(books: OpenBooks) -> BookOut:
+    return overview.read_book(books)
 
 
-router.include_router(accounts_router)
-router.include_router(asset_rates_router)
-router.include_router(transactions_router)
-router.include_router(funds_router)
-router.include_router(plaid_router)
-router.include_router(budgets_router)
+@router.put("/book/main", tags=["book"])
+def put_main_asset(books: OpenBooks, body: MainAssetIn) -> BookOut:
+    return accounts.choose_main_asset(books, body)
+
+
+@router.get("/accounts", tags=["accounts"])
+def list_accounts(books: OpenBooks) -> AccountsOut:
+    return overview.read_overview(books).accounts
+
+
+@router.post("/accounts", status_code=status.HTTP_201_CREATED, tags=["accounts"])
+def create_account(books: OpenBooks, body: AccountCreateIn) -> AccountOut:
+    return accounts.create_account(books, body)
+
+
+@router.get("/account", tags=["accounts"])
+def get_account(books: OpenBooks, account_id: AccountId) -> AccountOut:
+    return overview.read_overview(books).account(account_id)
+
+
+@router.patch("/account", tags=["accounts"])
+def change_account(books: OpenBooks, account_id: AccountId, body: AccountUpdateIn) -> AccountOut:
+    return accounts.change_account(books, account_id, body)
+
+
+@router.post("/account/updates", status_code=status.HTTP_201_CREATED, tags=["accounts"])
+def record_update(
+    books: OpenBooks, account_id: AccountId, body: HoldingUpdateIn
+) -> HoldingUpdateOut:
+    return accounts.record_update(books, account_id, body)
+
+
+@router.get("/account/register", tags=["accounts"])
+def get_register(
+    books: OpenBooks,
+    account_id: AccountId,
+    asset: str,
+    before: Before = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> RegisterOut:
+    return register.read_register(books, account_id, asset, before=before, limit=limit)
+
+
+@router.get("/entries/{entry_id}", tags=["entries"])
+def get_entry(books: OpenBooks, entry_id: str) -> EntryOut:
+    return register.read_entry(books, entry_id)
+
+
+@router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["entries"])
+def delete_entry(books: OpenBooks, entry_id: str, body: EntryDeleteIn) -> Response:
+    register.delete_entry(books, entry_id, expected=body.expected)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/history", tags=["history"])
+def get_history(
+    books: OpenBooks, before: Before = None, limit: Annotated[int, Query(ge=1, le=200)] = 50
+) -> HistoryOut:
+    return history.read_history(books, before=before, limit=limit)
+
+
+@router.post("/history/{change_id}/undo", status_code=status.HTTP_204_NO_CONTENT, tags=["history"])
+def undo_change(books: OpenBooks, change_id: str) -> Response:
+    history.undo_change(books, change_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

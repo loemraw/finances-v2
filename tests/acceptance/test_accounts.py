@@ -1,2216 +1,561 @@
-"""Black-box acceptance tests for manual Assets, Accounts, Holdings, and Snapshots API."""
+"""Adding, changing, renaming and closing accounts, and the names that are refused."""
 
 from __future__ import annotations
 
-import itertools
-import re
-import time
-from collections.abc import Iterator
-from datetime import datetime
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import pytest
 
-from .conftest import LiveStack, run_live_stack
+from .driver import ASSETS, App, Folder, held, number, total
 
-ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-
-ASSET_KEYS = {
-    "id",
-    "name",
-    "symbol",
-    "is_unknown",
-    "notes",
-    "created_at",
-    "updated_at",
-}
-ACCOUNT_KEYS = {
-    "id",
-    "name",
-    "source",
-    "institution_name",
-    "mask",
-    "status",
-    "archived_at",
-    "notes",
-    "created_at",
-    "updated_at",
-    "holdings",
-}
-HOLDING_KEYS = {
-    "id",
-    "account_id",
-    "asset",
-    "source",
-    "quantity",
-    "as_of",
-    "notes",
-    "created_at",
-    "updated_at",
-}
-SNAPSHOT_KEYS = {
-    "id",
-    "holding_id",
-    "quantity",
-    "as_of",
-    "source",
-    "note",
-    "created_at",
-}
-
-ASSET_TABLES = {"asset", "assets"}
-ACCOUNT_TABLES = {"account", "accounts"}
-HOLDING_TABLES = {"holding", "holdings"}
-SNAPSHOT_TABLES = {"holding_snapshot", "holding_snapshots"}
-
-_TAG_COUNTER = itertools.count(1)
+SAVINGS = "Assets:Ally Bank:Savings"
+JOINT = "Assets:Ally Bank:Savings Joint"
+CHECKING = "Assets:Ally Bank:Checking"
+CARD = "Liabilities:Ally Bank:Card"
 
 
-def _next_tag(prefix: str) -> str:
-    return f"{prefix}-{next(_TAG_COUNTER):04d}"
-
-
-def _next_symbol(prefix: str) -> str:
-    return f"{prefix}{next(_TAG_COUNTER):04d}"
-
-
-def _assert_utc_timestamp(value: object) -> None:
-    assert isinstance(value, str), f"Expected UTC ISO string, got {value!r}"
-    assert ISO_UTC_RE.match(value), (
-        f"Timestamp {value!r} does not match YYYY-MM-DDTHH:MM:SSZ"
-    )
-    parsed = datetime.fromisoformat(value)
-    assert parsed.tzinfo is not None
-
-
-def _assert_canonical_quantity(value: object) -> None:
-    assert isinstance(value, str), f"Expected quantity string, got {value!r}"
-    assert "e" not in value.lower(), f"Scientific notation not allowed: {value!r}"
-    dec = Decimal(value)
-    assert dec.is_finite()
-    if dec == 0:
-        assert value == "0", f"Zero quantity must be canonical '0', got {value!r}"
-    elif "." in value:
-        assert not value.endswith("0"), (
-            f"Trailing fractional zero in quantity: {value!r}"
-        )
-
-
-def _assert_asset_shape(data: dict[str, Any]) -> None:
-    assert set(data.keys()) == ASSET_KEYS
-    assert isinstance(data["id"], int)
-    assert isinstance(data["name"], str) and data["name"] != ""
-    assert data["symbol"] is None or isinstance(data["symbol"], str)
-    assert isinstance(data["is_unknown"], bool)
-    assert data["notes"] is None or isinstance(data["notes"], str)
-    _assert_utc_timestamp(data["created_at"])
-    _assert_utc_timestamp(data["updated_at"])
-
-
-def _assert_holding_shape(data: dict[str, Any]) -> None:
-    assert set(data.keys()) == HOLDING_KEYS
-    assert isinstance(data["id"], int)
-    assert isinstance(data["account_id"], int)
-    assert isinstance(data["asset"], dict)
-    _assert_asset_shape(data["asset"])
-    assert data["source"] == "manual"
-    _assert_canonical_quantity(data["quantity"])
-    if data["as_of"] is not None:
-        _assert_utc_timestamp(data["as_of"])
-    assert data["notes"] is None or isinstance(data["notes"], str)
-    _assert_utc_timestamp(data["created_at"])
-    _assert_utc_timestamp(data["updated_at"])
-
-
-def _assert_account_shape(data: dict[str, Any]) -> None:
-    assert set(data.keys()) == ACCOUNT_KEYS
-    assert isinstance(data["id"], int)
-    assert isinstance(data["name"], str) and data["name"] != ""
-    assert data["source"] == "manual"
-    assert data["institution_name"] is None or isinstance(data["institution_name"], str)
-    assert data["mask"] is None or isinstance(data["mask"], str)
-    assert data["status"] in {"active", "archived"}
-    if data["status"] == "active":
-        assert data["archived_at"] is None
-    else:
-        _assert_utc_timestamp(data["archived_at"])
-    assert data["notes"] is None or isinstance(data["notes"], str)
-    _assert_utc_timestamp(data["created_at"])
-    _assert_utc_timestamp(data["updated_at"])
-    assert isinstance(data["holdings"], list)
-    for holding in data["holdings"]:
-        _assert_holding_shape(holding)
-        assert holding["account_id"] == data["id"]
-
-
-def _assert_snapshot_shape(data: dict[str, Any]) -> None:
-    assert set(data.keys()) == SNAPSHOT_KEYS
-    assert isinstance(data["id"], int)
-    assert isinstance(data["holding_id"], int)
-    _assert_canonical_quantity(data["quantity"])
-    _assert_utc_timestamp(data["as_of"])
-    assert data["source"] == "manual"
-    assert data["note"] is None or isinstance(data["note"], str)
-    _assert_utc_timestamp(data["created_at"])
-
-
-def _head_commit_id(client: httpx.Client) -> int | None:
-    resp = client.get("/api/health")
-    assert resp.status_code == 200
-    payload = resp.json()
-    assert payload["status"] == "ok"
-    head_id = payload["head_commit_id"]
-    assert head_id is None or isinstance(head_id, int)
-    return head_id
-
-
-def _assert_new_commit(
-    client: httpx.Client,
-    prev_head_id: int | None,
-    *,
-    expected_reason: str | None = None,
-) -> dict[str, Any]:
-    expected_id = 1 if prev_head_id is None else prev_head_id + 1
-    assert _head_commit_id(client) == expected_id
-    commits_resp = client.get("/api/history/commits", params={"limit": 5})
-    assert commits_resp.status_code == 200
-    commits = commits_resp.json()
-    assert len(commits) >= 1
-    latest = commits[0]
-    assert isinstance(latest, dict)
-    assert latest["id"] == expected_id
-    assert latest["parent_id"] == prev_head_id
-    assert latest["actor"] == "user"
-    if expected_reason is not None:
-        assert latest["reason"] == expected_reason
-    else:
-        assert isinstance(latest["reason"], str) and latest["reason"].strip() != ""
-    assert isinstance(latest["patches"], list) and len(latest["patches"]) >= 1
-    return latest
-
-
-def _has_patch(
-    commit: dict[str, Any],
-    *,
-    tables: set[str],
-    op: str,
-    row_pk: int | str,
-) -> bool:
-    expected_pk = str(row_pk)
-    return any(
-        p["table_name"] in tables and p["op"] == op and str(p["row_pk"]) == expected_pk
-        for p in commit["patches"]
-    )
-
-
-def _create_asset(
-    client: httpx.Client,
-    *,
-    name: str | None = None,
-    symbol: str | None = None,
-    notes: str | None = None,
-    reason: str | None = None,
-) -> dict[str, Any]:
-    body: dict[str, Any] = {"name": name if name is not None else _next_tag("Asset")}
-    if symbol is not None:
-        body["symbol"] = symbol
-    if notes is not None:
-        body["notes"] = notes
-    if reason is not None:
-        body["reason"] = reason
-    resp = client.post("/api/assets", json=body)
-    assert resp.status_code == 201, resp.text
-    asset = resp.json()
-    assert isinstance(asset, dict)
-    _assert_asset_shape(asset)
-    return asset
-
-
-def _create_account(
-    client: httpx.Client,
-    *,
-    name: str | None = None,
-    initial_holdings: list[dict[str, Any]] | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
-    body: dict[str, Any] = {
-        "name": name if name is not None else _next_tag("Account"),
-        **extra,
+def test_where_each_kind_is_kept_and_whether_it_is_everyday(
+    app: App, books: Folder
+) -> None:
+    books.fill(accounts=ASSETS)
+    kinds = {
+        "checking": ("Assets", True),
+        "savings": ("Assets", True),
+        "credit_card": ("Liabilities", True),
+        "loan": ("Liabilities", False),
+        "investments": ("Assets", False),
+        "other": ("Assets", False),
     }
-    if initial_holdings is not None:
-        body["initial_holdings"] = initial_holdings
-    resp = client.post("/api/accounts", json=body)
-    assert resp.status_code == 201, resp.text
-    account = resp.json()
-    assert isinstance(account, dict)
-    _assert_account_shape(account)
-    return account
 
+    everyday = set()
+    for number_, (kind, (root, is_everyday)) in enumerate(kinds.items()):
+        before = app.changes()
+        body = {"name": f"My {kind}", "bank": "Ally Bank", "last4": f"000{number_}"}
+        account = app.send("POST", "/api/accounts", {**body, "kind": kind})
+        account_id = f"{root}:Ally Bank:My {kind}"
+        assert {k: v for k, v in account.items() if k != "total"} == {
+            "id": account_id,
+            **body,
+            "kind": kind,
+            "everyday": is_everyday,
+            "closed": None,
+            "updated": None,
+            "holdings": [],
+        }
+        assert app.account(account_id) == account
+        assert app.gained(before) == 1
+        everyday |= {account_id} if is_everyday else set()
 
-@pytest.fixture(scope="module")
-def mutable_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
-    """Isolated empty-seeded stack dedicated to mutating acceptance tests."""
-    with run_live_stack(
-        tmp_path_factory,
-        seed_profile="empty",
-        log_filename="acceptance-backend-accounts.log",
-    ) as stack:
-        yield stack
-
-
-@pytest.fixture(scope="module")
-def client(mutable_stack: LiveStack) -> Iterator[httpx.Client]:
-    with httpx.Client(base_url=mutable_stack.app_url, timeout=10.0) as http_client:
-        yield http_client
-
-
-# ---------------------------------------------------------------------------
-# Seed profile tests (strictly read-only on empty_live_stack and live_stack)
-# ---------------------------------------------------------------------------
-
-
-def test_empty_seed_profile_starts_with_zero_assets_and_accounts(
-    empty_live_stack: LiveStack,
-) -> None:
-    with httpx.Client(base_url=empty_live_stack.app_url, timeout=10.0) as empty_client:
-        health = empty_client.get("/api/health")
-        assert health.status_code == 200
-        health_payload = health.json()
-        assert health_payload["status"] == "ok"
-        assert health_payload["head_commit_id"] is None
-        assert health_payload["commit_count"] == 0
-
-        settings_resp = empty_client.get("/api/settings")
-        assert settings_resp.status_code == 200
-        assert settings_resp.json() == []
-
-        assets_resp = empty_client.get("/api/assets")
-        assert assets_resp.status_code == 200
-        assert assets_resp.json() == []
-
-        active_resp = empty_client.get("/api/accounts")
-        assert active_resp.status_code == 200
-        assert active_resp.json() == []
-
-        all_resp = empty_client.get(
-            "/api/accounts", params={"include_archived": "true"}
-        )
-        assert all_resp.status_code == 200
-        assert all_resp.json() == []
-
-
-def test_realistic_seed_profile_provides_expected_assets_accounts_snapshots_and_single_commit(
-    live_stack: LiveStack,
-) -> None:
-    with httpx.Client(base_url=live_stack.app_url, timeout=10.0) as seed_client:
-        health = seed_client.get("/api/health").json()
-        assert health["status"] == "ok"
-        assert health["head_commit_id"] == 1
-        assert health["commit_count"] == 1
-
-        commits_resp = seed_client.get("/api/history/commits", params={"limit": 10})
-        assert commits_resp.status_code == 200
-        commits = commits_resp.json()
-        assert len(commits) == 1
-        assert commits[0]["id"] == 1
-        assert commits[0]["parent_id"] is None
-        assert len(commits[0]["patches"]) > 0
-
-        assets_resp = seed_client.get("/api/assets")
-        assert assets_resp.status_code == 200
-        assets = assets_resp.json()
-        assert len(assets) >= 4
-        for asset in assets:
-            _assert_asset_shape(asset)
-        symbols = {asset["symbol"] for asset in assets}
-        assert "USD" in symbols
-        assert "EUR" in symbols
-        assert "VTI" in symbols
-        assert None in symbols
-        eur = next(asset for asset in assets if asset["symbol"] == "EUR")
-        assert eur["name"] == "Euro"
-
-        active_resp = seed_client.get("/api/accounts")
-        assert active_resp.status_code == 200
-        active_accounts = active_resp.json()
-        assert len(active_accounts) >= 4
-
-        pos_usd_ids: set[int] = set()
-        neg_usd_ids: set[int] = set()
-        brokerage_ids: set[int] = set()
-        real_asset_ids: set[int] = set()
-
-        for account in active_accounts:
-            _assert_account_shape(account)
-            assert account["status"] == "active"
-            assert account["archived_at"] is None
-
-            holdings = account["holdings"]
-            symbols_in_acct = {h["asset"]["symbol"] for h in holdings}
-            has_positive_vti = False
-
-            for holding in holdings:
-                snaps_resp = seed_client.get(
-                    f"/api/accounts/{account['id']}/holdings/{holding['id']}/snapshots"
-                )
-                assert snaps_resp.status_code == 200
-                snaps = snaps_resp.json()
-                for snap in snaps:
-                    _assert_snapshot_shape(snap)
-                    assert snap["holding_id"] == holding["id"]
-                assert [(s["as_of"], s["id"]) for s in snaps] == sorted(
-                    [(s["as_of"], s["id"]) for s in snaps],
-                    reverse=True,
-                )
-                if snaps:
-                    latest_snap = snaps[0]
-                    assert holding["quantity"] == latest_snap["quantity"]
-                    assert holding["as_of"] == latest_snap["as_of"]
-
-                sym = holding["asset"]["symbol"]
-                qty = Decimal(holding["quantity"])
-                if sym == "USD" and qty > 0 and len(snaps) >= 2:
-                    pos_usd_ids.add(account["id"])
-                if sym == "USD" and qty < 0 and len(snaps) >= 2:
-                    neg_usd_ids.add(account["id"])
-                if sym == "VTI" and qty > 0:
-                    has_positive_vti = True
-                if sym is None and holding["quantity"] == "1":
-                    real_asset_ids.add(account["id"])
-
-            if (
-                "USD" in symbols_in_acct
-                and "VTI" in symbols_in_acct
-                and has_positive_vti
-            ):
-                brokerage_ids.add(account["id"])
-
-        assert any(
-            len({a_pos, a_neg, a_brok, a_real}) == 4
-            for a_pos in pos_usd_ids
-            for a_neg in neg_usd_ids
-            for a_brok in brokerage_ids
-            for a_real in real_asset_ids
-        ), (
-            "Expected 4 distinct active seeded accounts covering positive USD (>=2 snaps), "
-            "negative USD (>=2 snaps), USD+VTI brokerage, and real asset (qty='1'). "
-            f"Found: pos={pos_usd_ids}, neg={neg_usd_ids}, "
-            f"brokerage={brokerage_ids}, real_asset={real_asset_ids}"
-        )
-
-        all_resp = seed_client.get("/api/accounts", params={"include_archived": "true"})
-        assert all_resp.status_code == 200
-        all_accounts = all_resp.json()
-        archived_accounts = [a for a in all_accounts if a["status"] == "archived"]
-        active_from_all = [a for a in all_accounts if a["status"] == "active"]
-        assert [a["id"] for a in active_from_all] == [a["id"] for a in active_accounts]
-        assert len(archived_accounts) >= 1
-        assert any(len(a["holdings"]) >= 1 for a in archived_accounts)
-
-        active_ids = {a["id"] for a in active_accounts}
-        for archived in archived_accounts:
-            _assert_account_shape(archived)
-            assert archived["id"] not in active_ids
-            assert archived["archived_at"] is not None
-            get_resp = seed_client.get(f"/api/accounts/{archived['id']}")
-            assert get_resp.status_code == 200
-            assert get_resp.json() == archived
-            for holding in archived["holdings"]:
-                snaps_resp = seed_client.get(
-                    f"/api/accounts/{archived['id']}/holdings/{holding['id']}/snapshots"
-                )
-                assert snaps_resp.status_code == 200
-
-
-# ---------------------------------------------------------------------------
-# Assets CRUD, normalization, uniqueness, ordering, and validation
-# ---------------------------------------------------------------------------
-
-
-def test_assets_crud_normalization_null_symbols_and_ledger_history(
-    client: httpx.Client,
-) -> None:
-    sym = _next_symbol("SYM")
-    prev_head = _head_commit_id(client)
-    create_resp = client.post(
-        "/api/assets",
-        json={
-            "name": f"  Equity {_next_tag('Eq')}  ",
-            "symbol": f"  {sym.lower()}  ",
-            "notes": "  Core index holding  ",
-            "reason": "  Create tracked equity asset  ",
-        },
-    )
-    assert create_resp.status_code == 201
-    created = create_resp.json()
-    _assert_asset_shape(created)
-    assert not created["name"].startswith(" ")
-    assert not created["name"].endswith(" ")
-    assert created["symbol"] == sym
-    assert created["notes"] == "Core index holding"
-
-    commit = _assert_new_commit(
-        client, prev_head, expected_reason="Create tracked equity asset"
-    )
-    assert _has_patch(commit, tables=ASSET_TABLES, op="insert", row_pk=created["id"])
-
-    get_resp = client.get(f"/api/assets/{created['id']}")
-    assert get_resp.status_code == 200
-    assert get_resp.json() == created
-
-    assert client.get("/api/assets/99999999").status_code == 404
-    assert client.get("/api/assets/999999999999999999999999").status_code == 404
-
-    # Multiple assets with null symbol (omitted, explicit null, blank) are all allowed.
-    shared_name = _next_tag("RealProperty")
-    null_omitted = _create_asset(client, name=shared_name)
-    assert null_omitted["symbol"] is None
-    null_explicit_resp = client.post(
-        "/api/assets",
-        json={"name": shared_name, "symbol": None, "notes": "   "},
-    )
-    assert null_explicit_resp.status_code == 201
-    null_explicit = null_explicit_resp.json()
-    assert null_explicit["symbol"] is None
-    assert null_explicit["notes"] is None
-
-    null_blank_resp = client.post(
-        "/api/assets",
-        json={"name": shared_name, "symbol": "   \t  ", "notes": ""},
-    )
-    assert null_blank_resp.status_code == 201
-    null_blank = null_blank_resp.json()
-    assert null_blank["symbol"] is None
-    assert null_blank["notes"] is None
-    assert len({null_omitted["id"], null_explicit["id"], null_blank["id"]}) == 3
-
-    # Partial PATCH preserves omitted fields and records default reason when omitted.
-    prev_head = _head_commit_id(client)
-    patch_notes_resp = client.patch(
-        f"/api/assets/{created['id']}",
-        json={"notes": "  Updated notes  "},
-    )
-    assert patch_notes_resp.status_code == 200
-    patched = patch_notes_resp.json()
-    _assert_asset_shape(patched)
-    assert patched["name"] == created["name"]
-    assert patched["symbol"] == sym
-    assert patched["notes"] == "Updated notes"
-    assert patched["created_at"] == created["created_at"]
-    patch_commit = _assert_new_commit(client, prev_head)
-    assert _has_patch(
-        patch_commit, tables=ASSET_TABLES, op="update", row_pk=created["id"]
-    )
-
-    # Patching an asset with its own symbol (lowercase) must NOT self-conflict.
-    self_sym_resp = client.patch(
-        f"/api/assets/{created['id']}",
-        json={"symbol": sym.lower(), "name": f"  {created['name']} Renamed  "},
-    )
-    assert self_sym_resp.status_code == 200
-    assert self_sym_resp.json()["symbol"] == sym
-    assert self_sym_resp.json()["name"] == f"{created['name']} Renamed"
-
-    # Clearing symbol & notes via explicit null frees the symbol for reuse.
-    prev_head = _head_commit_id(client)
-    clear_resp = client.patch(
-        f"/api/assets/{created['id']}",
-        json={"symbol": None, "notes": None, "reason": "Clear symbol and notes"},
-    )
-    assert clear_resp.status_code == 200
-    cleared = clear_resp.json()
-    assert cleared["symbol"] is None
-    assert cleared["notes"] is None
-    _assert_new_commit(client, prev_head, expected_reason="Clear symbol and notes")
-
-    reused = _create_asset(client, name=_next_tag("ReusedSymbol"), symbol=sym)
-    assert reused["symbol"] == sym
-
-    # Whitespace-only strings also clear nullable fields on PATCH.
-    ws_clear = client.patch(
-        f"/api/assets/{reused['id']}",
-        json={"symbol": "   ", "notes": "   ", "reason": "Whitespace clear"},
-    )
-    assert ws_clear.status_code == 200
-    assert ws_clear.json()["symbol"] is None
-    assert ws_clear.json()["notes"] is None
-
-
-def test_assets_duplicate_symbol_conflict_and_ordering(client: httpx.Client) -> None:
-    sym = _next_symbol("DUP")
-    first = _create_asset(client, name=_next_tag("DupFirst"), symbol=sym)
-    other = _create_asset(
-        client, name=_next_tag("DupOther"), symbol=_next_symbol("OTH")
-    )
-
-    # Duplicate non-null symbol on POST (exact and case-insensitive padded) -> 409, no commit.
-    prev_head = _head_commit_id(client)
-    for dup_val in (sym, sym.lower(), f"  {sym.lower()}  "):
-        dup_resp = client.post(
-            "/api/assets",
-            json={"name": _next_tag("ShouldFail"), "symbol": dup_val},
-        )
-        assert dup_resp.status_code == 409
-    assert _head_commit_id(client) == prev_head
-
-    # Duplicate non-null symbol on PATCH -> 409, no commit.
-    conflict_patch = client.patch(
-        f"/api/assets/{other['id']}",
-        json={"symbol": f" {sym.lower()} "},
-    )
-    assert conflict_patch.status_code == 409
-    assert _head_commit_id(client) == prev_head
-    assert client.get(f"/api/assets/{first['id']}").json()["symbol"] == sym
-
-    # Ordering: GET /api/assets returns name ASC, id ASC.
-    prefix = _next_tag("OrdAsset")
-    gamma = _create_asset(client, name=f"{prefix}-Gamma")
-    alpha = _create_asset(client, name=f"{prefix}-Alpha")
-    beta_first = _create_asset(client, name=f"{prefix}-Beta")
-    beta_second = _create_asset(client, name=f"{prefix}-Beta")
-    assert beta_first["id"] < beta_second["id"]
-
-    list_resp = client.get("/api/assets")
-    assert list_resp.status_code == 200
-    all_assets = list_resp.json()
-    target_ids = {gamma["id"], alpha["id"], beta_first["id"], beta_second["id"]}
-    filtered_ids = [a["id"] for a in all_assets if a["id"] in target_ids]
-    assert filtered_ids == [
-        alpha["id"],
-        beta_first["id"],
-        beta_second["id"],
-        gamma["id"],
+    # The budget will ask hledger for the everyday accounts.
+    assert set(books.declared("tag:^everyday$")) == everyday
+    assert set(books.declared("tag:^bank$=^Ally Bank$")) == set(app.accounts())
+    assert books.declared("tag:^last4$=^0002$") == [
+        "Liabilities:Ally Bank:My credit_card"
     ]
 
 
-def test_assets_validation_errors(client: httpx.Client) -> None:
-    existing = _create_asset(client, name=_next_tag("ValidAsset"))
-    prev_head = _head_commit_id(client)
+def test_an_account_needs_only_a_name_and_a_kind(app: App, books: Folder) -> None:
+    books.fill(accounts=ASSETS)
 
-    invalid_creates: list[dict[str, Any]] = [
-        {},
-        {"name": None},
-        {"name": ""},
-        {"name": "   "},
-        {"name": "A" * 121},
-        {"name": "BadSymSpace", "symbol": "BRK B"},
-        {"name": "BadSymTab", "symbol": "BRK\tB"},
-        {"name": "BadSymNewline", "symbol": "BRK\nB"},
-        {"name": "BadSymLen", "symbol": "S" * 33},
-        {"name": "BadNotesLen", "notes": "N" * 2001},
-        {"name": "BadReasonBlank", "reason": ""},
-        {"name": "BadReasonSpaces", "reason": "   "},
-        {"name": "BadReasonLong", "reason": "R" * 201},
-        {"name": "ExtraField", "unknown": "nope"},
-    ]
-    for payload in invalid_creates:
-        resp = client.post("/api/assets", json=payload)
-        assert resp.status_code == 422, f"Expected 422 for POST /api/assets {payload!r}"
+    account = app.send("POST", "/api/accounts", {"name": "Safe", "kind": "other"})
+    assert account["id"] == "Assets:Safe"
+    assert (account["name"], account["bank"], account["last4"]) == ("Safe", None, None)
+    assert "Assets:Safe" in books.declared()
 
-    invalid_patches: list[dict[str, Any]] = [
-        {"name": None},
-        {"name": ""},
-        {"name": "   "},
-        {"name": "A" * 121},
-        {"symbol": "HAS SPACE"},
-        {"symbol": "S" * 33},
-        {"notes": "N" * 2001},
-        {"reason": ""},
-        {"reason": "   "},
-        {"reason": "R" * 201},
-        {"extra_key": 123},
-    ]
-    for payload in invalid_patches:
-        resp = client.patch(f"/api/assets/{existing['id']}", json=payload)
-        assert resp.status_code == 422, (
-            f"Expected 422 for PATCH /api/assets {payload!r}"
-        )
-
-    assert (
-        client.patch("/api/assets/99999999", json={"notes": "missing"}).status_code
-        == 404
-    )
-    assert _head_commit_id(client) == prev_head
-
-    # Exact max boundary lengths succeed.
-    max_sym = _next_symbol("M").ljust(32, "X")
-    boundary_resp = client.post(
-        "/api/assets",
-        json={
-            "name": "N" * 120,
-            "symbol": max_sym,
-            "notes": "X" * 2000,
-            "reason": "R" * 200,
-        },
-    )
-    assert boundary_resp.status_code == 201
-    assert boundary_resp.json()["symbol"] == max_sym
+    app.refused("POST", "/api/accounts", {"kind": "other"})
+    app.refused("POST", "/api/accounts", {"name": "Boat", "kind": "boat"})
 
 
-# ---------------------------------------------------------------------------
-# Accounts CRUD, soft-archive, atomic initial holdings, ordering, validation
-# ---------------------------------------------------------------------------
+def test_a_name_can_be_used_once_per_bank(app: App, books: Folder) -> None:
+    books.fill(accounts=ASSETS)
+    body = {"name": "Main", "bank": "Ally Bank", "kind": "checking"}
+    app.send("POST", "/api/accounts", body)
 
+    app.refused("POST", "/api/accounts", body, status=409)
+    # Also when hledger would keep it somewhere else.
+    app.refused("POST", "/api/accounts", {**body, "kind": "loan"}, status=409)
+    # hledger's queries ignore capitals, so these two would mix.
+    app.refused("POST", "/api/accounts", {**body, "name": "mAIN"}, status=409)
+    app.refused("POST", "/api/accounts", {**body, "bank": "ally bank"}, status=409)
 
-def test_accounts_minimal_and_full_creation_with_atomic_initial_holdings(
-    client: httpx.Client,
-) -> None:
-    # Minimal creation defaults
-    prev_head = _head_commit_id(client)
-    min_name = _next_tag("MinAcct")
-    min_resp = client.post("/api/accounts", json={"name": f"  {min_name}  "})
-    assert min_resp.status_code == 201
-    minimal = min_resp.json()
-    _assert_account_shape(minimal)
-    assert minimal["name"] == min_name
-    assert minimal["source"] == "manual"
-    assert minimal["institution_name"] is None
-    assert minimal["mask"] is None
-    assert minimal["status"] == "active"
-    assert minimal["archived_at"] is None
-    assert minimal["notes"] is None
-    assert minimal["holdings"] == []
-    min_commit = _assert_new_commit(client, prev_head)
-    assert _has_patch(
-        min_commit, tables=ACCOUNT_TABLES, op="insert", row_pk=minimal["id"]
-    )
-
-    # Full creation with multiple initial holdings created atomically in ONE commit.
-    # Use two distinct assets with the same name to verify holding.id ASC tie-breaking.
-    prefix = _next_tag("InitHold")
-    asset_z = _create_asset(client, name=f"{prefix}-Zeta", symbol=_next_symbol("Z"))
-    asset_a1 = _create_asset(client, name=f"{prefix}-Alpha")
-    asset_a2 = _create_asset(client, name=f"{prefix}-Alpha")
-
-    prev_head = _head_commit_id(client)
-    full_resp = client.post(
-        "/api/accounts",
-        json={
-            "name": f"  {prefix}-Brokerage  ",
-            "institution_name": "  Vanguard  ",
-            "mask": "  9876  ",
-            "notes": "  Taxable account  ",
-            "reason": "  Open brokerage with 3 initial holdings  ",
-            "initial_holdings": [
-                {
-                    "asset_id": asset_z["id"],
-                    "quantity": "10.500",
-                    "as_of": "2026-05-10T00:00:00.999999-08:00",
-                    "notes": "  Holding note Z  ",
-                    "note": "  Snapshot note Z  ",
-                },
-                {
-                    "asset_id": asset_a1["id"],
-                    "quantity": "1",
-                    "as_of": "2026-05-10T08:00:00Z",
-                    "notes": "   ",
-                    "note": "  Snapshot note A1  ",
-                },
-                {
-                    "asset_id": asset_a2["id"],
-                    "quantity": "-42.00",
-                    "as_of": "2026-05-10T09:00:00Z",
-                },
-            ],
-        },
-    )
-    assert full_resp.status_code == 201
-    full = full_resp.json()
-    _assert_account_shape(full)
-    assert full["name"] == f"{prefix}-Brokerage"
-    assert full["institution_name"] == "Vanguard"
-    assert full["mask"] == "9876"
-    assert full["notes"] == "Taxable account"
-    assert len(full["holdings"]) == 3
-
-    # Holdings ordered by asset.name ASC, holding.id ASC
-    holdings = full["holdings"]
-    assert [h["asset"]["name"] for h in holdings] == [
-        f"{prefix}-Alpha",
-        f"{prefix}-Alpha",
-        f"{prefix}-Zeta",
-    ]
-    assert {holdings[0]["asset"]["id"], holdings[1]["asset"]["id"]} == {
-        asset_a1["id"],
-        asset_a2["id"],
+    app.send("POST", "/api/accounts", {**body, "bank": "Chase"})
+    app.send("POST", "/api/accounts", {"name": "Main", "kind": "checking"})
+    assert set(app.accounts()) == {
+        "Assets:Ally Bank:Main",
+        "Assets:Chase:Main",
+        "Assets:Main",
     }
-    assert holdings[0]["id"] < holdings[1]["id"]
-    assert holdings[2]["asset"]["id"] == asset_z["id"]
 
-    by_asset = {h["asset"]["id"]: h for h in holdings}
-    h_z = by_asset[asset_z["id"]]
-    assert h_z["quantity"] == "10.5"
-    assert h_z["as_of"] == "2026-05-10T08:00:00Z"
-    assert h_z["notes"] == "Holding note Z"
+    # A bank typed with other capitals is the one that's already there.
+    travel = {"name": "Travel", "bank": "ally bank", "kind": "savings"}
+    account = app.send("POST", "/api/accounts", travel)
+    assert (account["id"], account["bank"]) == ("Assets:Ally Bank:Travel", "Ally Bank")
+    assert app.get("/api/book")["banks"] == ["Ally Bank", "Chase"]
 
-    h_a1 = by_asset[asset_a1["id"]]
-    assert h_a1["quantity"] == "1"
-    assert h_a1["notes"] is None
 
-    h_a2 = by_asset[asset_a2["id"]]
-    assert h_a2["quantity"] == "-42"
-
-    # Every initial holding created an initial snapshot with matching fields and note.
-    snap_ids: list[int] = []
-    for holding, expected_note in (
-        (h_z, "Snapshot note Z"),
-        (h_a1, "Snapshot note A1"),
-        (h_a2, None),
-    ):
-        snaps_resp = client.get(
-            f"/api/accounts/{full['id']}/holdings/{holding['id']}/snapshots"
-        )
-        assert snaps_resp.status_code == 200
-        snaps = snaps_resp.json()
-        assert len(snaps) == 1
-        snap = snaps[0]
-        _assert_snapshot_shape(snap)
-        assert snap["quantity"] == holding["quantity"]
-        assert snap["as_of"] == holding["as_of"]
-        assert snap["note"] == expected_note
-        snap_ids.append(snap["id"])
-
-    # Entire account + 3 holdings + 3 snapshots committed atomically in ONE commit.
-    commit = _assert_new_commit(
-        client,
-        prev_head,
-        expected_reason="Open brokerage with 3 initial holdings",
+def test_changing_only_what_is_given(app: App, books: Folder) -> None:
+    line = f"account {SAVINGS}  ; color:blue, kind:savings, bank:Ally Bank, everyday:"
+    note = "    ; Opened with Sam in Lisbon, ask for the paper: folder 3\n"
+    other = f"account {JOINT}  ; kind:savings, bank:Ally Bank, everyday:  \n"
+    books.fill(
+        accounts=f"{ASSETS}; My accounts\n{line}\n{note}\n{other}account Equity:Start\n",
+        entries=f"{books.day(-9)} Start\n    {SAVINGS}  10 USD\n    Equity:Start",
     )
-    assert _has_patch(commit, tables=ACCOUNT_TABLES, op="insert", row_pk=full["id"])
-    for holding in holdings:
-        assert _has_patch(
-            commit, tables=HOLDING_TABLES, op="insert", row_pk=holding["id"]
-        )
-    for snap_id in snap_ids:
-        assert _has_patch(commit, tables=SNAPSHOT_TABLES, op="insert", row_pk=snap_id)
+    before = app.account(SAVINGS)
 
+    def change(**body: Any) -> dict[str, Any]:
+        account: dict[str, Any] = app.send("PATCH", "/api/account", body, id=SAVINGS)
+        assert account == app.account(SAVINGS)
+        return {k: v for k, v in account.items() if v != before[k]}
 
-def test_accounts_initial_holdings_atomic_rollback_on_duplicate_or_missing_asset(
-    client: httpx.Client,
-) -> None:
-    asset = _create_asset(client, name=_next_tag("RollbackAsset"))
-    asset_two = _create_asset(client, name=_next_tag("RollbackAssetTwo"))
-    prev_head = _head_commit_id(client)
-
-    dup_name = _next_tag("ShouldNotExistDup")
-    dup_resp = client.post(
-        "/api/accounts",
-        json={
-            "name": dup_name,
-            "initial_holdings": [
-                {"asset_id": asset["id"], "quantity": "10"},
-                {"asset_id": asset["id"], "quantity": "20"},
-            ],
-        },
-    )
-    assert dup_resp.status_code == 422
-
-    missing_name = _next_tag("ShouldNotExistMissing")
-    missing_resp = client.post(
-        "/api/accounts",
-        json={
-            "name": missing_name,
-            "initial_holdings": [
-                {"asset_id": asset["id"], "quantity": "10"},
-                {"asset_id": 99999999, "quantity": "5"},
-            ],
-        },
-    )
-    assert missing_resp.status_code == 404
-
-    invalid_val_name = _next_tag("ShouldNotExistInvalid")
-    invalid_resp = client.post(
-        "/api/accounts",
-        json={
-            "name": invalid_val_name,
-            "initial_holdings": [
-                {"asset_id": asset["id"], "quantity": "10"},
-                {"asset_id": asset_two["id"], "quantity": "not-a-number"},
-            ],
-        },
-    )
-    assert invalid_resp.status_code == 422
-
-    assert _head_commit_id(client) == prev_head
-    all_names = {
-        a["name"]
-        for a in client.get("/api/accounts", params={"include_archived": "true"}).json()
+    assert change(last4="4321") == {"last4": "4321"}
+    assert change(everyday=False) == {"last4": "4321", "everyday": False}
+    assert books.declared("tag:^everyday$") == [JOINT]
+    assert change(closed="2026-03-01") == {
+        "last4": "4321",
+        "everyday": False,
+        "closed": "2026-03-01",
     }
-    assert dup_name not in all_names
-    assert missing_name not in all_names
-    assert invalid_val_name not in all_names
+    assert books.declared("tag:^closed$=^2026-03-01$") == [SAVINGS]
+    assert total(app.get("/api/accounts"))[0] != Decimal(10)
+    assert change(closed=None, last4=None, everyday=True) == {}
+    assert total(app.get("/api/accounts")) == (Decimal(10), [])
+    assert set(books.declared("tag:^everyday$")) == {SAVINGS, JOINT}
+    assert books.declared("tag:^closed$") == books.declared("tag:^last4$") == []
+
+    # What the app doesn't know is still there, and so is every other line.
+    text = books.text("accounts.journal")
+    assert text.startswith(f"{ASSETS}; My accounts\n")
+    assert text.endswith(f"{note}\n{other}account Equity:Start\n")
+    assert books.declared("tag:^color$=^blue$") == [SAVINGS]
 
 
-def test_accounts_patch_archive_unarchive_and_delete_disallowed(
-    client: httpx.Client,
+def test_an_account_that_is_not_there(app: App, books: Folder) -> None:
+    books.fill(accounts=f"{ASSETS}account {SAVINGS}\n")
+
+    # A name that only starts or ends the same is another account.
+    for wrong in ("Assets:Ally Bank:Saving", "Ally Bank:Savings", "Assets:.*", ""):
+        assert app.client.get("/api/account", params={"id": wrong}).status_code == 404
+        app.refused("PATCH", "/api/account", {"last4": "1"}, status=404, id=wrong)
+        body = {"asset": "USD", "quantity": "1", "date": books.day()}
+        app.refused("POST", "/api/account/updates", body, status=404, id=wrong)
+
+
+# {S} is the account that gets another name. The other names look like it.
+RENAME_ACCOUNTS = """\
+; Savings is what we live on when Ally Bank is closed
+account {S}  ; kind:savings, bank:{B}, last4:1234, color:blue
+    ; opened in Lisbon
+account {S}:Goals
+account Assets:Ally Bank:Savings Joint  ; kind:savings, bank:Ally Bank
+account Assets:Ally Bank:Savings2  ; kind:savings, bank:Ally Bank
+account Assets:Ally Bank:My Savings  ; kind:savings, bank:Ally Bank
+account Assets:Ally Bank Two:Savings  ; kind:savings, bank:Ally Bank Two
+account Assets:Savings:Ally Bank
+account Expenses:Savings
+account Equity:Start
+"""
+
+RENAME_BUDGET = """\
+~ monthly  put aside
+    {S}  100.00 USD
+    {S}:Goals  50.00 USD
+    Assets:Ally Bank:Savings Joint  -150.00 USD
+"""
+
+RENAME_ENTRIES = """\
+{old} * (12) Savings  ; id:start, trip:Savings
+    {S}  1,000.00 USD  ; from: grandma, color:red
+    {S}:Goals  5.00 USD
+    Assets:Ally Bank:Savings Joint  70.00 USD
+    Assets:Ally Bank:Savings2  80.00 USD
+    Assets:Ally Bank Two:Savings  90.00 USD
+    Assets:Savings:Ally Bank  95.00 USD
+    Equity:Start
+
+{day} ! Moved | from Ally Bank  ; id:moved
+    ; a line about it
+    * {S}  -100.00 USD = 900.00 USD
+    ! Assets:Ally Bank:My Savings  60.00 USD
+    Expenses:Savings  40.00 USD
+    ({S})  0.00 USD
+
+{day} Tabs  ; id:tabs
+\t{S}:Goals\t\t2.50 USD  ; monthly
+\t{S}
+
+{day} No room  ; id:room
+  {S}  1 VTI @ 295.00 USD
+  {S}
+"""
+
+
+def filled_for_rename(books: Folder) -> Callable[[str, str], dict[str, str]]:
+    """Fill the books, and give what each file should say once the account has a name."""
+
+    def files(name: str, bank: str) -> dict[str, str]:
+        def written(text: str) -> str:
+            days = {"old": books.day(-400), "day": books.day(-2)}
+            for key, value in {"S": name, "B": bank, **days}.items():
+                text = text.replace(f"{{{key}}}", value)
+            return text
+
+        return {
+            "accounts": ASSETS + written(RENAME_ACCOUNTS),
+            "budget": written(RENAME_BUDGET),
+            "entries": written(RENAME_ENTRIES),
+        }
+
+    books.fill(**files(SAVINGS, "Ally Bank"))
+    return files
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "bank"),
+    [
+        ({"name": "Rainy day (us)"}, "Assets:Ally Bank:Rainy day (us)", "Ally Bank"),
+        ({"bank": "Ally"}, "Assets:Ally:Savings", "Ally"),
+        ({"name": "Sav", "bank": "Chase"}, "Assets:Chase:Sav", "Chase"),
+    ],
+)
+def test_a_new_name_or_bank_changes_every_file_and_nothing_else(
+    app: App, books: Folder, body: dict[str, str], expected: str, bank: str
 ) -> None:
-    account = _create_account(
-        client,
-        name=_next_tag("LifecycleAcct"),
-        institution_name="First Bank",
-        mask="4321",
-        notes="Initial notes",
-    )
-    acct_id = account["id"]
+    files_named = filled_for_rename(books)
+    before = app.accounts()
+    files, balances = books.files(), books.balances()
+    changes = app.changes()
+    register = app.register(SAVINGS, "USD")
+    assert held(before[SAVINGS]) == {"USD": Decimal("602.50"), "VTI": Decimal(1)}
 
-    # Partial update preserves omitted fields.
-    prev_head = _head_commit_id(client)
-    patch_resp = client.patch(
-        f"/api/accounts/{acct_id}",
-        json={"mask": "8765", "reason": "Card number changed"},
-    )
-    assert patch_resp.status_code == 200
-    updated = patch_resp.json()
-    _assert_account_shape(updated)
-    assert updated["name"] == account["name"]
-    assert updated["institution_name"] == "First Bank"
-    assert updated["mask"] == "8765"
-    assert updated["notes"] == "Initial notes"
-    assert updated["created_at"] == account["created_at"]
-    commit = _assert_new_commit(
-        client, prev_head, expected_reason="Card number changed"
-    )
-    assert _has_patch(commit, tables=ACCOUNT_TABLES, op="update", row_pk=acct_id)
+    account = app.send("PATCH", "/api/account", body, id=SAVINGS)
 
-    # Explicit null clears nullable fields.
-    clear_resp = client.patch(
-        f"/api/accounts/{acct_id}",
-        json={"institution_name": None, "mask": None, "notes": None},
-    )
-    assert clear_resp.status_code == 200
-    cleared = clear_resp.json()
-    assert cleared["institution_name"] is None
-    assert cleared["mask"] is None
-    assert cleared["notes"] is None
+    def renamed(name: str) -> str:
+        is_it = name == SAVINGS or name.startswith(f"{SAVINGS}:")
+        return expected + name.removeprefix(SAVINGS) if is_it else name
 
-    # Set values then clear via blank whitespace.
-    set_resp = client.patch(
-        f"/api/accounts/{acct_id}",
-        json={"institution_name": "Bank Two", "mask": "9999", "notes": "Some note"},
-    )
-    assert set_resp.status_code == 200
-    ws_clear_resp = client.patch(
-        f"/api/accounts/{acct_id}",
-        json={"institution_name": "  ", "mask": "", "notes": "\t "},
-    )
-    assert ws_clear_resp.status_code == 200
-    assert ws_clear_resp.json()["institution_name"] is None
-    assert ws_clear_resp.json()["mask"] is None
-    assert ws_clear_resp.json()["notes"] is None
-
-    # Explicit null on non-nullable fields -> 422.
-    prev_head = _head_commit_id(client)
-    for field in ("name", "status"):
-        bad_null = client.patch(f"/api/accounts/{acct_id}", json={field: None})
-        assert bad_null.status_code == 422, f"Expected 422 for {field}=None"
-    assert _head_commit_id(client) == prev_head
-
-    # Archive transition sets archived_at and hides account from default GET /api/accounts.
-    prev_head = _head_commit_id(client)
-    archive_resp = client.patch(
-        f"/api/accounts/{acct_id}",
-        json={"status": "archived", "reason": "Close old account"},
-    )
-    assert archive_resp.status_code == 200
-    archived = archive_resp.json()
-    _assert_account_shape(archived)
-    assert archived["status"] == "archived"
-    assert archived["archived_at"] is not None
-    original_archived_at = archived["archived_at"]
-    _assert_new_commit(client, prev_head, expected_reason="Close old account")
-
-    active_ids = {a["id"] for a in client.get("/api/accounts").json()}
-    assert acct_id not in active_ids
-    active_false_ids = {
-        a["id"]
-        for a in client.get(
-            "/api/accounts", params={"include_archived": "false"}
-        ).json()
+    # Every account keeps its balance, in the app and in hledger.
+    assert account["id"] == expected
+    assert books.balances() == {renamed(a): b for a, b in balances.items()}
+    after = app.accounts()
+    assert {a: held(b) for a, b in after.items()} == {
+        renamed(a): held(b) for a, b in before.items()
     }
-    assert acct_id not in active_false_ids
-    all_ids = {
-        a["id"]
-        for a in client.get("/api/accounts", params={"include_archived": "true"}).json()
+    facts = {"id": expected, "name": body.get("name", "Savings"), "bank": bank}
+    assert after[expected] == account == {**before[SAVINGS], **facts}
+    assert app.register(expected, "USD") == register
+
+    # The old name is gone, the names that look like it are not, and every other line,
+    # comment and column is as it was.
+    wanted = files_named(expected, bank)
+    now = books.files()
+    entries = "".join(
+        text for file, text in sorted(now.items()) if file.startswith("transactions/")
+    )
+
+    def lines(text: str) -> list[object]:
+        # Where the new name is, columns may move and tags may change places. hledger has
+        # already shown that there is enough space after the name.
+        def compared(line: str) -> object:
+            if line.startswith(f"account {expected} "):
+                name, _, tags = line.partition(";")
+                return name.strip(), sorted(tag.strip() for tag in tags.split(","))
+            return " ".join(line.split()) if expected in line else line
+
+        return [compared(line) for line in text.splitlines() if line.strip()]
+
+    assert lines(now["accounts.journal"]) == lines(wanted["accounts"])
+    assert lines(now["budget.journal"]) == lines(wanted["budget"])
+    assert lines(entries) == lines(wanted["entries"])
+
+    # It is one change, and undoing it restores the files exactly.
+    assert app.gained(changes) == 1
+    renaming = app.changes()[0]
+    assert f"-account {SAVINGS}" in renaming["diff"]
+    assert f"+account {expected}" in renaming["diff"]
+    app.undo(renaming["id"])
+    assert books.files() == files
+    assert app.accounts() == before
+
+
+def test_taking_the_bank_away_and_giving_one(app: App, books: Folder) -> None:
+    filled_for_rename(books)
+    app.send("PATCH", "/api/account", {"name": "Pot"}, id=SAVINGS)
+
+    account = app.send(
+        "PATCH", "/api/account", {"bank": None}, id="Assets:Ally Bank:Pot"
+    )
+    assert (account["id"], account["bank"]) == ("Assets:Pot", None)
+    assert "Assets:Pot:Goals" in books.declared()
+    # The old address is no longer an account.
+    app.refused("PATCH", "/api/account", {"last4": "1"}, status=404, id=SAVINGS)
+
+    account = app.send("PATCH", "/api/account", {"bank": "Chase"}, id="Assets:Pot")
+    assert (account["id"], account["bank"]) == ("Assets:Chase:Pot", "Chase")
+    assert held(account) == {"USD": Decimal("602.50"), "VTI": Decimal(1)}
+
+
+def test_a_debt_stays_a_debt_when_renamed(app: App, books: Folder) -> None:
+    books.fill(accounts=ASSETS)
+    body = {"name": "Card", "bank": "Ally Bank", "kind": "credit_card"}
+    app.send("POST", "/api/accounts", body)
+    app.update(CARD, asset="USD", quantity="-450.25")
+
+    account = app.send(
+        "PATCH", "/api/account", {"name": "Blue card", "bank": "Chase"}, id=CARD
+    )
+
+    assert account["id"] == "Liabilities:Chase:Blue card"
+    assert total(account) == (Decimal("-450.25"), [])
+    assert books.balance("Liabilities:Chase:Blue card") == {"USD": Decimal("-450.25")}
+
+
+def test_a_rename_never_merges_two_accounts(app: App, books: Folder) -> None:
+    filled_for_rename(books)
+
+    taken = ({"name": "Savings Joint"}, {"name": "savings JOINT"})
+    for body in (*taken, {"bank": "Ally Bank Two"}):
+        app.refused("PATCH", "/api/account", body, status=409, id=SAVINGS)
+
+    # Its own name isn't taken, and saving without a change records none.
+    before = app.changes()
+    app.send("PATCH", "/api/account", {"name": "Savings"}, id=SAVINGS)
+    assert app.changes() == before
+
+    # Nor is it taken with other capitals.
+    balances = books.balances()
+    renamed = app.send("PATCH", "/api/account", {"name": "SAVINGS"}, id=SAVINGS)
+    capitals = "Assets:Ally Bank:SAVINGS"
+    assert (renamed["id"], renamed["name"]) == (capitals, "SAVINGS")
+    assert SAVINGS not in app.accounts()
+    assert books.balances() == {
+        capitals + name.removeprefix(SAVINGS)
+        if name in (SAVINGS, f"{SAVINGS}:Goals")
+        else name: amounts
+        for name, amounts in balances.items()
     }
-    assert acct_id in all_ids
-    assert client.get(f"/api/accounts/{acct_id}").status_code == 200
-
-    # Setting status="archived" again is idempotent, preserves archived_at across
-    # seconds, and does not append a spurious 0-patch ledger commit.
-    time.sleep(1.1)
-    prev_head = _head_commit_id(client)
-    rearchive_resp = client.patch(
-        f"/api/accounts/{acct_id}",
-        json={"status": "archived", "reason": "Idempotent archive"},
-    )
-    assert rearchive_resp.status_code == 200
-    assert rearchive_resp.json()["status"] == "archived"
-    assert rearchive_resp.json()["archived_at"] == original_archived_at
-    assert _head_commit_id(client) == prev_head
-
-    # Unarchive clears archived_at and restores account to default GET /api/accounts.
-    prev_head = _head_commit_id(client)
-    unarchive_resp = client.patch(
-        f"/api/accounts/{acct_id}",
-        json={"status": "active", "reason": "Reopen account"},
-    )
-    assert unarchive_resp.status_code == 200
-    reopened = unarchive_resp.json()
-    assert reopened["status"] == "active"
-    assert reopened["archived_at"] is None
-    _assert_new_commit(client, prev_head, expected_reason="Reopen account")
-
-    assert acct_id in {a["id"] for a in client.get("/api/accounts").json()}
-
-    # Idempotent active -> active keeps archived_at=None with no spurious commit.
-    prev_head = _head_commit_id(client)
-    re_active = client.patch(f"/api/accounts/{acct_id}", json={"status": "active"})
-    assert re_active.status_code == 200
-    assert re_active.json()["status"] == "active"
-    assert re_active.json()["archived_at"] is None
-    assert _head_commit_id(client) == prev_head
-
-    # Hard DELETE is forbidden (405 Method Not Allowed) and leaves account intact.
-    prev_head = _head_commit_id(client)
-    delete_resp = client.delete(f"/api/accounts/{acct_id}")
-    assert delete_resp.status_code == 405
-    assert _head_commit_id(client) == prev_head
-    assert client.get(f"/api/accounts/{acct_id}").status_code == 200
-
-    # Missing account (including out-of-SQLite-int64-range ID) -> 404.
-    assert client.get("/api/accounts/99999999").status_code == 404
-    assert client.get("/api/accounts/999999999999999999999999").status_code == 404
-    assert (
-        client.patch("/api/accounts/99999999", json={"name": "Nope"}).status_code == 404
-    )
 
 
-def test_accounts_ordering_and_asset_rename_updates_holding_order(
-    client: httpx.Client,
+def test_a_name_that_mixes_accounts_with_and_without_a_bank_is_refused(
+    app: App, books: Folder
 ) -> None:
-    prefix = _next_tag("OrdAcct")
-    gamma = _create_account(client, name=f"{prefix}-Gamma")
-    alpha = _create_account(client, name=f"{prefix}-Alpha")
-    beta_archived = _create_account(client, name=f"{prefix}-Beta")
-    beta_active = _create_account(client, name=f"{prefix}-Beta")
-    assert beta_archived["id"] < beta_active["id"]
-
-    arch_resp = client.patch(
-        f"/api/accounts/{beta_archived['id']}",
-        json={"status": "archived"},
+    """hledger would take the bank's accounts for parts of the one with its name."""
+    books.fill(
+        accounts=f"{ASSETS}account {CHECKING}  ; bank:Ally Bank\n"
+        "account Assets:Wallet\naccount Assets:Chase:Main  ; bank:Chase\n"
     )
-    assert arch_resp.status_code == 200
+    new = {"name": "New", "kind": "other"}
 
-    target_ids = {gamma["id"], alpha["id"], beta_archived["id"], beta_active["id"]}
-    active_ids = [
-        a["id"] for a in client.get("/api/accounts").json() if a["id"] in target_ids
-    ]
-    assert active_ids == [alpha["id"], beta_active["id"], gamma["id"]]
+    for name in ("Ally Bank", "ally bank"):
+        app.refused("POST", "/api/accounts", {**new, "name": name})
+        app.refused("PATCH", "/api/account", {"name": name}, id="Assets:Wallet")
+    for bank in ("Wallet", "wallet"):
+        app.refused("POST", "/api/accounts", {**new, "bank": bank})
+        app.refused("PATCH", "/api/account", {"bank": bank}, id="Assets:Chase:Main")
 
-    all_ids = [
-        a["id"]
-        for a in client.get("/api/accounts", params={"include_archived": "true"}).json()
-        if a["id"] in target_ids
-    ]
-    assert all_ids == [alpha["id"], beta_archived["id"], beta_active["id"], gamma["id"]]
 
-    # Holdings sort by asset.name ASC, holding.id ASC and reflect asset renames.
-    h_prefix = _next_tag("RenameSort")
-    asset_z = _create_asset(client, name=f"{h_prefix}-Zeta")
-    asset_b = _create_asset(client, name=f"{h_prefix}-Beta")
-    acct = _create_account(
-        client,
-        name=f"{h_prefix}-Account",
-        initial_holdings=[
-            {"asset_id": asset_z["id"], "quantity": "1"},
-            {"asset_id": asset_b["id"], "quantity": "2"},
-        ],
+def test_an_account_and_a_bank_with_the_same_name(app: App, books: Folder) -> None:
+    """Someone who writes them by hand can have both."""
+    books.fill(
+        accounts=f"{ASSETS}account Assets:Ally Bank\naccount Assets:Ally Bank:Box\n"
+        f"account {CHECKING}  ; bank:Ally Bank\naccount {CHECKING}:Holiday\n"
+        "account Equity:Start\n",
+        entries=f"""\
+{books.day(-9)} Start
+    Assets:Ally Bank  1 USD
+    Assets:Ally Bank:Box  2 USD
+    {CHECKING}  3 USD
+    {CHECKING}:Holiday  4 USD
+    Equity:Start
+""",
     )
-    assert [h["asset"]["id"] for h in acct["holdings"]] == [
-        asset_b["id"],
-        asset_z["id"],
-    ]
+    bank = app.account(CHECKING)
 
-    rename_resp = client.patch(
-        f"/api/assets/{asset_z['id']}",
-        json={"name": f"{h_prefix}-Alpha"},
-    )
-    assert rename_resp.status_code == 200
+    account = app.send("PATCH", "/api/account", {"name": "Cash"}, id="Assets:Ally Bank")
 
-    refetched = client.get(f"/api/accounts/{acct['id']}").json()
-    assert [h["asset"]["id"] for h in refetched["holdings"]] == [
-        asset_z["id"],
-        asset_b["id"],
-    ]
-    assert refetched["holdings"][0]["asset"]["name"] == f"{h_prefix}-Alpha"
-
-    # Tie-breaker must be holding.id ASC (not asset.id ASC) when two assets share a name.
-    tie_name = _next_tag("SameAssetName")
-    low_asset = _create_asset(client, name=tie_name)
-    high_asset = _create_asset(client, name=tie_name)
-    assert low_asset["id"] < high_asset["id"]
-    tie_acct = _create_account(client, name=_next_tag("TieBreakAcct"))
-    first_holding = client.post(
-        f"/api/accounts/{tie_acct['id']}/holdings",
-        json={"asset_id": high_asset["id"], "quantity": "1"},
-    ).json()
-    second_holding = client.post(
-        f"/api/accounts/{tie_acct['id']}/holdings",
-        json={"asset_id": low_asset["id"], "quantity": "2"},
-    ).json()
-    assert first_holding["id"] < second_holding["id"]
-    tie_fetched = client.get(f"/api/accounts/{tie_acct['id']}").json()
-    assert [h["id"] for h in tie_fetched["holdings"]] == [
-        first_holding["id"],
-        second_holding["id"],
-    ]
+    assert (account["id"], account["bank"]) == ("Assets:Cash", None)
+    assert app.account(CHECKING) == bank
+    assert books.balances("^Assets") == {
+        "Assets:Cash": {"USD": Decimal(1)},
+        "Assets:Cash:Box": {"USD": Decimal(2)},
+        CHECKING: {"USD": Decimal(3)},
+        f"{CHECKING}:Holiday": {"USD": Decimal(4)},
+    }
 
 
-def test_accounts_validation_errors(client: httpx.Client) -> None:
-    asset = _create_asset(client, name=_next_tag("AcctValAsset"))
-    account = _create_account(client, name=_next_tag("AcctVal"))
-    prev_head = _head_commit_id(client)
-
-    invalid_creates: list[dict[str, Any]] = [
-        {},
-        {"name": None},
-        {"name": ""},
-        {"name": "   "},
-        {"name": "A" * 121},
-        {"name": "Valid", "institution_name": "I" * 121},
-        {"name": "Valid", "mask": "M" * 17},
-        {"name": "Valid", "notes": "N" * 2001},
-        {"name": "Valid", "reason": ""},
-        {"name": "Valid", "reason": "   "},
-        {"name": "Valid", "reason": "R" * 201},
-        {"name": "Valid", "source": "plaid"},
-        {"name": "Valid", "status": "archived"},
-        {
-            "name": "Valid",
-            "initial_holdings": [
-                {"asset_id": asset["id"], "quantity": "1", "unknown_nested": True}
-            ],
-        },
-    ]
-    for payload in invalid_creates:
-        resp = client.post("/api/accounts", json=payload)
-        assert resp.status_code == 422, (
-            f"Expected 422 for POST /api/accounts {payload!r}"
-        )
-
-    invalid_patches: list[dict[str, Any]] = [
-        {"name": ""},
-        {"name": "   "},
-        {"name": "A" * 121},
-        {"institution_name": "I" * 121},
-        {"mask": "M" * 17},
-        {"notes": "N" * 2001},
-        {"status": "deleted"},
-        {"status": ""},
-        {"reason": "   "},
-        {"reason": "R" * 201},
-        {"source": "plaid"},
-        {"archived_at": "2026-01-01T00:00:00Z"},
-    ]
-    for payload in invalid_patches:
-        resp = client.patch(f"/api/accounts/{account['id']}", json=payload)
-        assert resp.status_code == 422, (
-            f"Expected 422 for PATCH /api/accounts {payload!r}"
-        )
-
-    assert _head_commit_id(client) == prev_head
-
-    # Exact max boundary lengths succeed.
-    boundary_resp = client.post(
-        "/api/accounts",
-        json={
-            "name": "A" * 120,
-            "institution_name": "I" * 120,
-            "mask": "M" * 16,
-            "notes": "N" * 2000,
-            "reason": "R" * 200,
-        },
-    )
-    assert boundary_resp.status_code == 201
-
-
-def test_accounts_reject_removed_include_in_net_worth_and_change_nothing(
-    client: httpx.Client,
+def test_an_account_declared_on_two_lines_is_renamed_on_both(
+    app: App, books: Folder
 ) -> None:
-    account = _create_account(
-        client,
-        name=_next_tag("RemovedFieldAcct"),
-        institution_name="First Bank",
-        mask="1234",
-        notes="Untouched",
+    books.fill(
+        accounts=f"{ASSETS}account {SAVINGS}  ; kind:savings, bank:Ally Bank\n"
+        f"account Equity:Start\naccount {SAVINGS}  ; bank:Ally Bank, last4:1234\n",
+        entries=f"{books.day(-9)} Start\n    {SAVINGS}  10 USD\n    Equity:Start",
     )
-    acct_url = f"/api/accounts/{account['id']}"
-    all_accounts_before = client.get(
-        "/api/accounts", params={"include_archived": "true"}
-    ).json()
-    prev_head = _head_commit_id(client)
+    before = app.account(SAVINGS)
 
-    create_body = {"name": _next_tag("RemovedFieldCreate"), "notes": "Otherwise valid"}
-    patch_body = {"name": _next_tag("RemovedFieldRename"), "notes": "Otherwise valid"}
-    for value in (True, False, None):
-        removed = {"include_in_net_worth": value}
+    body = {"name": "Pot", "bank": "Chase"}
+    account = app.send("PATCH", "/api/account", body, id=SAVINGS)
 
-        create_resp = client.post("/api/accounts", json={**create_body, **removed})
-        assert create_resp.status_code == 422, (
-            f"Expected 422 for POST /api/accounts with {removed!r}, "
-            f"got {create_resp.status_code}"
-        )
-        for payload in (removed, {**patch_body, **removed}):
-            patch_resp = client.patch(acct_url, json=payload)
-            assert patch_resp.status_code == 422, (
-                f"Expected 422 for PATCH {acct_url} with {payload!r}, "
-                f"got {patch_resp.status_code}"
-            )
-
-        # Rejected requests create no account, change no field, and append no commit.
-        assert _head_commit_id(client) == prev_head
-        assert (
-            client.get("/api/accounts", params={"include_archived": "true"}).json()
-            == all_accounts_before
-        )
-        assert client.get(acct_url).json() == account
-
-    # The same bodies without the removed field are valid.
-    assert client.post("/api/accounts", json=create_body).status_code == 201
-    assert client.patch(acct_url, json=patch_body).status_code == 200
+    assert account == {**before, **body, "id": "Assets:Chase:Pot"}
+    assert app.accounts() == {"Assets:Chase:Pot": account}
+    assert app.get("/api/book")["banks"] == ["Chase"]
+    assert books.declared("tag:^bank$=^Chase$") == ["Assets:Chase:Pot"]
+    assert "Ally Bank" not in books.text("accounts.journal")
 
 
-def test_account_payloads_and_ledger_patches_omit_include_in_net_worth(
-    client: httpx.Client,
+@pytest.mark.parametrize(
+    "alias", ["alias Assets:Ally Bank:Pot = {JOINT}", "alias Pocket = {SAVINGS}"]
+)
+def test_a_rename_with_an_alias_in_the_way_is_refused(
+    app: App, books: Folder, alias: str
 ) -> None:
-    asset = _create_asset(client, name=_next_tag("NoFlagAsset"))
-    prev_head = _head_commit_id(client)
-    create_resp = client.post(
-        "/api/accounts",
-        json={
-            "name": _next_tag("NoFlagAcct"),
-            "initial_holdings": [{"asset_id": asset["id"], "quantity": "1"}],
-        },
+    """The money would land in the account that the alias names, or stay in the old one."""
+    books.fill(
+        accounts=f"{ASSETS}account {SAVINGS}  ; bank:Ally Bank\n"
+        f"account {JOINT}  ; bank:Ally Bank\naccount Equity:Start\n"
     )
-    assert create_resp.status_code == 201
-    created = create_resp.json()
-    create_commit = _assert_new_commit(client, prev_head)
+    alias = alias.format(JOINT=JOINT, SAVINGS=SAVINGS)
+    books.append(
+        f"transactions/{books.day()[:4]}.journal",
+        f"""\
+{alias}
 
-    acct_url = f"/api/accounts/{created['id']}"
-    prev_head = _head_commit_id(client)
-    update_resp = client.patch(acct_url, json={"status": "archived"})
-    assert update_resp.status_code == 200
-    updated = update_resp.json()
-    update_commit = _assert_new_commit(client, prev_head)
+{books.day()} Start
+    {SAVINGS}  10 USD
+    {JOINT}  20 USD
+    {"Pocket" if "Pocket" in alias else SAVINGS}  5 USD
+    Equity:Start
+""",
+    )
+    books.append("budget.journal", f"account {SAVINGS}\n")  # by hand, a second time
+    balances = books.balances("^Assets")
+    assert balances == {SAVINGS: {"USD": Decimal(15)}, JOINT: {"USD": Decimal(20)}}
 
-    get_resp = client.get(acct_url)
-    assert get_resp.status_code == 200
-    list_resp = client.get("/api/accounts", params={"include_archived": "true"})
-    assert list_resp.status_code == 200
-    listed = list_resp.json()
-    assert created["id"] in {a["id"] for a in listed}
+    app.refused("PATCH", "/api/account", {"name": "Pot"}, id=SAVINGS)
 
-    for account in (created, updated, get_resp.json(), *listed):
-        assert "include_in_net_worth" not in account
-        _assert_account_shape(account)
-
-    # The column is gone from the recorded row history, not only from the API payloads.
-    for commit, op in ((create_commit, "insert"), (update_commit, "update")):
-        patch = next(
-            p
-            for p in commit["patches"]
-            if p["table_name"] in ACCOUNT_TABLES
-            and p["op"] == op
-            and str(p["row_pk"]) == str(created["id"])
-        )
-        assert "status" in patch["diff"]
-        assert "include_in_net_worth" not in patch["diff"]
+    assert books.balances("^Assets") == balances
 
 
-# ---------------------------------------------------------------------------
-# Holdings CRUD, error handling, and archived account guards
-# ---------------------------------------------------------------------------
-
-
-def test_holdings_create_patch_and_error_handling(client: httpx.Client) -> None:
-    asset = _create_asset(
-        client, name=_next_tag("HoldAsset"), symbol=_next_symbol("HLD")
-    )
-    acct_one = _create_account(client, name=_next_tag("HoldAcctOne"))
-    acct_two = _create_account(client, name=_next_tag("HoldAcctTwo"))
-
-    # POST /holdings atomically creates holding + initial snapshot in ONE ledger commit.
-    prev_head = _head_commit_id(client)
-    create_resp = client.post(
-        f"/api/accounts/{acct_one['id']}/holdings",
-        json={
-            "asset_id": asset["id"],
-            "quantity": "15.2500",
-            "as_of": "2026-06-01T12:00:00Z",
-            "notes": "  Long-term position  ",
-            "note": "  Opening lot  ",
-            "reason": "Add initial position",
-        },
-    )
-    assert create_resp.status_code == 201
-    holding = create_resp.json()
-    _assert_holding_shape(holding)
-    assert holding["account_id"] == acct_one["id"]
-    assert holding["asset"]["id"] == asset["id"]
-    assert holding["quantity"] == "15.25"
-    assert holding["as_of"] == "2026-06-01T12:00:00Z"
-    assert holding["notes"] == "Long-term position"
-
-    snaps = client.get(
-        f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}/snapshots"
-    ).json()
-    assert len(snaps) == 1
-    _assert_snapshot_shape(snaps[0])
-    assert snaps[0]["note"] == "Opening lot"
-    assert snaps[0]["quantity"] == "15.25"
-
-    commit = _assert_new_commit(
-        client, prev_head, expected_reason="Add initial position"
-    )
-    assert _has_patch(commit, tables=HOLDING_TABLES, op="insert", row_pk=holding["id"])
-    assert _has_patch(
-        commit, tables=SNAPSHOT_TABLES, op="insert", row_pk=snaps[0]["id"]
-    )
-
-    # Duplicate (account_id, asset_id) in same account -> 409, no commit.
-    prev_head = _head_commit_id(client)
-    dup_resp = client.post(
-        f"/api/accounts/{acct_one['id']}/holdings",
-        json={"asset_id": asset["id"], "quantity": "1"},
-    )
-    assert dup_resp.status_code == 409
-    assert _head_commit_id(client) == prev_head
-
-    # Same asset_id in a different account IS allowed -> 201.
-    other_holding_resp = client.post(
-        f"/api/accounts/{acct_two['id']}/holdings",
-        json={"asset_id": asset["id"], "quantity": "2"},
-    )
-    assert other_holding_resp.status_code == 201
-    other_holding = other_holding_resp.json()
-
-    # Missing account or asset -> 404.
-    assert (
-        client.post(
-            "/api/accounts/99999999/holdings",
-            json={"asset_id": asset["id"], "quantity": "1"},
-        ).status_code
-        == 404
-    )
-    assert (
-        client.post(
-            f"/api/accounts/{acct_one['id']}/holdings",
-            json={"asset_id": 99999999, "quantity": "1"},
-        ).status_code
-        == 404
-    )
-
-    # Extra unknown field and oversized snapshot note on POST /holdings -> 422.
-    assert (
-        client.post(
-            f"/api/accounts/{acct_two['id']}/holdings",
-            json={"asset_id": asset["id"], "quantity": "1", "bogus": 1},
-        ).status_code
-        == 422
-    )
-    extra_asset = _create_asset(client, name=_next_tag("HoldNoteLimitAsset"))
-    assert (
-        client.post(
-            f"/api/accounts/{acct_two['id']}/holdings",
-            json={"asset_id": extra_asset["id"], "quantity": "1", "note": "N" * 501},
-        ).status_code
-        == 422
-    )
-
-    # PATCH holding notes updates notes cleanly and preserves cached quantity/as_of.
-    prev_head = _head_commit_id(client)
-    patch_resp = client.patch(
-        f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}",
-        json={"notes": "  Revised thesis  ", "reason": "Update holding note"},
-    )
-    assert patch_resp.status_code == 200
-    patched = patch_resp.json()
-    _assert_holding_shape(patched)
-    assert patched["notes"] == "Revised thesis"
-    assert patched["quantity"] == "15.25"
-    assert patched["as_of"] == "2026-06-01T12:00:00Z"
-    assert patched["created_at"] == holding["created_at"]
-    patch_commit = _assert_new_commit(
-        client, prev_head, expected_reason="Update holding note"
-    )
-    assert _has_patch(
-        patch_commit, tables=HOLDING_TABLES, op="update", row_pk=holding["id"]
-    )
-
-    # Clear notes via explicit null and whitespace-only string.
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}",
-            json={"notes": None},
-        ).json()["notes"]
-        is None
-    )
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}",
-            json={"notes": "temporary"},
-        ).json()["notes"]
-        == "temporary"
-    )
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}",
-            json={"notes": "   "},
-        ).json()["notes"]
-        is None
-    )
-
-    # PATCH errors: unknown extra fields -> 422; missing or mismatched account/holding -> 404.
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}",
-            json={"notes": "x", "quantity": "99"},
-        ).status_code
-        == 422
-    )
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_one['id']}/holdings/{holding['id']}",
-            json={"reason": "   "},
-        ).status_code
-        == 422
-    )
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_one['id']}/holdings/{other_holding['id']}",
-            json={"notes": "wrong account"},
-        ).status_code
-        == 404
-    )
-    assert (
-        client.patch(
-            "/api/accounts/99999999/holdings/99999999",
-            json={"notes": "missing"},
-        ).status_code
-        == 404
-    )
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_one['id']}/holdings/99999999",
-            json={"notes": "missing holding"},
-        ).status_code
-        == 404
-    )
-
-
-def test_archived_account_blocks_holding_and_snapshot_mutations_but_allows_reads(
-    client: httpx.Client,
+def test_adding_an_account_with_an_alias_in_the_way_is_refused(
+    app: App, books: Folder
 ) -> None:
-    asset_one = _create_asset(client, name=_next_tag("ArchAssetOne"))
-    asset_two = _create_asset(client, name=_next_tag("ArchAssetTwo"))
-    account = _create_account(
-        client,
-        name=_next_tag("ArchGuardAcct"),
-        initial_holdings=[
-            {
-                "asset_id": asset_one["id"],
-                "quantity": "100",
-                "as_of": "2026-04-01T10:00:00Z",
-            }
-        ],
-    )
-    acct_id = account["id"]
-    holding_id = account["holdings"][0]["id"]
-    snap_id = client.get(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots"
-    ).json()[0]["id"]
+    """hledger would take the new account for the one that the alias names."""
+    books.fill(accounts=f"{ASSETS}account {CHECKING}  ; bank:Ally Bank\n")
+    books.append("accounts.journal", f"alias {SAVINGS} = {CHECKING}\n")
+    body = {"name": "Savings", "bank": "Ally Bank", "kind": "savings"}
 
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_id}", json={"status": "archived"}
-        ).status_code
-        == 200
-    )
+    app.refused("POST", "/api/accounts", body)
 
-    # Reads succeed on archived account.
-    assert client.get(f"/api/accounts/{acct_id}").status_code == 200
-    snaps_resp = client.get(f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots")
-    assert snaps_resp.status_code == 200
-    assert len(snaps_resp.json()) == 1
-
-    # All holding and snapshot mutations return 409 without recording commits.
-    prev_head = _head_commit_id(client)
-    assert (
-        client.post(
-            f"/api/accounts/{acct_id}/holdings",
-            json={"asset_id": asset_two["id"], "quantity": "5"},
-        ).status_code
-        == 409
-    )
-    assert (
-        client.patch(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}",
-            json={"notes": "blocked"},
-        ).status_code
-        == 409
-    )
-    assert (
-        client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": "200", "as_of": "2026-04-02T10:00:00Z"},
-        ).status_code
-        == 409
-    )
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots/{snap_id}"
-        ).status_code
-        == 409
-    )
-    assert _head_commit_id(client) == prev_head
-
-    # Snapshot still exists and holding unchanged.
-    assert (
-        len(
-            client.get(
-                f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots"
-            ).json()
-        )
-        == 1
-    )
-
-    # Unarchiving re-enables mutations.
-    assert (
-        client.patch(f"/api/accounts/{acct_id}", json={"status": "active"}).status_code
-        == 200
-    )
-    post_reopen = client.post(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-        json={"quantity": "150", "as_of": "2026-04-02T10:00:00Z"},
-    )
-    assert post_reopen.status_code == 201
+    app.send("POST", "/api/accounts", {**body, "name": "Pot"})
+    assert set(app.accounts()) == {CHECKING, "Assets:Ally Bank:Pot"}
 
 
-# ---------------------------------------------------------------------------
-# Snapshots recomputation, backdating, tie-breaking, delete rollback, filtering
-# ---------------------------------------------------------------------------
-
-
-def test_snapshots_recomputation_backdating_tiebreaking_and_delete_rollback(
-    client: httpx.Client,
+def test_what_an_account_above_decides_is_not_changed_below(
+    app: App, books: Folder
 ) -> None:
-    asset = _create_asset(client, name=_next_tag("SnapAsset"))
-    account = _create_account(
-        client,
-        name=_next_tag("SnapAcct"),
-        initial_holdings=[
-            {
-                "asset_id": asset["id"],
-                "quantity": "10.50",
-                "as_of": "2026-06-02T12:00:00Z",
-                "note": "Initial S1",
-            }
-        ],
+    """hledger gives an account the tags of the ones above it."""
+    below = f"{SAVINGS}:Goals"
+    books.fill(
+        accounts=f"{ASSETS}account {below}\n"
+        f"account {SAVINGS}  ; bank:Ally Bank, everyday:, closed:2024-03-01, last4:12\n"
     )
-    acct_id = account["id"]
-    holding_id = account["holdings"][0]["id"]
-    snap_s1 = client.get(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots"
-    ).json()[0]
+    before = app.account(below)
+    assert (before["everyday"], before["closed"]) == (True, "2024-03-01")
 
-    def _current_holding() -> dict[str, Any]:
-        acct = client.get(f"/api/accounts/{acct_id}").json()
-        return next(h for h in acct["holdings"] if h["id"] == holding_id)
+    for body in ({"everyday": False}, {"closed": None}, {"last4": None}):
+        app.refused("PATCH", "/api/account", body, id=below)
 
-    # 1. Backdated older snapshot S0 enters history without overwriting newer S1.
-    prev_head = _head_commit_id(client)
-    s0_resp = client.post(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-        json={
-            "quantity": "5.00",
-            "as_of": "2026-06-01T12:00:00Z",
-            "note": "  Backdated S0  ",
-            "reason": "Record historical S0",
-        },
+    # What it can say for itself still works.
+    account = app.send("PATCH", "/api/account", {"last4": "34"}, id=below)
+    assert account == {**before, "last4": "34"}
+
+
+# Each would end the line, start a comment, end the name, or make another level.
+BREAKS_A_NAME = ["", "  ", "a\nb", "a\r\nb", "a\rb", "a;b", "a ; b", "a  b", "a:b"]
+BREAKS_A_BANK = ["a\nb", "a\rb", "a;b", "a  b", "a:b", "a,b", "Ally, everyday"]
+BREAKS_DIGITS = ["1\n2", "1\r2", "1;2", "1  2", "1,2"]
+TOO_LONG = [("name", "n" * 121), ("bank", "b" * 121), ("last4", "1" * 17)]
+
+
+def test_names_that_would_break_the_file_are_refused(app: App, books: Folder) -> None:
+    books.fill(
+        accounts=f"{ASSETS}account {CHECKING}  ; kind:checking, bank:Ally Bank\n"
+        "account Equity:Start\n",
+        entries=f"{books.day(-9)} Start\n    {CHECKING}  10 USD\n    Equity:Start",
     )
-    assert s0_resp.status_code == 201
-    snap_s0 = s0_resp.json()
-    _assert_snapshot_shape(snap_s0)
-    assert snap_s0["quantity"] == "5"
-    assert snap_s0["note"] == "Backdated S0"
-
-    s0_commit = _assert_new_commit(
-        client, prev_head, expected_reason="Record historical S0"
-    )
-    assert _has_patch(
-        s0_commit, tables=SNAPSHOT_TABLES, op="insert", row_pk=snap_s0["id"]
-    )
-    assert not _has_patch(
-        s0_commit, tables=HOLDING_TABLES, op="update", row_pk=holding_id
-    )
-
-    h = _current_holding()
-    assert h["quantity"] == "10.5"
-    assert h["as_of"] == "2026-06-02T12:00:00Z"
-
-    # 2. Newer snapshot S2 advances parent holding's cached quantity and as_of.
-    prev_head = _head_commit_id(client)
-    s2_resp = client.post(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-        json={
-            "quantity": "20",
-            "as_of": "2026-06-03T12:00:00Z",
-            "reason": "Record newer S2",
-        },
-    )
-    assert s2_resp.status_code == 201
-    snap_s2 = s2_resp.json()
-    s2_commit = _assert_new_commit(client, prev_head, expected_reason="Record newer S2")
-    assert _has_patch(
-        s2_commit, tables=SNAPSHOT_TABLES, op="insert", row_pk=snap_s2["id"]
-    )
-    assert _has_patch(s2_commit, tables=HOLDING_TABLES, op="update", row_pk=holding_id)
-
-    h = _current_holding()
-    assert h["quantity"] == "20"
-    assert h["as_of"] == "2026-06-03T12:00:00Z"
-
-    # 3. Same-timestamp snapshot S3 wins tie-break by id DESC and updates parent holding.
-    s3_resp = client.post(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-        json={
-            "quantity": "25.250",
-            "as_of": "2026-06-03T12:00:00Z",
-        },
-    )
-    assert s3_resp.status_code == 201
-    snap_s3 = s3_resp.json()
-    assert snap_s3["id"] > snap_s2["id"]
-
-    h = _current_holding()
-    assert h["quantity"] == "25.25"
-    assert h["as_of"] == "2026-06-03T12:00:00Z"
-
-    snaps = client.get(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots"
-    ).json()
-    assert [s["id"] for s in snaps] == [
-        snap_s3["id"],
-        snap_s2["id"],
-        snap_s1["id"],
-        snap_s0["id"],
+    cases = [
+        *(("name", text) for text in BREAKS_A_NAME),
+        *(("bank", text) for text in BREAKS_A_BANK),
+        *(("last4", text) for text in BREAKS_DIGITS),
+        ("name", "x\naccount Assets:Sneaked in"),
+        ("bank", "x\n\ninclude /etc/hosts"),
+        *TOO_LONG,
+        ("surprise", "a field the app doesn't know"),
     ]
 
-    # 4. Deleting a non-latest snapshot S1 leaves parent holding pointing to S3.
-    prev_head = _head_commit_id(client)
-    del_s1 = client.delete(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots/{snap_s1['id']}",
-        params={"reason": "  Remove superseded middle snapshot  "},
-    )
-    assert del_s1.status_code == 204
-    assert del_s1.content == b""
-    del_s1_commit = _assert_new_commit(
-        client,
-        prev_head,
-        expected_reason="Remove superseded middle snapshot",
-    )
-    assert _has_patch(
-        del_s1_commit, tables=SNAPSHOT_TABLES, op="delete", row_pk=snap_s1["id"]
-    )
+    for field, text in cases:
+        body = {"name": "New", "bank": "Chase", "last4": "1", "kind": "other"}
+        app.refused("POST", "/api/accounts", {**body, field: text}, status=422)
+        app.refused("PATCH", "/api/account", {field: text}, status=422, id=CHECKING)
 
-    h = _current_holding()
-    assert h["quantity"] == "25.25"
-    assert h["as_of"] == "2026-06-03T12:00:00Z"
+    assert list(app.accounts()) == [CHECKING]
 
-    # 5. Deleting latest tie-breaker S3 (omitted reason) rolls back holding to S2.
-    prev_head = _head_commit_id(client)
-    del_s3 = client.delete(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots/{snap_s3['id']}"
-    )
-    assert del_s3.status_code == 204
-    assert del_s3.content == b""
-    del_s3_commit = _assert_new_commit(client, prev_head)
-    assert _has_patch(
-        del_s3_commit, tables=SNAPSHOT_TABLES, op="delete", row_pk=snap_s3["id"]
-    )
-    assert _has_patch(
-        del_s3_commit, tables=HOLDING_TABLES, op="update", row_pk=holding_id
-    )
-
-    h = _current_holding()
-    assert h["quantity"] == "20"
-    assert h["as_of"] == "2026-06-03T12:00:00Z"
-
-    # 6. Deleting S2 rolls back holding to S0.
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots/{snap_s2['id']}"
-        ).status_code
-        == 204
-    )
-    h = _current_holding()
-    assert h["quantity"] == "5"
-    assert h["as_of"] == "2026-06-01T12:00:00Z"
-
-    # 7. Deleting the LAST remaining snapshot S0 resets holding to quantity="0" & as_of=None.
-    prev_head = _head_commit_id(client)
-    del_s0 = client.delete(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots/{snap_s0['id']}",
-        params={"reason": "Clear last snapshot"},
-    )
-    assert del_s0.status_code == 204
-    del_s0_commit = _assert_new_commit(
-        client, prev_head, expected_reason="Clear last snapshot"
-    )
-    assert _has_patch(
-        del_s0_commit, tables=SNAPSHOT_TABLES, op="delete", row_pk=snap_s0["id"]
-    )
-    assert _has_patch(
-        del_s0_commit, tables=HOLDING_TABLES, op="update", row_pk=holding_id
-    )
-
-    h = _current_holding()
-    assert h["quantity"] == "0"
-    assert h["as_of"] is None
-    assert (
-        client.get(f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots").json()
-        == []
-    )
-
-    # 8. Posting a new snapshot after reset populates holding again.
-    s4_resp = client.post(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-        json={
-            "quantity": "3.5",
-            "as_of": "2026-06-04T12:00:00Z",
-        },
-    )
-    assert s4_resp.status_code == 201
-    h = _current_holding()
-    assert h["quantity"] == "3.5"
-    assert h["as_of"] == "2026-06-04T12:00:00Z"
+    # The longest that fit.
+    longest = {field: text[1:] for field, text in TOO_LONG}
+    account = app.send("POST", "/api/accounts", {**longest, "kind": "other"})
+    assert {field: account[field] for field in longest} == longest
 
 
-def test_snapshots_query_filtering_limit_and_error_cases(client: httpx.Client) -> None:
-    asset_a = _create_asset(client, name=_next_tag("FilterAssetA"))
-    asset_b = _create_asset(client, name=_next_tag("FilterAssetB"))
-    acct_one = _create_account(
-        client,
-        name=_next_tag("FilterAcctOne"),
-        initial_holdings=[
-            {
-                "asset_id": asset_a["id"],
-                "quantity": "1",
-                "as_of": "2026-01-01T08:00:00Z",
-            },
-            {
-                "asset_id": asset_b["id"],
-                "quantity": "9",
-                "as_of": "2026-01-01T08:00:00Z",
-            },
-        ],
-    )
-    acct_two = _create_account(
-        client,
-        name=_next_tag("FilterAcctTwo"),
-        initial_holdings=[
-            {
-                "asset_id": asset_a["id"],
-                "quantity": "8",
-                "as_of": "2026-01-01T08:00:00Z",
-            },
-        ],
-    )
+def test_assets_that_would_break_the_file_are_refused(app: App, books: Folder) -> None:
+    books.fill(accounts=f"{ASSETS}account {CHECKING}\n")
+    update = {"quantity": "1", "price": "2", "date": books.day()}
 
-    h_by_asset = {h["asset"]["id"]: h["id"] for h in acct_one["holdings"]}
-    hid_a = h_by_asset[asset_a["id"]]
-    hid_b = h_by_asset[asset_b["id"]]
-    acct2_hid = acct_two["holdings"][0]["id"]
+    for symbol in ("", 'V"TI', "VT;I", "VT\nI", "X\naccount Assets:Sneaked in"):
+        body = {**update, "asset": symbol}
+        app.refused("POST", "/api/account/updates", body, id=CHECKING)
+    for name in ("A\nB", "A;B", "A  B", "Gold, main:", "A\naccount Assets:Sneaked in"):
+        body = {**update, "asset": "GOLD", "asset_name": name}
+        app.refused("POST", "/api/account/updates", body, status=422, id=CHECKING)
 
-    snap_ids: list[int] = [
-        client.get(f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots").json()[
-            0
-        ]["id"]
-    ]
-    for day, qty in (("02", "2"), ("03", "3"), ("04", "4")):
-        r = client.post(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-            json={"quantity": qty, "as_of": f"2026-01-{day}T08:00:00Z"},
-        )
-        assert r.status_code == 201
-        snap_ids.append(r.json()["id"])
-
-    # Inclusive start/end with timezone offsets and microseconds truncation.
-    range_resp = client.get(
-        f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-        params={
-            "start": "2026-01-02T00:00:00-08:00",
-            "end": "2026-01-03T10:00:00.999999+02:00",
-        },
-    )
-    assert range_resp.status_code == 200
-    assert [s["id"] for s in range_resp.json()] == [snap_ids[2], snap_ids[1]]
-
-    # Exact point match start == end.
-    point_resp = client.get(
-        f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-        params={"start": "2026-01-02T08:00:00Z", "end": "2026-01-02T08:00:00Z"},
-    )
-    assert point_resp.status_code == 200
-    assert [s["id"] for s in point_resp.json()] == [snap_ids[1]]
-
-    # Limit bounds.
-    lim1 = client.get(
-        f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-        params={"limit": 1},
-    )
-    assert lim1.status_code == 200
-    assert [s["id"] for s in lim1.json()] == [snap_ids[3]]
-
-    lim2 = client.get(
-        f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-        params={"limit": 2},
-    )
-    assert lim2.status_code == 200
-    assert [s["id"] for s in lim2.json()] == [snap_ids[3], snap_ids[2]]
-
-    lim500 = client.get(
-        f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-        params={"limit": 500},
-    )
-    assert lim500.status_code == 200
-    assert len(lim500.json()) == 4
-
-    # Invalid query params -> 422.
-    invalid_queries: list[dict[str, Any]] = [
-        {"limit": 0},
-        {"limit": -1},
-        {"limit": 501},
-        {"start": "2026-01-02T08:00:00"},
-        {"start": "2026-01-02"},
-        {"start": "not-a-time"},
-        {"end": "2026-01-02T08:00:00"},
-        {"end": "2026-01-02"},
-        {"start": "9999-12-31T23:59:59-08:00"},
-        {"start": "0001-01-01T00:00:00+08:00"},
-        {"end": "9999-12-31T23:59:59-08:00"},
-        {"end": "0001-01-01T00:00:00+08:00"},
-        {"start": "2026-01-04T08:00:00Z", "end": "2026-01-02T08:00:00Z"},
-        # Cross-timezone start (13:00Z) > end (12:00Z)
-        {"start": "2026-01-02T05:00:00-08:00", "end": "2026-01-02T12:00:00Z"},
-    ]
-    for params in invalid_queries:
-        bad = client.get(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-            params=params,
-        )
-        assert bad.status_code == 422, f"Expected 422 for query {params!r}"
-
-    # Mismatched account/holding/snapshot IDs -> 404 across GET, POST, DELETE.
-    other_holding_snap_id = client.get(
-        f"/api/accounts/{acct_one['id']}/holdings/{hid_b}/snapshots"
-    ).json()[0]["id"]
-    other_acct_snap_id = client.get(
-        f"/api/accounts/{acct_two['id']}/holdings/{acct2_hid}/snapshots"
-    ).json()[0]["id"]
-
-    assert (
-        client.get(
-            f"/api/accounts/{acct_two['id']}/holdings/{hid_a}/snapshots"
-        ).status_code
-        == 404
-    )
-    assert (
-        client.get(
-            f"/api/accounts/{acct_one['id']}/holdings/99999999/snapshots"
-        ).status_code
-        == 404
-    )
-    assert (
-        client.get("/api/accounts/99999999/holdings/99999999/snapshots").status_code
-        == 404
-    )
-
-    assert (
-        client.post(
-            f"/api/accounts/{acct_two['id']}/holdings/{hid_a}/snapshots",
-            json={"quantity": "5"},
-        ).status_code
-        == 404
-    )
-    assert (
-        client.post(
-            f"/api/accounts/{acct_one['id']}/holdings/99999999/snapshots",
-            json={"quantity": "5"},
-        ).status_code
-        == 404
-    )
-
-    prev_head = _head_commit_id(client)
-    # Snapshot belongs to another holding in same account
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots/{other_holding_snap_id}"
-        ).status_code
-        == 404
-    )
-    # Snapshot belongs to another account
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots/{other_acct_snap_id}"
-        ).status_code
-        == 404
-    )
-    # Wrong account for valid holding + snapshot
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_two['id']}/holdings/{hid_a}/snapshots/{snap_ids[0]}"
-        ).status_code
-        == 404
-    )
-    # Missing snapshot
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots/99999999"
-        ).status_code
-        == 404
-    )
-
-    # DELETE snapshot invalid reason query params -> 422 (and does not delete!).
-    for bad_reason in ("", "   ", "R" * 201):
-        bad_del = client.delete(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots/{snap_ids[0]}",
-            params={"reason": bad_reason},
-        )
-        assert bad_del.status_code == 422, (
-            f"Expected 422 for DELETE reason={bad_reason!r}"
-        )
-
-    # POST snapshot validation errors -> 422 (note > 500, extra fields, blank reason).
-    for payload in (
-        {"quantity": "1", "note": "N" * 501},
-        {"quantity": "1", "source": "plaid"},
-        {"quantity": "1", "reason": "   "},
-        {"quantity": "1", "reason": "R" * 201},
-    ):
-        bad_post = client.post(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-            json=payload,
-        )
-        assert bad_post.status_code == 422, (
-            f"Expected 422 for POST snapshot {payload!r}"
-        )
-
-    assert _head_commit_id(client) == prev_head
-
-    # Max note length 500 succeeds.
-    ok_note = client.post(
-        f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots",
-        json={"quantity": "5", "as_of": "2026-01-05T08:00:00Z", "note": "N" * 500},
-    )
-    assert ok_note.status_code == 201
-    assert ok_note.json()["note"] == "N" * 500
-
-    # Deleting already-deleted snapshot returns 404.
-    del_id = ok_note.json()["id"]
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots/{del_id}"
-        ).status_code
-        == 204
-    )
-    assert (
-        client.delete(
-            f"/api/accounts/{acct_one['id']}/holdings/{hid_a}/snapshots/{del_id}"
-        ).status_code
-        == 404
-    )
+    body = {**update, "asset": "GOLD", "asset_name": "Gold: one ounce"}
+    app.update(CHECKING, **body)
+    names = {a["symbol"]: a["name"] for a in app.get("/api/book")["assets"]}
+    assert names["GOLD"] == "Gold: one ounce"
+    assert app.get("/api/book")["main"] == "USD"
 
 
-# ---------------------------------------------------------------------------
-# Cross-cutting value contracts: quantity, removed valuation fields, timestamps
-# ---------------------------------------------------------------------------
-
-
-def test_quantity_decimal_canonicalization_and_validation(client: httpx.Client) -> None:
-    asset = _create_asset(client, name=_next_tag("QtyAsset"))
-    account = _create_account(
-        client,
-        name=_next_tag("QtyAcct"),
-        initial_holdings=[
-            {"asset_id": asset["id"], "quantity": "0", "as_of": "2026-01-01T00:00:00Z"}
-        ],
-    )
-    acct_id = account["id"]
-    holding_id = account["holdings"][0]["id"]
-
-    canonical_cases: list[tuple[str, str]] = [
-        ("0.0000001", "0.0000001"),
-        ("0.00000010", "0.0000001"),
-        ("0.000000000000000001", "0.000000000000000001"),
-        ("1e-7", "0.0000001"),
-        ("1E-18", "0.000000000000000001"),
-        ("1.5e3", "1500"),
-        ("5420.50", "5420.5"),
-        ("-450.00", "-450"),
-        ("-0.00", "0"),
-        ("-0", "0"),
-        ("0.0000", "0"),
-        ("00042.500", "42.5"),
-        (
-            "12345678901234567890.123456789012345678",
-            "12345678901234567890.123456789012345678",
-        ),
-        ("9" * 38, "9" * 38),
+def test_unusual_names_work_everywhere(app: App, books: Folder) -> None:
+    """Names with characters that mean something in a search, and ones that start the same."""
+    books.fill(accounts=ASSETS)
+    names = [
+        *("Savings (joint)", "C++ [old] fund?", "50/50", "Day.to$day", "Dayxto$day"),
+        *("jar", "jar 2", "Für später, 日本", "* star", "a|b", "-e 2020"),
     ]
 
-    for idx, (raw_qty, expected_qty) in enumerate(canonical_cases, start=1):
-        as_of = f"2026-02-{idx:02d}T00:00:00Z"
-        resp = client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": raw_qty, "as_of": as_of},
-        )
-        assert resp.status_code == 201, f"Failed for quantity={raw_qty!r}: {resp.text}"
-        snap = resp.json()
-        assert snap["quantity"] == expected_qty
-        acct_after = client.get(f"/api/accounts/{acct_id}").json()
-        assert acct_after["holdings"][0]["quantity"] == expected_qty
+    ids = {}
+    for position, name in enumerate(names, start=1):
+        body = {"name": name, "bank": "Müller & Söhne (Köln)", "kind": "other"}
+        account = app.send("POST", "/api/accounts", body)
+        assert (account["name"], account["bank"]) == (name, body["bank"])
+        assert account["id"] == f"Assets:{body['bank']}:{name}"
+        ids[name] = account["id"]
+        app.update(account["id"], asset="USD", quantity=str(position))
 
-    invalid_quantities: list[Any] = [
-        100,
-        100.5,
-        True,
-        False,
-        None,
-        "",
-        "   ",
-        "NaN",
-        "sNaN",
-        "Infinity",
-        "-Infinity",
-        "inf",
-        "-inf",
-        "abc",
-        "1,000.00",
-        "$100",
-        "0.0000000000000000001",  # 19 fractional digits
-        "1e-19",  # 19 fractional digits
-        "1" * 39,  # 39 total significant digits
-        "123456789012345678901.123456789012345678",  # 39 total significant digits
-    ]
-    prev_head = _head_commit_id(client)
-    for bad_qty in invalid_quantities:
-        resp = client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": bad_qty, "as_of": "2026-03-01T00:00:00Z"},
-        )
-        assert resp.status_code == 422, (
-            f"Expected 422 for snapshot quantity={bad_qty!r}"
-        )
-    assert _head_commit_id(client) == prev_head
+    accounts = app.accounts()
+    for position, name in enumerate(names, start=1):
+        amounts = {"USD": Decimal(position)}
+        assert held(accounts[ids[name]]) == held(app.account(ids[name])) == amounts
+        assert books.balance(ids[name]) == amounts
+        [entry] = app.register(ids[name], "USD")["entries"]
+        assert number(entry["change"]) == number(entry["balance"]) == position
 
-    # Verify quantity validation also enforced on POST /holdings and POST /accounts.
-    other_asset = _create_asset(client, name=_next_tag("QtyAssetTwo"))
-    prev_head = _head_commit_id(client)
-    assert (
-        client.post(
-            f"/api/accounts/{acct_id}/holdings",
-            json={"asset_id": other_asset["id"], "quantity": 12.5},
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            "/api/accounts",
-            json={
-                "name": _next_tag("BadInitQty"),
-                "initial_holdings": [
-                    {"asset_id": other_asset["id"], "quantity": "1e-19"}
-                ],
-            },
-        ).status_code
-        == 422
-    )
-    assert _head_commit_id(client) == prev_head
-
-
-def test_legacy_valuation_fields_rejected_on_accounts_holdings_and_snapshots(
-    client: httpx.Client,
-) -> None:
-    asset = _create_asset(client, name=_next_tag("LegacyValAsset"))
-    other_asset = _create_asset(client, name=_next_tag("LegacyValAssetTwo"))
-    account = _create_account(
-        client,
-        name=_next_tag("LegacyValAcct"),
-        initial_holdings=[
-            {"asset_id": asset["id"], "quantity": "1", "as_of": "2026-01-01T00:00:00Z"}
-        ],
-    )
-    acct_id = account["id"]
-    holding_id = account["holdings"][0]["id"]
-
-    legacy_payloads: list[dict[str, Any]] = [
-        {"market_value_cents": 125000},
-        {"market_value_cents": 0},
-        {"market_value_cents": None},
-        {"valuation_currency": "USD"},
-        {"valuation_currency": None},
-        {"market_value_cents": 125000, "valuation_currency": "USD"},
-        {"market_value_cents": None, "valuation_currency": None},
-    ]
-
-    prev_head = _head_commit_id(client)
-    for legacy in legacy_payloads:
-        snap_resp = client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": "1", "as_of": "2026-05-01T00:00:00Z", **legacy},
-        )
-        assert snap_resp.status_code == 422, (
-            f"Expected 422 for legacy snapshot fields {legacy!r}"
-        )
-
-        holding_resp = client.post(
-            f"/api/accounts/{acct_id}/holdings",
-            json={"asset_id": other_asset["id"], "quantity": "1", **legacy},
-        )
-        assert holding_resp.status_code == 422, (
-            f"Expected 422 for legacy holding fields {legacy!r}"
-        )
-
-        acct_resp = client.post(
-            "/api/accounts",
-            json={
-                "name": _next_tag("LegacyInitValAcct"),
-                "initial_holdings": [
-                    {"asset_id": other_asset["id"], "quantity": "1", **legacy}
-                ],
-            },
-        )
-        assert acct_resp.status_code == 422, (
-            f"Expected 422 for legacy initial_holdings fields {legacy!r}"
-        )
-
-        patch_resp = client.patch(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}",
-            json={"notes": "still rejected", **legacy},
-        )
-        assert patch_resp.status_code == 422, (
-            f"Expected 422 for legacy holding PATCH fields {legacy!r}"
-        )
-
-    assert _head_commit_id(client) == prev_head
-
-
-def test_timestamp_normalization_and_validation(client: httpx.Client) -> None:
-    asset = _create_asset(client, name=_next_tag("TsAsset"))
-    account = _create_account(
-        client,
-        name=_next_tag("TsAcct"),
-        initial_holdings=[
-            {
-                "asset_id": asset["id"],
-                "quantity": "1",
-                "as_of": "2026-12-16T08:00:00Z",
-            }
-        ],
-    )
-    acct_id = account["id"]
-    holding_id = account["holdings"][0]["id"]
-
-    normalization_cases: list[tuple[str, str]] = [
-        ("2026-12-16T08:00:00Z", "2026-12-16T08:00:00Z"),
-        ("2026-12-16T00:00:00-08:00", "2026-12-16T08:00:00Z"),
-        ("2026-12-17T01:30:45+02:00", "2026-12-16T23:30:45Z"),
-        ("2026-12-16T08:00:00.999999Z", "2026-12-16T08:00:00Z"),
-        ("2026-12-16T00:00:00.876543-08:00", "2026-12-16T08:00:00Z"),
-    ]
-    for raw_ts, expected_ts in normalization_cases:
-        resp = client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": "1", "as_of": raw_ts},
-        )
-        assert resp.status_code == 201, f"Failed for as_of={raw_ts!r}: {resp.text}"
-        assert resp.json()["as_of"] == expected_ts
-
-    # Omitted and explicit null as_of default to valid UTC ISO-8601 Z timestamps.
-    omitted_resp = client.post(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-        json={"quantity": "2"},
-    )
-    assert omitted_resp.status_code == 201
-    _assert_utc_timestamp(omitted_resp.json()["as_of"])
-
-    null_resp = client.post(
-        f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-        json={"quantity": "3", "as_of": None},
-    )
-    assert null_resp.status_code == 201
-    _assert_utc_timestamp(null_resp.json()["as_of"])
-
-    # Invalid timestamps rejected with 422 across endpoints.
-    invalid_timestamps = [
-        "2026-12-16T08:00:00",  # naive
-        "2026-12-16",  # date-only
-        "",
-        "   ",
-        "not-a-timestamp",
-        "2026-02-30T00:00:00Z",
-        "9999-12-31T23:59:59-08:00",  # UTC overflow
-        "0001-01-01T00:00:00+08:00",  # UTC underflow
-    ]
-    prev_head = _head_commit_id(client)
-    for bad_ts in invalid_timestamps:
-        resp = client.post(
-            f"/api/accounts/{acct_id}/holdings/{holding_id}/snapshots",
-            json={"quantity": "1", "as_of": bad_ts},
-        )
-        assert resp.status_code == 422, f"Expected 422 for snapshot as_of={bad_ts!r}"
-    assert _head_commit_id(client) == prev_head
-
-    other_asset = _create_asset(client, name=_next_tag("TsAssetTwo"))
-    prev_head = _head_commit_id(client)
-    for bad_ts in (
-        "2026-12-16T08:00:00",
-        "9999-12-31T23:59:59-08:00",
-        "0001-01-01T00:00:00+08:00",
-    ):
-        assert (
-            client.post(
-                f"/api/accounts/{acct_id}/holdings",
-                json={
-                    "asset_id": other_asset["id"],
-                    "quantity": "1",
-                    "as_of": bad_ts,
-                },
-            ).status_code
-            == 422
-        )
-    for bad_ts in (
-        "2026-12-16",
-        "9999-12-31T23:59:59-08:00",
-        "0001-01-01T00:00:00+08:00",
-    ):
-        assert (
-            client.post(
-                "/api/accounts",
-                json={
-                    "name": _next_tag("BadInitTs"),
-                    "initial_holdings": [
-                        {
-                            "asset_id": other_asset["id"],
-                            "quantity": "1",
-                            "as_of": bad_ts,
-                        }
-                    ],
-                },
-            ).status_code
-            == 422
-        )
-    assert _head_commit_id(client) == prev_head
+    # Renaming one leaves the ones that a careless search would also find.
+    renamed = app.send("PATCH", "/api/account", {"name": r"\1 & \g<0>"}, id=ids["jar"])
+    assert renamed["name"] == r"\1 & \g<0>"
+    app.send("PATCH", "/api/account", {"name": "Elsewhere"}, id=ids["Day.to$day"])
+    expected = {name: Decimal(n) for n, name in enumerate(names, start=1)}
+    expected[r"\1 & \g<0>"] = expected.pop("jar")
+    expected["Elsewhere"] = expected.pop("Day.to$day")
+    assert {a["name"]: held(a)["USD"] for a in app.accounts().values()} == expected

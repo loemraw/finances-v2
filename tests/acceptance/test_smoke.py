@@ -1,78 +1,81 @@
-"""Black-box acceptance smoke tests against the real isolated finances-v2 stack."""
+"""The app starts, creates books when there are none, and serves the pages."""
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
-from .conftest import LiveStack
+from .conftest import LiveStack, run_live_stack
+from .driver import App, held, number
 
 
-def test_real_stack_serves_spa_health_and_boundary_fakes(live_stack: LiveStack) -> None:
-    root_resp = httpx.get(f"{live_stack.app_url}/")
-    assert root_resp.status_code == 200
-    assert "text/html" in root_resp.headers["content-type"]
-    assert "<title>finances-v2</title>" in root_resp.text
+def test_the_stack_serves_pages_health_and_the_bank_fakes(
+    live_stack: LiveStack,
+) -> None:
+    account = quote("Assets:Ally Bank:Savings 50/50", safe="")
+    for path in ("/", "/accounts", f"/accounts/{account}", "/history"):
+        page = httpx.get(live_stack.app_url + path)
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+        assert "<title>finances-v2</title>" in page.text
 
     health = httpx.get(f"{live_stack.app_url}/api/health").json()
+    assert set(health) == {"status", "version", "hledger"}
     assert health["status"] == "ok"
-    assert health["head_commit_id"] == 1
-    assert health["commit_count"] == 1
+    assert "2." in health["hledger"]
 
-    # Both local boundary fakes are alive and controllable in the isolated stack.
+    missing = httpx.get(f"{live_stack.app_url}/api/nothing-here")
+    assert missing.status_code == 404
+
     assert httpx.get(f"{live_stack.simplefin_url}/_health").status_code == 200
     assert httpx.get(f"{live_stack.plaid_url}/_health").status_code == 200
 
 
-def test_api_mutation_records_immutable_ledger_commit_and_patch(
-    live_stack: LiveStack,
+def test_new_books_from_nothing_to_a_first_balance_and_a_restart(
+    tmp_path: Path,
 ) -> None:
-    resp = httpx.put(
-        f"{live_stack.app_url}/api/settings/timezone",
-        json={"value": "America/New_York", "reason": "Acceptance test timezone update"},
-    )
-    assert resp.status_code == 200
-    assert resp.json() == {"key": "timezone", "value": "America/New_York"}
+    folder = tmp_path / "books"
+    folder.mkdir()  # The shared stack covers a folder that doesn't exist.
 
-    commits = httpx.get(
-        f"{live_stack.app_url}/api/history/commits", params={"limit": 5}
-    ).json()
-    latest = commits[0]
-    assert latest["actor"] == "user"
-    assert latest["reason"] == "Acceptance test timezone update"
-    assert latest["parent_id"] == 1
-    assert any(
-        p["table_name"] == "app_setting"
-        and p["row_pk"] == "timezone"
-        and p["op"] == "update"
-        and p["diff"]["value"]
-        == {"old": "America/Los_Angeles", "new": "America/New_York"}
-        for p in latest["patches"]
-    )
+    with (
+        run_live_stack(
+            tmp_path / "first", books=folder, log_filename="acceptance-new.log"
+        ) as stack,
+        stack.client() as client,
+    ):
+        app = App(client, stack.books)
+        assert app.get("/api/book") == {
+            "main": None,
+            "assets": [],
+            "banks": [],
+            "problem": None,
+        }
+        overview = app.get("/api/accounts")
+        assert overview["accounts"] == overview["banks"] == overview["assets"] == []
+        assert overview["total"]["value"] is None
 
+        # Creating the books is all that has happened, and it can't be undone.
+        [created] = app.changes()
+        assert created["can_undo"] is False
+        app.refused("POST", f"/api/history/{created['id']}/undo", {}, status=409)
 
-def test_simultaneous_first_saves_of_a_setting_all_succeed(
-    live_stack: LiveStack,
-) -> None:
-    clients = 8
-    start = Barrier(clients)
+        account = app.send("POST", "/api/accounts", {"name": "Wallet", "kind": "other"})
+        app.update(account["id"], asset="CHF", quantity="120.50")
+        app.send("PUT", "/api/book/main", {"symbol": "CHF"})
+        assert number(app.get("/api/accounts")["total"]["value"]) == Decimal("120.50")
+        assert stack.books.balance(account["id"]) == {"CHF": Decimal("120.50")}
+        before = stack.books.files(), app.changes()
+        assert [c["can_undo"] for c in before[1]] == [True, True, True, False]
 
-    def put(key: str, value: str) -> int:
-        start.wait(timeout=10)
-        url = f"{live_stack.app_url}/api/settings/{key}"
-        return httpx.put(url, json={"value": value}, timeout=15.0).status_code
-
-    # Several keys, because one round alone can miss the race.
-    keys = [f"race_{n}" for n in range(10)]
-    values = [str(n) for n in range(clients)]
-    with ThreadPoolExecutor(clients) as pool:
-        statuses = {key: list(pool.map(put, [key] * clients, values)) for key in keys}
-
-    assert statuses == {key: [200] * clients for key in keys}
-    stored = {
-        row["key"]: row["value"]
-        for row in httpx.get(f"{live_stack.app_url}/api/settings").json()
-    }
-    assert all(stored[key] in values for key in keys)
+    with (
+        run_live_stack(
+            tmp_path / "second", books=folder, log_filename="acceptance-restart.log"
+        ) as stack,
+        stack.client() as client,
+    ):
+        app = App(client, stack.books)
+        assert held(app.account(account["id"])) == {"CHF": Decimal("120.50")}
+        assert (stack.books.files(), app.changes()) == before

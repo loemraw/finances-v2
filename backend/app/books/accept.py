@@ -14,19 +14,20 @@ anything differs, or too much has changed, the full list decides.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 
 from ..services.errors import DomainValidationError
-from .hledger import Hledger, Transaction
-from .journal import Document, decode, new_id, with_id
+from .hledger import Hledger, Names, Transaction
+from .journal import Block, Document, decode, new_id, with_id
 from .records import Snapshot
 
 # A query gets slower with each id in it, until listing everything is faster.
-_MOST_IDS_IN_A_QUERY = 300
+_MOST_IDS_IN_A_QUERY = 100
 _PLAIN_ID_RE = re.compile(r"[0-9A-Za-z_-]+")
 
 
@@ -34,10 +35,19 @@ class Workspace:
     """A scratch folder where hledger can look at files that aren't the real ones yet."""
 
     def __init__(self, folder: Path, hledger: Hledger) -> None:
+        self._root = folder
         self._folder = folder / "journal"
-        self._folder.mkdir(0o700)
+        self._folder.mkdir(0o700, parents=True)
         self._hledger = hledger
         self._shown: Snapshot = {}
+        self._copies = 0
+
+    def copy(self, files: Snapshot) -> Workspace:
+        """Another folder with these files, so that hledger can read them while this one changes."""
+        self._copies += 1
+        other = Workspace(self._root / f"copy{self._copies}", self._hledger)
+        other.show(files)
+        return other
 
     def show(self, files: Snapshot) -> None:
         for name in self._shown.keys() - files.keys():
@@ -52,16 +62,22 @@ class Workspace:
     def run(self, *args: str) -> str:
         return self._hledger.run(self._folder, *args)
 
+    def outputs(self, commands: Sequence[Sequence[str]], also: str) -> list[str]:
+        return self._hledger.outputs(self._folder, commands, also)
+
     def included_files(self) -> frozenset[str]:
         return self._hledger.included_files(self._folder)
 
     def undeclared(self) -> set[tuple[str, ...]]:
         return self._hledger.undeclared(self._folder)
 
-    def check(self) -> list[Transaction]:
+    def names(self) -> Names:
+        return self._hledger.names(self._folder)
+
+    def check(self) -> tuple[list[Transaction], Names]:
         return self._hledger.check(self._folder)
 
-    def check_some(self, ids: Set[str]) -> tuple[list[Transaction], Counter[str]]:
+    def check_some(self, ids: Set[str]) -> tuple[list[Transaction], Counter[str], Names]:
         return self._hledger.check_some(self._folder, ids)
 
 
@@ -103,16 +119,23 @@ class Accepted:
 
     files: Snapshot
     views: Mapping[str, FileView]  # of the files that hledger reads
+    names: Names
 
     @property
     def documents(self) -> dict[str, Document]:
         return {name: view.document for name, view in self.views.items()}
 
 
-def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None) -> Accepted:
+def accept(
+    files: Snapshot,
+    workspace: Workspace,
+    start: Accepted | None = None,
+    recorded: Snapshot | None = None,
+) -> Accepted:
     """Check the files and give ids where they're missing. Raises if hledger refuses them.
 
     `start` is an earlier state that was accepted. The closer it is, the less there is to do.
+    `recorded` is the last one in the history. Both tell a transaction from a copy of it.
     """
     workspace.show(files)
     assumed = start.views.keys() if start and _same_includes(start.files, files) else None
@@ -120,16 +143,17 @@ def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None)
     for _ in range(2):
         workspace.show(files)
         views = _views(files, included, start)
-        transactions = _confirm_changes(views, start, workspace) if start else None
-        if transactions is None:
+        confirmed = _confirm_changes(views, start, workspace) if start else None
+        if confirmed is None:
             if included is assumed:
                 # hledger may read other files after all.
                 included = workspace.included_files()
                 views = _views(files, included, start)
-            transactions = _confirm_all(views, workspace)
-        complete = _give_ids(files, views, transactions)
+            confirmed = _confirm_all(views, workspace)
+        transactions, names = confirmed
+        complete = _give_ids(files, views, transactions, start, recorded or {})
         if complete == files:
-            return Accepted(files, views)
+            return Accepted(files, views, names)
         files = complete
     raise DomainValidationError("Some transactions couldn't be given an id.")
 
@@ -161,7 +185,7 @@ def _same_includes(one: Snapshot, other: Snapshot) -> bool:
 
 def _confirm_changes(
     views: Mapping[str, FileView], start: Accepted, workspace: Workspace
-) -> list[Transaction] | None:
+) -> tuple[list[Transaction], Names] | None:
     """Have hledger confirm what differs from `start`. None if that takes the full list."""
     ids: set[str] = set()
     for name, view in views.items():
@@ -184,14 +208,16 @@ def _confirm_changes(
         expected.update({(name, view.lines[i]): blocks[i].id for i in indexes})
         all_values.update({value: len(found) for value, found in view.by_id_value.items()})
 
-    transactions, values = workspace.check_some(ids)
+    transactions, values, names = workspace.check_some(ids)
     if values != all_values or _places(transactions) != expected:
         return None
-    return transactions
+    return transactions, names
 
 
-def _confirm_all(views: Mapping[str, FileView], workspace: Workspace) -> list[Transaction]:
-    transactions = workspace.check()
+def _confirm_all(
+    views: Mapping[str, FileView], workspace: Workspace
+) -> tuple[list[Transaction], Names]:
+    transactions, names = workspace.check()
     ours = {
         (name, line): block.id
         for name, view in views.items()
@@ -204,7 +230,7 @@ def _confirm_all(views: Mapping[str, FileView], workspace: Workspace) -> list[Tr
             f"{file}:{line}: the app can't tell which transaction this is. Is it written in an "
             "unusual way?"
         )
-    return transactions
+    return transactions, names
 
 
 def _places(transactions: list[Transaction]) -> dict[tuple[str, int], str | None]:
@@ -212,18 +238,54 @@ def _places(transactions: list[Transaction]) -> dict[tuple[str, int], str | None
 
 
 def _give_ids(
-    files: Snapshot, views: Mapping[str, FileView], transactions: list[Transaction]
+    files: Snapshot,
+    views: Mapping[str, FileView],
+    transactions: list[Transaction],
+    start: Accepted | None,
+    recorded: Snapshot,
 ) -> Snapshot:
+    def index_of(found: Transaction) -> int:
+        return bisect_left(views[found.file].lines, found.line)
+
+    @cache
+    def recorded_view(file: str) -> FileView | None:
+        return FileView(recorded[file]) if file in recorded else None
+
+    def order(found: Transaction) -> tuple[int, int, str, int]:
+        """The original comes first. If nothing tells which that is, the one further up does."""
+        block = views[found.file].document.blocks[index_of(found)]
+        accepted_view = start.views.get(found.file) if start else None
+        return (
+            _difference(block, accepted_view),
+            _difference(block, recorded_view(found.file)),
+            found.file,
+            found.line,
+        )
+
+    by_id: defaultdict[str | None, list[Transaction]] = defaultdict(list)
+    for found in transactions:
+        by_id[found.id].append(found)
+    without = by_id.pop(None, [])
+    for same in by_id.values():
+        if len(same) > 1:
+            without += sorted(same, key=order)[1:]
+
     changed: dict[str, Document] = {}
-    seen: set[str] = set()
-    # hledger lists them by date. Of two with the same id, the copy is the one further down.
-    for found in sorted(transactions, key=lambda found: (found.file, found.line)):
-        entry_id = found.id
-        if entry_id is None or entry_id in seen:
-            entry_id = new_id()
-            view = views[found.file]
-            document = changed.setdefault(found.file, view.document.copy())
-            index = view.lines.index(found.line)
-            document.replace(index, with_id(document.blocks[index].text, entry_id))
-        seen.add(entry_id)
+    for found in without:
+        if found.file not in changed:
+            changed[found.file] = views[found.file].document.copy()
+        document, index = changed[found.file], index_of(found)
+        document.replace(index, with_id(document.blocks[index].text, new_id()))
     return {**files, **{name: document.saved() for name, document in changed.items()}}
+
+
+def _difference(block: Block, earlier: FileView | None) -> int:
+    """How far a transaction is from the one with its id in an earlier version of its file.
+
+    0 if it's the same, 1 if its text changed, and 2 if there was none.
+    """
+    if earlier is None or block.id is None:
+        return 2
+    blocks = [earlier.document.blocks[i] for i in earlier.by_id_value.get(block.id.lower(), ())]
+    texts = [old.text for old in blocks if old.id == block.id]
+    return int(block.text not in texts) if texts else 2

@@ -11,6 +11,7 @@ import {
 	linkAbove,
 	open,
 	optionsOf,
+	pathTo,
 	prepare,
 	press,
 	rowOf,
@@ -21,22 +22,22 @@ import {
 } from './testing/harness';
 import type { StoredAccount } from './testing/fake-backend';
 
-const NOV_15 = '2026-11-15T12:00:00Z';
-const DEC_15 = '2026-12-15T12:00:00Z';
+const NOV_15 = '2026-11-15';
+const DEC_15 = '2026-12-15';
 
 /** Two accounts that hold the same two assets, so that one can be mistaken for the other. */
 function addAccounts(): { brokerage: StoredAccount; roth: StoredAccount } {
 	const dollar = backend.addDollar();
-	const etf = backend.addAsset('Total Market ETF', 'VTI');
-	backend.addRate(etf, '295', DEC_15);
+	const etf = backend.addAsset('VTI', 'Total Market ETF');
+	backend.addPrice(etf, '295', DEC_15);
 	return {
-		brokerage: backend.addAccount({ name: 'Brokerage', institution_name: 'Vanguard' }, [
+		brokerage: backend.addAccount({ name: 'Brokerage', bank: 'Vanguard' }, [
 			[etf, [NOV_15, '40.5', 'First buy'], [DEC_15, '42.1', 'Second buy']],
 			[dollar, [DEC_15, '1850.75', 'Statement']]
 		]),
-		roth: backend.addAccount({ name: 'Roth', institution_name: 'Fidelity' }, [
+		roth: backend.addAccount({ name: 'Roth', bank: 'Fidelity' }, [
 			[etf, [DEC_15, '7', 'Rollover']],
-			[dollar, [DEC_15, '12.5', 'Dividend']]
+			[dollar, [DEC_15, '12.25', 'Dividend']]
 		])
 	};
 }
@@ -45,58 +46,66 @@ const table = (name: string) => screen.getByRole('table', { name });
 const heading = (name: string) => screen.getByRole('heading', { level: 1, name });
 
 /** The pages, and what each shows as soon as it is there. */
-const PAGES: { page: string; path: (id: number, holding: number) => string; shows: () => void }[] =
-	[
-		{
-			page: 'the list',
-			path: () => '/accounts',
-			shows: () => {
-				heading('Accounts');
-				expectAmount(textOf(rowOf(table('Accounts'), 'Brokerage')), '$14,270.25');
-				expectAmount(textOf(document.body), '$16,347.75'); // net worth
-			}
-		},
-		{
-			page: '"Add account"',
-			path: () => '/accounts/new',
-			shows: () => {
-				heading('Add account');
-				linkAbove('All accounts');
-				expect(field('Name')).toHaveValue('');
-				expect(optionsOf(field('Bank (optional)'))).toContain('Vanguard');
-			}
-		},
-		{
-			page: 'an account',
-			path: (id) => `/accounts/${id}`,
-			shows: () => {
-				heading('Brokerage');
-				linkAbove('All accounts');
-				expectAmount(textOf(rowOf(table('Holdings'), 'VTI')), '$12,419.50');
-				expect(table('History')).toHaveTextContent(/Second buy|Statement/);
-			}
-		},
-		{
-			page: 'an account with a form to open',
-			path: (id, holding) => `/accounts/${id}?holding=${holding}`,
-			shows: () => {
-				const form = screen.getByRole('form', { name: 'Update USD' });
-				expect(field('Quantity', form)).toHaveValue('1850.75');
-				expect(table('History')).toHaveTextContent('Statement');
-				expect(field('Holding')).toHaveDisplayValue(/USD|US Dollar/);
-			}
-		},
-		{
-			page: '"Edit account"',
-			path: (id) => `/accounts/${id}/edit`,
-			shows: () => {
-				heading('Edit account');
-				linkAbove('Brokerage');
-				expect(field('Name')).toHaveValue('Brokerage');
-				expect(field('Bank (optional)')).toHaveDisplayValue('Vanguard');
-			}
+const PAGES: { page: string; path: (account: StoredAccount) => string; shows: () => void }[] = [
+	{
+		page: 'the list',
+		path: () => '/accounts',
+		shows: () => {
+			heading('Accounts');
+			expectAmount(textOf(rowOf(table('Accounts'), 'Brokerage')), '$14,270.25');
+			expectAmount(textOf(document.body), '$16,347.50'); // net worth
 		}
-	];
+	},
+	{
+		page: 'the list by asset',
+		path: () => '/accounts?by=asset',
+		shows: () => {
+			heading('Accounts');
+			expect(table('Assets')).toHaveTextContent(/Brokerage.*Roth|Roth.*Brokerage/);
+			expectAmount(textOf(document.body), '$16,347.50'); // net worth
+		}
+	},
+	{
+		page: '"Add account"',
+		path: () => '/accounts/new',
+		shows: () => {
+			heading('Add account');
+			linkAbove('All accounts');
+			expect(field('Name')).toHaveValue('');
+			expect(optionsOf(field('Bank (optional)'))).toContain('Vanguard');
+		}
+	},
+	{
+		page: 'an account',
+		path: (account) => pathTo(account),
+		shows: () => {
+			heading('Brokerage');
+			linkAbove('All accounts');
+			expectAmount(textOf(rowOf(table('Holdings'), 'VTI')), '$12,419.50');
+			expect(table('History')).toHaveTextContent(/Second buy|Statement/);
+		}
+	},
+	{
+		page: 'an account with a form to open',
+		path: (account) => pathTo(account, '?holding=USD'),
+		shows: () => {
+			const form = screen.getByRole('form', { name: 'Update USD' });
+			expect(field('Quantity', form)).toHaveValue('1850.75');
+			expect(table('History')).toHaveTextContent('Statement');
+			expect(field('Holding')).toHaveDisplayValue(/USD|US Dollar/);
+		}
+	},
+	{
+		page: '"Edit account"',
+		path: (account) => pathTo(account, '/edit'),
+		shows: () => {
+			heading('Edit account');
+			linkAbove('Brokerage');
+			expect(field('Name')).toHaveValue('Brokerage');
+			expect(field('Bank (optional)')).toHaveDisplayValue('Vanguard');
+		}
+	}
+];
 
 /** Everything on the page that someone would see change. */
 function look() {
@@ -129,27 +138,22 @@ async function expectComplete(show: () => Promise<void>, shows: () => void): Pro
 }
 
 describe('loading a page', () => {
-	const openAddress = (page: (typeof PAGES)[number]) => {
-		const { brokerage } = addAccounts();
-		return page.path(brokerage.id, brokerage.holdings[1]!.id);
-	};
+	const openAddress = (page: (typeof PAGES)[number]) => page.path(addAccounts().brokerage);
 
 	it.each(PAGES)('has everything for $page before showing it', async (page) => {
 		const path = openAddress(page);
 		await expectComplete(await prepare(path), page.shows);
 	});
 
-	it.each(['/accounts', '/accounts/new', '/accounts/20'])(
-		'knows before showing %s that there is no main currency, without asking for values',
-		async (path) => {
-			backend.addAccount({ name: 'Everyday' });
-			const show = await prepare(path);
-			expect(backend.reads).toContain('/api/settings');
-
-			await expectComplete(show, () => heading('Choose your main currency'));
-			expect(backend.reads.filter((read) => read.includes('valuation'))).toEqual([]);
-		}
-	);
+	it.each(PAGES)('has everything for $page without a main asset too', async (page) => {
+		const path = openAddress(page);
+		backend.main = null;
+		await expectComplete(await prepare(path), () => {
+			expect(screen.getByRole('heading', { level: 1 })).toBeVisible();
+			expect(document.body).not.toHaveTextContent('$');
+			expect(screen.queryByRole('alert')).toBeNull();
+		});
+	});
 
 	it.each(PAGES)('asks for everything for $page in at most two rounds', async (page) => {
 		const path = openAddress(page);
@@ -169,10 +173,10 @@ describe('loading a page', () => {
 		expect(rounds.length, JSON.stringify(rounds, null, 2)).toBeGreaterThan(0);
 		expect(rounds.length, JSON.stringify(rounds, null, 2)).toBeLessThanOrEqual(2);
 		// These depend on nothing, so none of them waits for another.
-		const independent = /\/api\/(settings|assets|accounts|accounts\/\d+)(\?.*)?$/;
+		const independent = /\/api\/(book|accounts|account)(\?.*)?$/;
 		expect((rounds[1] ?? []).filter((request) => independent.test(request))).toEqual([]);
 		if (page.page.startsWith('an account')) {
-			expect(rounds.flat()).toContainEqual(expect.stringMatching(/\/snapshots(\?.*)?$/));
+			expect(rounds.flat()).toContainEqual(expect.stringMatching(/\/api\/account\/register\?/));
 		}
 	});
 
@@ -183,13 +187,14 @@ describe('loading a page', () => {
 		expect(asked).not.toEqual([]);
 
 		for (const request of asked) {
-			const { pathname } = new URL(request, window.location.href);
-			backend.failNext('GET', new RegExp(`^${pathname}$`), `No answer for ${pathname}`);
+			const literal = request.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			const stop = backend.failAll('GET', new RegExp(`^${literal}$`), `No answer for ${request}`);
 			await (
 				await prepare(path)
 			)();
-			await findAlert(`No answer for ${pathname}`);
+			await findAlert(`No answer for ${request}`);
 
+			stop();
 			await press('Try again');
 			await waitFor(page.shows);
 			await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
@@ -211,7 +216,7 @@ describe('loading a page', () => {
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 	});
 
-	it.each(['/accounts/999', '/accounts/abc', '/accounts/999/edit', '/accounts/abc/edit'])(
+	it.each(['/accounts/Assets%3ANowhere', '/accounts/Assets%3ANowhere/edit', '/accounts/20'])(
 		'knows before showing %s that there is no such account',
 		async (path) => {
 			addAccounts();
@@ -225,11 +230,11 @@ describe('choosing another holding in the history', () => {
 	async function openThree() {
 		const dollar = backend.addDollar();
 		const account = backend.addAccount({ name: 'Brokerage' }, [
-			[backend.addAsset('Bond', 'BND'), [DEC_15, '3', 'Bond note']],
-			[backend.addAsset('Coin', 'BTC'), [DEC_15, '4', 'Coin note']],
+			[backend.addAsset('BND', 'Bond'), [DEC_15, '3', 'Bond note']],
+			[backend.addAsset('BTC', 'Coin'), [DEC_15, '4', 'Coin note']],
 			[dollar, [DEC_15, '5', 'Dollar note']]
 		]);
-		await open(`/accounts/${account.id}?holding=${account.holdings[0]!.id}`);
+		await open(pathTo(account, '?holding=BND'));
 		await waitFor(() => expect(table('History')).toHaveTextContent('Bond note'));
 		const picker = await findField('Holding');
 		const pickOption = (name: RegExp) =>
@@ -237,14 +242,13 @@ describe('choosing another holding in the history', () => {
 				picker,
 				optionsOf(picker).find((option) => name.test(option))!
 			);
-		const hold = (index: number) =>
-			backend.hold('GET', new RegExp(`/holdings/${account.holdings[index]!.id}/snapshots$`));
-		return { pickOption, hold };
+		const holdCoin = () => backend.hold('GET', /register\?(.*&)?asset=BTC(&|$)/);
+		return { pickOption, holdCoin };
 	}
 
 	it('keeps the old entries until the new ones arrive', async () => {
-		const { pickOption, hold } = await openThree();
-		const release = hold(1);
+		const { pickOption, holdCoin } = await openThree();
+		const release = holdCoin();
 
 		await pickOption(/Coin|BTC/);
 		await settle();
@@ -258,10 +262,10 @@ describe('choosing another holding in the history', () => {
 	});
 
 	it('allows no old entry to be deleted until the new ones arrive', async () => {
-		const { pickOption, hold } = await openThree();
+		const { pickOption, holdCoin } = await openThree();
 		const name = 'Delete entry for Dec 15, 2026';
 		expect(screen.getByRole('button', { name })).toBeEnabled();
-		const release = hold(1);
+		const release = holdCoin();
 
 		await pickOption(/Coin|BTC/);
 		await settle();
@@ -274,8 +278,8 @@ describe('choosing another holding in the history', () => {
 	});
 
 	it('ends with the one chosen last, whichever arrives last', async () => {
-		const { pickOption, hold } = await openThree();
-		const release = hold(1);
+		const { pickOption, holdCoin } = await openThree();
+		const release = holdCoin();
 
 		await pickOption(/Coin|BTC/);
 		await pickOption(/Dollar|USD/);
@@ -290,11 +294,10 @@ describe('choosing another holding in the history', () => {
 });
 
 describe('going from one account to another', () => {
-	async function openUpdate(quantity: string, price?: string): Promise<HTMLElement> {
+	async function openUpdate(quantity: string): Promise<HTMLElement> {
 		await press('Update VTI');
 		const form = await screen.findByRole('form', { name: 'Update VTI' });
 		await type(field('Quantity', form), quantity);
-		if (price) await type(field('Price of one (USD)', form), price);
 		return form;
 	}
 
@@ -306,7 +309,7 @@ describe('going from one account to another', () => {
 		expect(statusText().trim()).toBe('');
 		expect(screen.queryByRole('button', { name: /Try again|Keep entry|Delete entry$/ })).toBeNull();
 		expectAmount(textOf(rowOf(table('Holdings'), 'VTI')), '7');
-		expectAmount(textOf(rowOf(table('Holdings'), 'USD')), '12.5');
+		expectAmount(textOf(rowOf(table('Holdings'), 'USD')), '12.25');
 		expect(table('History')).toHaveTextContent(/Rollover|Dividend/);
 		const theirs = /Brokerage|Vanguard|42\.1|40\.5|1,850\.75|First buy|Second buy|Statement|1234/;
 		expect(textOf(document.body)).not.toMatch(theirs);
@@ -344,18 +347,9 @@ describe('going from one account to another', () => {
 		{
 			what: 'a save that failed',
 			leaving: async () => {
-				backend.failNext('POST', /snapshots$/, 'The database is locked');
+				backend.failNext('POST', /updates/, 'The database is locked');
 				await press('Save', await openUpdate('1234'));
 				await findAlert('The database is locked');
-			}
-		},
-		{
-			what: 'a save that was only half done',
-			leaving: async () => {
-				backend.failNext('POST', /rates$/, 'The database is locked');
-				await press('Save', await openUpdate('1234', '300'));
-				await findAlert("The quantity was saved, but the price wasn't");
-				await settle();
 			}
 		},
 		{
@@ -377,23 +371,23 @@ describe('going from one account to another', () => {
 		}
 	])('leaves nothing of $what', async ({ leaving }) => {
 		const { brokerage, roth } = addAccounts();
-		await open(`/accounts/${brokerage.id}`);
+		await open(pathTo(brokerage));
 		await leaving();
 
-		await open(`/accounts/${roth.id}`);
+		await open(pathTo(roth));
 		await settle();
 		await expectOnlyRoth();
 	});
 
 	it.each<{ what: string; method: string; path: RegExp }>([
-		{ what: 'a save', method: 'POST', path: /snapshots$/ },
+		{ what: 'a save', method: 'POST', path: /updates/ },
 		{ what: 'the refresh after a save', method: 'GET', path: /./ }
 	])('leaves nothing of $what that finishes afterwards', async ({ method, path }) => {
 		const { brokerage, roth } = addAccounts();
-		await open(`/accounts/${brokerage.id}`);
+		await open(pathTo(brokerage));
 		const form = await openUpdate('1234');
 		await settle();
-		const show = await prepare(`/accounts/${roth.id}`);
+		const show = await prepare(pathTo(roth));
 		const release = backend.hold(method, path);
 		await press('Save', form);
 		await waitFor(() => expect(backend.sent).toHaveLength(1));
@@ -408,10 +402,10 @@ describe('going from one account to another', () => {
 
 	it('shows the other account at once, and completely', async () => {
 		const { brokerage, roth } = addAccounts();
-		await open(`/accounts/${brokerage.id}`);
+		await open(pathTo(brokerage));
 		await settle();
 
-		const show = await prepare(`/accounts/${roth.id}`);
+		const show = await prepare(pathTo(roth));
 		heading('Brokerage');
 		await expectComplete(show, () => {
 			heading('Roth');
@@ -423,12 +417,12 @@ describe('going from one account to another', () => {
 
 	it('starts the edit page from the other account too', async () => {
 		const { brokerage, roth } = addAccounts();
-		await open(`/accounts/${brokerage.id}/edit`);
+		await open(pathTo(brokerage, '/edit'));
 		await type(await findField('Name'), '');
 		await press('Save changes');
 		await waitFor(() => expect(field('Name')).toHaveAttribute('aria-invalid', 'true'));
 
-		await open(`/accounts/${roth.id}/edit`);
+		await open(pathTo(roth, '/edit'));
 		await settle();
 
 		linkAbove('Roth');

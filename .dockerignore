@@ -1,0 +1,8 @@
+# What a checkout has besides its files. The image installs and builds its own.
+.git
+.local
+**/.venv
+**/__pycache__
+**/node_modules
+frontend/.svelte-kit
+frontend/build

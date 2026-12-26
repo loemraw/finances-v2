@@ -1,4 +1,5 @@
-import type { Account } from './data';
+import type { Schemas } from '$lib/api/client';
+import type { Account, Kind } from './data';
 
 export const NO_BANK = '';
 /** Not a name that a bank can have, because the backend trims those. */
@@ -10,23 +11,26 @@ export class AccountDraft {
 	/** The chosen bank, NO_BANK or NEW_BANK. */
 	bank = $state(NO_BANK);
 	newBank = $state('');
-	mask = $state('');
-	notes = $state('');
-	errors = $state<{ name?: string; bank?: string; mask?: string }>({});
+	last4 = $state('');
+	/** Asked once, when the account is added. */
+	kind = $state<Kind | ''>('');
+	isEveryday = $state(false);
+	errors = $state<{ name?: string; bank?: string; last4?: string; kind?: string }>({});
 	/** The banks to choose from. Without any, the bank is only typed. */
 	readonly banks: string[];
-	readonly #storedMask: string;
+	readonly account: Account | undefined;
 
 	constructor(banks: string[], account?: Account) {
 		this.banks = banks;
+		this.account = account;
 		this.name = account?.name ?? '';
-		this.bank = banks.length === 0 ? NEW_BANK : (account?.institution_name ?? NO_BANK);
-		this.#storedMask = this.mask = account?.mask ?? '';
-		this.notes = account?.notes ?? '';
+		this.bank = banks.length === 0 ? NEW_BANK : (account?.bank ?? NO_BANK);
+		this.last4 = account?.last4 ?? '';
+		this.isEveryday = account?.everyday ?? false;
 	}
 
 	validate(): boolean {
-		const mask = this.mask.trim();
+		const last4 = this.last4.trim();
 		this.errors = {
 			name: this.name.trim() ? undefined : 'Enter a name',
 			bank:
@@ -34,20 +38,34 @@ export class AccountDraft {
 					? "Enter the bank's name"
 					: undefined,
 			// A bank can supply something other than four digits, which is fine to keep.
-			mask:
-				!mask || mask === this.#storedMask || /^\d{4}$/.test(mask)
+			last4:
+				!last4 || last4 === this.account?.last4 || /^\d{4}$/.test(last4)
 					? undefined
-					: 'Enter only the last 4 digits'
+					: 'Enter only the last 4 digits',
+			kind: this.account || this.kind ? undefined : 'Choose what it is'
 		};
 		return Object.values(this.errors).every((error) => error === undefined);
 	}
 
-	values() {
+	/** What to create. */
+	created(): Schemas['AccountCreateIn'] {
+		return { ...this.#typed(), kind: this.kind || 'other' };
+	}
+
+	/** What to change: only what is different, so that nothing else is touched. */
+	changes(): Schemas['AccountUpdateIn'] {
+		const typed = { ...this.#typed(), everyday: this.isEveryday };
+		const account = this.account;
+		return Object.fromEntries(
+			Object.entries(typed).filter(([key, value]) => value !== account?.[key as keyof typeof typed])
+		);
+	}
+
+	#typed() {
 		return {
 			name: this.name.trim(),
-			institution_name: (this.bank === NEW_BANK ? this.newBank.trim() : this.bank) || null,
-			mask: this.mask.trim() || null,
-			notes: this.notes.trim() || null
+			bank: (this.bank === NEW_BANK ? this.newBank.trim() : this.bank) || null,
+			last4: this.last4.trim() || null
 		};
 	}
 }

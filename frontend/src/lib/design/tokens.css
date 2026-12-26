@@ -128,13 +128,6 @@
 		--kv-padding-y: var(--space-3);
 		--kv-term-width: 14rem;
 
-		/* Surface */
-		--surface-bg: var(--color-surface);
-		--surface-ink: var(--color-ink);
-		--surface-border-color: var(--color-border);
-		--surface-padding: var(--space-4);
-		--surface-radius: var(--radius-none);
-
 		/* Fields */
 		--field-bg: var(--color-surface);
 		--field-ink: var(--color-ink);
@@ -156,6 +149,10 @@
 		--table-warning-ink: var(--color-warning);
 		--table-padding-y: 0.5625rem;
 		--table-padding-x: var(--space-4);
+
+		/* Diff */
+		--diff-added-bg: color-mix(in srgb, var(--color-positive) 14%, transparent);
+		--diff-removed-bg: color-mix(in srgb, var(--color-danger) 14%, transparent);
 
 		/* Panel */
 		--panel-bg: var(--color-surface);

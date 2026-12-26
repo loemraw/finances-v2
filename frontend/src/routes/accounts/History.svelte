@@ -2,16 +2,15 @@
 	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { formatDate, formatQuantity } from '$lib/format';
-	import { Button, Notice, SelectField, Table } from '$lib/ui';
-	import { HISTORY_LIMIT, shortName, type Account, type Snapshot } from './data';
-	import LoadProblem from './LoadProblem.svelte';
+	import { Button, focusLost, LoadProblem, Notice, Reason, SelectField, Table } from '$lib/ui';
+	import type { Account, RegisterEntry } from './data';
 	import type { HoldingHistory } from './pages';
 
 	interface Props {
 		account: Account;
-		/** The chosen holding. */
-		holdingId: number;
-		/** The chosen holding's history, or the last one's until that arrives. */
+		/** The chosen asset. */
+		asset: string;
+		/** The chosen asset's history, or the last one's until that arrives. */
 		history: HoldingHistory;
 		/** The result of a delete. */
 		notice: Snippet;
@@ -19,76 +18,88 @@
 		isStale: boolean;
 		/** Whether anything on the page is being saved. */
 		busy: boolean;
-		onchoose: (holdingId: number) => Promise<void>;
+		onchoose: (asset: string) => Promise<void>;
+		onolder: () => Promise<void>;
 		onconfirm: () => void;
-		ondeleted: (snapshot: Snapshot) => Promise<void>;
+		ondeleted: (entry: RegisterEntry) => Promise<void>;
 	}
 
 	let {
 		account,
-		holdingId,
+		asset,
 		history,
 		notice,
 		isStale,
 		busy = $bindable(),
 		onchoose,
+		onolder,
 		onconfirm,
 		ondeleted
 	}: Props = $props();
 
-	let confirmingId = $state<number | null>(null);
+	let confirmingId = $state<string | null>(null);
+	/** The entry's text when the question opened. Only that text is deleted. */
+	let asked: Promise<string> | null = null;
 	let deleteError = $state<string | null>(null);
 	let section: HTMLElement | undefined = $state();
 	let deleting = $state(false);
+	let loadingOlder = $state(false);
+	let olderError = $state<string | null>(null);
 	let isGone = false;
 
-	const snapshots = $derived(history.snapshots);
-	const isArchived = $derived(account.status === 'archived');
-	const unit = $derived(account.holdings.find((h) => h.id === history.holdingId)?.asset.symbol);
+	const entries = $derived(history.entries);
+	const isArchived = $derived(account.closed !== null);
 	const options = $derived(
-		account.holdings.map((holding) => ({
-			value: String(holding.id),
-			label: shortName(holding.asset)
-		}))
+		account.holdings.map((holding) => ({ value: holding.asset, label: holding.asset }))
 	);
 
-	async function confirm(snapshot: Snapshot) {
-		confirmingId = snapshot.id;
+	async function textOf(entryId: string): Promise<string> {
+		const entry = await unwrap(
+			api.GET('/api/entries/{entry_id}', { params: { path: { entry_id: entryId } } })
+		);
+		return entry.text;
+	}
+
+	async function confirm(entry: RegisterEntry) {
+		confirmingId = entry.id;
 		deleteError = null;
+		const asking = (asked = textOf(entry.id));
+		asking.catch((err: unknown) => {
+			if (asked === asking) {
+				deleteError = reasonFor(err);
+			}
+		});
 		onconfirm();
 		await tick();
 		section?.querySelector<HTMLElement>('[data-confirm]')?.focus();
 	}
 
-	async function keep(snapshot: Snapshot) {
+	async function keep(entry: RegisterEntry) {
 		confirmingId = null;
 		await tick();
-		section?.querySelector<HTMLElement>(`[data-delete="${snapshot.id}"]`)?.focus();
+		section?.querySelector<HTMLElement>(`[data-delete="${CSS.escape(entry.id)}"]`)?.focus();
 	}
 
-	async function remove(snapshot: Snapshot) {
-		if (busy) {
+	async function remove(entry: RegisterEntry) {
+		if (busy || asked === null) {
 			return;
 		}
 		busy = deleting = true;
 		deleteError = null;
 		try {
+			const expected = await asked;
 			await unwrap(
-				api.DELETE('/api/accounts/{account_id}/holdings/{holding_id}/snapshots/{snapshot_id}', {
-					params: {
-						path: {
-							account_id: account.id,
-							holding_id: snapshot.holding_id,
-							snapshot_id: snapshot.id
-						}
-					}
+				api.DELETE('/api/entries/{entry_id}', {
+					params: { path: { entry_id: entry.id } },
+					body: { expected }
 				})
 			);
 			if (isGone) {
 				return;
 			}
+			// The question stays until the page has changed, and goes with its entry.
+			await ondeleted(entry);
 			confirmingId = null;
-			await ondeleted(snapshot);
 			section?.querySelector<HTMLElement>('h2')?.focus();
 		} catch (err) {
 			deleteError = reasonFor(err);
@@ -99,12 +110,27 @@
 		}
 	}
 
+	async function showOlder() {
+		loadingOlder = true;
+		olderError = null;
+		const count = entries?.length ?? 0;
+		try {
+			await onolder();
+		} catch (err) {
+			olderError = reasonFor(err);
+		}
+		loadingOlder = false;
+		if (history.next === null) {
+			await focusLost(() => section?.querySelectorAll<HTMLElement>('[data-entry]')[count]);
+		}
+	}
+
 	onDestroy(() => {
 		isGone = true;
 	});
 
 	$effect(() => {
-		void holdingId;
+		void asset;
 		void isStale;
 		confirmingId = null;
 	});
@@ -119,77 +145,81 @@
 				class="ui-field--inline"
 				{options}
 				disabled={busy}
-				bind:value={() => String(holdingId), (value) => void onchoose(Number(value))}
+				bind:value={() => asset, (value) => void onchoose(value)}
 			/>
 		{/if}
 	</div>
 	{@render notice()}
 	{#if history.problem !== null}
-		<LoadProblem reason={history.problem} disabled={busy} onretry={() => onchoose(holdingId)} />
-	{:else if snapshots === null}
+		<LoadProblem reason={history.problem} disabled={busy} onretry={() => onchoose(asset)} />
+	{:else if entries === null}
 		<p>The history couldn't be loaded.</p>
-	{:else if snapshots.length === 0}
+	{:else if entries.length === 0}
 		<p>Nothing recorded yet.</p>
 	{:else}
 		<Table label="History" class="ui-table--history">
 			<thead>
 				<tr>
-					<th scope="col" data-fold="main">As of</th>
-					<th scope="col" class="ui-table__number" data-fold="figure">Quantity</th>
-					<th scope="col" data-fold="hide">Entered by</th>
-					<th scope="col" data-fold="hide">Note</th>
+					<th scope="col" data-fold="hide">Date</th>
+					<th scope="col" data-fold="main">Description</th>
+					<th scope="col" class="ui-table__number" data-fold="figure">Change</th>
+					<th scope="col" class="ui-table__number" data-fold="hide">Balance</th>
 					<td data-fold="hide"></td>
 				</tr>
 			</thead>
 			<tbody>
-				{#each snapshots as snapshot, index (snapshot.id)}
-					{@const date = formatDate(snapshot.as_of)}
-					<tr>
-						<td data-fold="main">{date}</td>
-						<td class="ui-table__number" data-fold="figure">{formatQuantity(snapshot.quantity)}</td>
-						<td data-fold="detail">{snapshot.source === 'manual' ? 'You' : 'Bank'}</td>
-						<td class="ui-table__entry-note" data-fold="detail">{snapshot.note ?? ''}</td>
+				{#each entries as entry, index (entry.id)}
+					{@const date = formatDate(entry.date)}
+					<tr tabindex="-1" data-entry>
+						<td data-fold="detail">{date}</td>
+						<td data-fold="main">{entry.description}</td>
+						<td class="ui-table__number" data-fold="figure">
+							{formatQuantity(entry.change, history.asset)}
+						</td>
+						<td class="ui-table__number ui-table__balance" data-fold="detail">
+							{formatQuantity(entry.balance, history.asset)}
+						</td>
 						<td class="ui-table__action" data-fold="action">
-							{#if !isArchived}
+							{#if entry.is_update && !isArchived}
 								<Button
-									variant="text"
 									aria-label="Delete entry for {date}"
-									data-delete={snapshot.id}
-									disabled={busy || isStale || history.holdingId !== holdingId}
-									onclick={() => confirm(snapshot)}
+									data-delete={entry.id}
+									disabled={busy || isStale || history.asset !== asset}
+									onclick={() => confirm(entry)}
 								>
 									Delete
 								</Button>
 							{/if}
 						</td>
 					</tr>
-					{#if confirmingId === snapshot.id}
+					{#if confirmingId === entry.id}
 						<tr class="ui-table__confirm">
 							<td colspan="5" data-fold="all">
 								<div
 									class="ui-stack ui-stack--sm"
 									role="group"
-									aria-labelledby="confirm-{snapshot.id}"
+									aria-labelledby="confirm-{entry.id}"
 									tabindex="-1"
 									data-confirm
 								>
-									<p id="confirm-{snapshot.id}">
-										Delete the entry of {formatQuantity(snapshot.quantity)}{unit ? ` ${unit}` : ''} for
-										{date}?
+									<p id="confirm-{entry.id}">
+										Delete the entry of {formatQuantity(entry.balance, history.asset)}
+										{history.asset} for {date}?
 										{#if index === 0}
 											It is the current quantity, which goes back to {formatQuantity(
-												snapshots[1]?.quantity ?? '0'
+												entries[1]?.balance ?? '0',
+												history.asset
 											)}.
 										{/if}
 									</p>
 									{#if deleteError}
-										<Notice tone="error">{deleteError}</Notice>
+										<Notice tone="error"><Reason reason={deleteError} /></Notice>
 									{/if}
 									<div class="ui-form__actions">
-										<Button disabled={busy && !deleting} onclick={() => remove(snapshot)}
+										<Button disabled={busy && !deleting} onclick={() => remove(entry)}
 											>Delete entry</Button
 										>
-										<Button disabled={busy} onclick={() => keep(snapshot)}>Keep entry</Button>
+										<Button disabled={busy} onclick={() => keep(entry)}>Keep entry</Button>
 									</div>
 								</div>
 							</td>
@@ -198,10 +228,18 @@
 				{/each}
 			</tbody>
 		</Table>
-		{#if snapshots.length >= HISTORY_LIMIT}
-			<p class="ui-table-footer">
-				Showing the newest {HISTORY_LIMIT} entries. There may be older ones.
-			</p>
+		{#if olderError}
+			<Notice tone="error"><Reason reason={olderError} /></Notice>
+		{/if}
+		{#if history.next !== null}
+			<div class="ui-table-footer">
+				<Button
+					disabled={busy || isStale || loadingOlder || history.asset !== asset}
+					onclick={showOlder}
+				>
+					Show older
+				</Button>
+			</div>
 		{/if}
 	{/if}
 </section>

@@ -9,21 +9,26 @@ function group(digits: string): string {
 	return digits.replace(/\B(?=(\d{3})+$)/g, ',');
 }
 
+/** How many decimals amounts in a currency usually have. Undefined if it isn't one. */
+function currencyDecimals(code: string | null): number | undefined {
+	return code !== null && knownCurrencies.has(code)
+		? new Intl.NumberFormat(LOCALE, { style: 'currency', currency: code }).resolvedOptions()
+				.maximumFractionDigits
+		: undefined;
+}
+
 /** Money rounded to the currency's own number of decimals, or to `decimals` if that is more. */
 function roundMoney(amount: string, code: string | null, decimals = 0): string {
-	const known = code !== null && knownCurrencies.has(code);
-	const style: Intl.NumberFormatOptions = known ? { style: 'currency', currency: code } : {};
-	const own = known
-		? (new Intl.NumberFormat(LOCALE, style).resolvedOptions().maximumFractionDigits ?? 2)
-		: 2;
+	const currency = currencyDecimals(code);
+	const own = currency ?? 2;
 	const format = new Intl.NumberFormat(LOCALE, {
-		...style,
+		...(currency !== undefined && code !== null ? { style: 'currency', currency: code } : {}),
 		minimumFractionDigits: own,
 		maximumFractionDigits: Math.max(own, decimals),
 		signDisplay: 'negative'
 	});
 	const text = format.format(amount as Intl.StringNumericLiteral).replace('-', MINUS);
-	return known || code === null ? text : `${text} ${code}`;
+	return currency !== undefined || code === null ? text : `${text} ${code}`;
 }
 
 /** Money in the currency's own format, rounded half away from zero. */
@@ -37,16 +42,25 @@ export function formatPrice(amount: string, code: string | null): string {
 	return roundMoney(amount, code, zeros === undefined ? 0 : zeros.length + 4);
 }
 
-/** A quantity with grouped thousands and every digit it has. */
-export function formatQuantity(amount: string): string {
+/**
+ * How much there is of an asset, with every digit it has. A currency has at least its usual
+ * decimals: 13.80 USD, but 310 VTI.
+ */
+export function formatQuantity(amount: string, asset: string | null = null): string {
 	const negative = amount.startsWith('-');
-	const [whole = '', fraction] = (negative ? amount.slice(1) : amount).split('.');
+	const [whole = '', given = ''] = (negative ? amount.slice(1) : amount).split('.');
+	const fraction = given.padEnd(currencyDecimals(asset) ?? 0, '0');
 	return `${negative ? MINUS : ''}${group(whole)}${fraction ? `.${fraction}` : ''}`;
+}
+
+/** A moment in the browser's time zone. A day without a time is the same day everywhere. */
+function readDate(text: string): Date {
+	return new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);
 }
 
 /** "Dec 24, 2026", in the browser's time zone. */
 export function formatDate(moment: string): string {
-	return new Date(moment).toLocaleDateString(LOCALE, {
+	return readDate(moment).toLocaleDateString(LOCALE, {
 		month: 'short',
 		day: 'numeric',
 		year: 'numeric'
@@ -55,10 +69,15 @@ export function formatDate(moment: string): string {
 
 /** "Dec 24" this year and "Dec 24, 2025" otherwise. */
 export function formatRecentDate(moment: string): string {
-	const date = new Date(moment);
+	const date = readDate(moment);
 	return date.getFullYear() === new Date().getFullYear()
 		? date.toLocaleDateString(LOCALE, { month: 'short', day: 'numeric' })
 		: formatDate(moment);
+}
+
+/** "Dec 24, 2026, 3:05 PM", in the browser's time zone. */
+export function formatMoment(moment: string): string {
+	return new Date(moment).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 /** "A", "A and B", or "A, B, and C". */

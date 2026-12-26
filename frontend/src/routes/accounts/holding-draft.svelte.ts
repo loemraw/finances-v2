@@ -1,13 +1,15 @@
-import { api, reasonFor, unwrap } from '$lib/api/client';
-import { NUMBER_MESSAGE, parseAmount, parseQuantity, quantityProblem } from '$lib/input';
-import { saveAsset, type Asset, type CreatedAsset } from './data';
+import type { Asset } from '$lib/books/book';
+import { NUMBER_MESSAGE, parseAmount, parseQuantity, quantityProblem, today } from '$lib/input';
+import type { Holding, HoldingUpdate } from './data';
 
 export const NEW_ASSET = 'new';
 
-/**
- * What someone has typed about a new holding, and what saving it has already created. Saving
- * again after a failure reuses that, so nothing is ever created twice.
- */
+/** The choice of an asset. Marked, because an asset may be called "new" as well. */
+export function choiceOf(symbol: string): string {
+	return `asset ${symbol}`;
+}
+
+/** What someone has typed about a new holding. */
 export class HoldingDraft {
 	newName = $state('');
 	newTicker = $state('');
@@ -15,26 +17,25 @@ export class HoldingDraft {
 	price = $state('');
 	errors = $state<{ choice?: string; newName?: string; amount?: string; price?: string }>({});
 
-	readonly currency: Asset;
+	readonly main: string | null;
+	/** What the account doesn't hold yet. */
 	readonly assets: Asset[];
-	/** Without the main currency there is no sensible first choice. */
+	/** Without the main asset there is no sensible first choice. */
 	readonly mustChoose: boolean;
-	readonly #prices: Map<number, string>;
+	readonly #held: Holding[];
 	#choice = $state('');
-	#createdAsset: CreatedAsset | null = null;
-	#createdPrice: { id: number; assetId: number; rate: string } | null = null;
 
-	constructor(currency: Asset, assets: Asset[], prices: Map<number, string>) {
-		this.currency = currency;
-		this.assets = assets;
-		this.#prices = prices;
-		this.mustChoose = !assets.some((asset) => asset.id === currency.id);
-		if (!this.mustChoose) {
-			this.choice = String(currency.id);
+	constructor(main: string | null, assets: Asset[], held: Holding[]) {
+		this.main = main;
+		this.assets = assets.filter(({ symbol }) => !held.some(({ asset }) => asset === symbol));
+		this.#held = held;
+		this.mustChoose = !this.assets.some((asset) => asset.symbol === main);
+		if (!this.mustChoose && main !== null) {
+			this.choice = choiceOf(main);
 		}
 	}
 
-	/** The id of the chosen asset, NEW_ASSET, or empty if nothing is chosen yet. */
+	/** The choice of an asset, NEW_ASSET, or empty if nothing is chosen yet. */
 	get choice(): string {
 		return this.#choice;
 	}
@@ -52,7 +53,7 @@ export class HoldingDraft {
 		}
 		this.#choice = next;
 		if (!keepsPrice) {
-			this.price = this.#currentPrice ?? '';
+			this.price = this.chosen?.price ?? '';
 		}
 		this.errors = {};
 	}
@@ -61,72 +62,56 @@ export class HoldingDraft {
 		return this.#choice === NEW_ASSET;
 	}
 
-	get isCurrency(): boolean {
-		return this.#choice === String(this.currency.id);
+	get isMain(): boolean {
+		return this.main !== null && this.#choice === choiceOf(this.main);
 	}
 
-	/** Whether saving has already stored something, even if it then failed. */
-	get hasSavedPart(): boolean {
-		return this.#createdAsset !== null || this.#createdPrice !== null;
+	/** Whether a price can be given. That is always in the main asset. */
+	get isPriced(): boolean {
+		return this.main !== null && !this.isMain;
 	}
 
-	/** Why saving failed. A price is shared, so say so if it was saved although the holding wasn't. */
-	explain(err: unknown): string {
-		return this.#createdPrice === null
-			? reasonFor(err)
-			: `The price was saved, but the holding wasn't: ${reasonFor(err)}`;
+	get chosen(): Asset | undefined {
+		return this.assets.find((asset) => choiceOf(asset.symbol) === this.#choice);
 	}
 
-	get #currentPrice(): string | undefined {
-		return this.isNew ? undefined : this.#prices.get(Number(this.#choice));
+	/** What the books call the new thing: its ticker, or its name if it has none. */
+	get #newSymbol(): string {
+		return this.newTicker.trim().toUpperCase() || this.newName.trim();
+	}
+
+	#newProblem(): string | undefined {
+		if (!this.newName.trim()) {
+			return 'Enter what it is';
+		}
+		const symbol = this.#newSymbol.toLowerCase();
+		return this.#held.some(({ asset }) => asset.toLowerCase() === symbol)
+			? 'This account already has it. Update it instead'
+			: undefined;
 	}
 
 	validate(): boolean {
 		const price = this.price.trim();
 		this.errors = {
 			choice: this.#choice ? undefined : "Choose what's in it",
-			newName: this.isNew && !this.newName.trim() ? 'Enter what it is' : undefined,
+			newName: this.isNew ? this.#newProblem() : undefined,
 			amount: quantityProblem(this.amount),
-			price: !this.isCurrency && price && parseAmount(price) === null ? NUMBER_MESSAGE : undefined
+			price: this.isPriced && price && parseAmount(price) === null ? NUMBER_MESSAGE : undefined
 		};
 		return Object.values(this.errors).every((error) => error === undefined);
 	}
 
-	/** Store the asset and the price if needed, and return the holding to create. */
-	async save(): Promise<{ asset_id: number; quantity: string }> {
-		// Read everything first, so that typing while this runs changes nothing.
-		const quantity = parseQuantity(this.amount) ?? '';
-		const typedPrice = this.isCurrency ? null : parseAmount(this.price);
-		const rate = typedPrice === this.#currentPrice ? null : typedPrice;
-		let assetId = Number(this.#choice);
-		if (this.isNew) {
-			const symbol = this.newTicker.trim().toUpperCase() || null;
-			this.#createdAsset = await saveAsset(this.#createdAsset, this.newName.trim(), symbol);
-			assetId = this.#createdAsset.id;
-		}
-		await this.#savePrice(assetId, rate);
-		return { asset_id: assetId, quantity };
-	}
-
-	async #savePrice(assetId: number, rate: string | null): Promise<void> {
-		const created = this.#createdPrice;
-		if (created && (created.assetId !== assetId || created.rate !== rate)) {
-			// It was corrected before the holding was saved, so the first one was never right.
-			await unwrap(
-				api.DELETE('/api/assets/{asset_id}/rates/{rate_id}', {
-					params: { path: { asset_id: created.assetId, rate_id: created.id } }
-				})
-			);
-			this.#createdPrice = null;
-		}
-		if (rate !== null && this.#createdPrice === null) {
-			const { id } = await unwrap(
-				api.POST('/api/assets/{asset_id}/rates', {
-					params: { path: { asset_id: assetId } },
-					body: { rate, quote_asset_id: this.currency.id, reason: 'Record asset rate' }
-				})
-			);
-			this.#createdPrice = { id, assetId, rate };
-		}
+	/** What to record, all in one save. What isn't recorded is left out. */
+	values(): HoldingUpdate {
+		const name = this.newName.trim();
+		const typedPrice = this.isPriced ? parseAmount(this.price) : null;
+		return {
+			...(this.isNew
+				? { asset: this.#newSymbol, asset_name: name === this.#newSymbol ? undefined : name }
+				: { asset: this.chosen?.symbol ?? '' }),
+			quantity: parseQuantity(this.amount) ?? undefined,
+			price: typedPrice === (this.chosen?.price ?? null) ? undefined : (typedPrice ?? undefined),
+			date: today()
+		};
 	}
 }

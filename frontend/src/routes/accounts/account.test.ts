@@ -2,21 +2,21 @@ import { screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
-	choose,
-	countAmount,
 	expectAmount,
 	expectFieldError,
+	expectLeadsTo,
 	expectOthers,
 	expectSignDecides,
 	field,
 	findAlert,
-	findField,
+	hrefOf,
 	linkAbove,
 	linksAbove,
 	noField,
 	NOT_QUANTITIES,
 	open,
 	outline,
+	pathTo,
 	press,
 	rowOf,
 	settle,
@@ -28,8 +28,10 @@ import {
 } from './testing/harness';
 import type { Entry } from './testing/fake-backend';
 
-const NOV_15 = '2026-11-15T12:00:00Z';
-const DEC_15 = '2026-12-15T12:00:00Z';
+const NOV_15 = '2026-11-15';
+const DEC_15 = '2026-12-15';
+const TODAY = '2026-12-24'; // which is already the 25th in UTC
+const CLOSED = '2026-03-01';
 
 const holdingsTable = () => screen.findByRole('table', { name: 'Holdings' });
 const historyTable = () => screen.findByRole('table', { name: 'History' });
@@ -63,17 +65,12 @@ async function expectNewFigures(): Promise<void> {
 describe("an account's page", () => {
 	it('shows the account, its total and each holding', async () => {
 		const dollar = backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
-		const coin = backend.addAsset('Bitcoin', 'BTC');
-		backend.addRate(etf, '295', DEC_15);
-		backend.addRate(coin, '100', DEC_15);
+		const etf = backend.addAsset('VTI', 'Total Market ETF');
+		const coin = backend.addAsset('BTC', 'Bitcoin');
+		backend.addPrice(etf, '295', DEC_15);
+		backend.addPrice(coin, '100', DEC_15);
 		const account = backend.addAccount(
-			{
-				name: 'Brokerage',
-				institution_name: 'Vanguard',
-				mask: '7732',
-				notes: 'Opened with Sam'
-			},
+			{ name: 'Brokerage', bank: 'Vanguard', last4: '7732', kind: 'investments' },
 			[
 				[dollar, [DEC_15, '1850.75']],
 				[etf, [DEC_15, '42.1']],
@@ -81,13 +78,11 @@ describe("an account's page", () => {
 			]
 		);
 
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 
 		expect(await screen.findByRole('heading', { level: 1, name: 'Brokerage' })).toBeVisible();
 		const table = await holdingsTable();
-		for (const words of ['Vanguard', '7732', 'Opened with Sam']) {
-			expect(textOutsideTables()).toContain(words);
-		}
+		for (const words of ['Vanguard', '7732']) expect(textOutsideTables()).toContain(words);
 		// 1850.75 + 12419.5 + 12.3456789012345678
 		expectAmount(textOutsideTables(), '$14,282.60');
 
@@ -99,11 +94,8 @@ describe("an account's page", () => {
 		expect(cashRow).not.toContain('No price');
 		expect(cashRow).not.toContain('$1.00');
 
-		expect(linkAbove('All accounts')).toHaveAttribute('href', '/accounts');
-		expect(screen.getByRole('link', { name: 'Edit account' })).toHaveAttribute(
-			'href',
-			`/accounts/${account.id}/edit`
-		);
+		expectLeadsTo(linkAbove('All accounts'), '/accounts');
+		expectLeadsTo(screen.getByRole('link', { name: 'Edit account' }), pathTo(account, '/edit'));
 	});
 
 	it('says what the total leaves out when something has no price', async () => {
@@ -114,11 +106,12 @@ describe("an account's page", () => {
 			[painting, [DEC_15, '2']]
 		]);
 
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 
 		expect(rowOf(await holdingsTable(), 'Painting')).toHaveTextContent('No price');
 		expectAmount(textOutsideTables(), '$100.00');
 		expect(textOutsideTables()).toContain('Painting');
+		expect(textOutsideTables()).toMatch(/no price|without a price/i);
 	});
 
 	it('says "No price" for the total when nothing can be valued', async () => {
@@ -126,7 +119,7 @@ describe("an account's page", () => {
 		const painting = backend.addAsset('Painting');
 		const account = backend.addAccount({ name: 'Attic' }, [[painting, [DEC_15, '2']]]);
 
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 
 		await holdingsTable();
 		expect(textOutsideTables()).toContain('No price');
@@ -141,7 +134,7 @@ describe("an account's page", () => {
 			[bike, [NOV_15, '1'], [DEC_15, '0']]
 		]);
 
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 		await press('Show 1 empty holding');
 
 		const table = await holdingsTable();
@@ -149,52 +142,13 @@ describe("an account's page", () => {
 		expect(textOf(document.body)).not.toMatch(/no price/i);
 	});
 
-	const NO_PRICE = /no price|without a price/i;
-	const NOT_KNOWN = /(isn['’]t|not) known/i;
-
-	it('leaves out an unknown currency because it is not known, not for want of a price', async () => {
-		const dollar = backend.addDollar();
-		const unknown = backend.addAsset('Unknown Currency', null, true);
-		const account = backend.addAccount({ name: 'Travel card' }, [
-			[dollar, [DEC_15, '50']],
-			[unknown, [DEC_15, '7']]
-		]);
-
-		await open(`/accounts/${account.id}`);
-
-		const table = await holdingsTable();
-		expect(rowOf(table, 'Unknown Currency')).toHaveTextContent('No price');
-		expectAmount(textOutsideTables(), '$50.00');
-		expect(textOutsideTables()).toContain('Unknown Currency');
-		expect(textOutsideTables()).toMatch(NOT_KNOWN);
-		expect(textOutsideTables()).not.toMatch(NO_PRICE);
-	});
-
-	it('gives each reason when it leaves out both kinds', async () => {
-		const dollar = backend.addDollar();
-		const painting = backend.addAsset('Painting');
-		const unknown = backend.addAsset('Unknown Currency', null, true);
-		const account = backend.addAccount({ name: 'Attic' }, [
-			[dollar, [DEC_15, '50']],
-			[painting, [DEC_15, '1']],
-			[unknown, [DEC_15, '7']]
-		]);
-
-		await open(`/accounts/${account.id}`);
-
-		await holdingsTable();
-		for (const words of [/Painting/, NO_PRICE, /Unknown Currency/, NOT_KNOWN]) {
-			expect(textOutsideTables()).toMatch(words);
-		}
-	});
-
 	it('shows a small price with the digits that matter', async () => {
 		backend.addDollar();
-		const coin = backend.addAsset('Dogcoin', 'DOG');
-		backend.addRate(coin, '0.00001234', DEC_15);
+		const coin = backend.addAsset('DOG', 'Dogcoin');
+		backend.addPrice(coin, '0.00001234', DEC_15);
 		const account = backend.addAccount({ name: 'Wallet' }, [[coin, [DEC_15, '1000000']]]);
 
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 
 		const row = textOf(rowOf(await holdingsTable(), 'DOG'));
 		expectAmount(row, '$0.00001234');
@@ -203,13 +157,13 @@ describe("an account's page", () => {
 
 	it('hides empty holdings until asked', async () => {
 		const dollar = backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		const etf = backend.addAsset('VTI', 'Total Market ETF');
 		const account = backend.addAccount({ name: 'Brokerage' }, [
 			[dollar, [DEC_15, '100']],
 			[etf, [NOV_15, '5'], [DEC_15, '0']]
 		]);
 
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 		const table = await holdingsTable();
 		expect(outline(table, ['USD', 'VTI'])).toEqual(['USD']);
 
@@ -224,34 +178,33 @@ describe("an account's page", () => {
 		const dollar = backend.addDollar();
 		const account = backend.addAccount({ name: 'Visa' }, [[dollar, [DEC_15, '0']]]);
 
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 
 		expect(rowOf(await holdingsTable(), 'USD')).toBeVisible();
 		expect(screen.queryByRole('button', { name: /empty holding/ })).toBeNull();
 	});
 
-	it.each(['999', 'abc', '20abc'])('says that account "%s" does not exist', async (id) => {
+	it.each(['Assets:Nowhere', '20'])('says that account "%s" does not exist', async (id) => {
 		backend.addDollar();
 		backend.addAccount({ name: 'Everyday' });
 
-		await open(`/accounts/${id}`);
+		await open(pathTo(id));
 
 		expect(
 			await screen.findByRole('heading', { level: 1, name: 'Account not found' })
 		).toBeVisible();
 		expect(linksAbove()).toEqual([]);
-		const links = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
-		expect(links).toContain('/accounts');
+		expect(screen.getAllByRole('link').map(hrefOf)).toContain('/accounts');
 		expect(document.body).not.toHaveTextContent('Everyday');
 	});
 
 	it('only offers to unarchive an archived account', async () => {
 		const dollar = backend.addDollar();
-		const account = backend.addAccount({ name: 'Old savings', status: 'archived' }, [
+		const account = backend.addAccount({ name: 'Old savings', closed: CLOSED }, [
 			[dollar, [NOV_15, '10'], [DEC_15, '20']]
 		]);
 
-		await open(`/accounts/${account.id}?holding=${account.holdings[0]!.id}`);
+		await open(pathTo(account, '?holding=USD'));
 
 		const unarchive = await screen.findByRole('button', { name: 'Unarchive' });
 		await historyTable();
@@ -266,16 +219,16 @@ describe("an account's page", () => {
 
 		expect(await screen.findByRole('button', { name: 'Add holding' })).toBeVisible();
 		expect(screen.queryByRole('button', { name: 'Unarchive' })).toBeNull();
-		expect(account.status).toBe('active');
+		expect(account.closed).toBeNull();
 	});
 
 	it('works like any other account once it is unarchived', async () => {
 		backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
-		const account = backend.addAccount({ name: 'Old brokerage', status: 'archived' }, [
+		const etf = backend.addAsset('VTI', 'Total Market ETF');
+		const account = backend.addAccount({ name: 'Old brokerage', closed: CLOSED }, [
 			[etf, [DEC_15, '42.1']]
 		]);
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 
 		await press('Unarchive');
 
@@ -295,38 +248,32 @@ describe("an account's page", () => {
 });
 
 describe('updating a holding', () => {
-	/** An account holding VTI, last recorded and last priced at the times given. */
-	async function openVti(quantityAt = DEC_15, priceAt = quantityAt) {
+	/** An account holding VTI, last recorded and last priced on a day. */
+	async function openVti(date = DEC_15) {
 		backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
-		backend.addRate(etf, '295', priceAt);
-		const account = backend.addAccount({ name: 'Brokerage' }, [[etf, [quantityAt, '42.1']]]);
-		await open(`/accounts/${account.id}`);
+		const etf = backend.addAsset('VTI', 'Total Market ETF');
+		backend.addPrice(etf, '295', date);
+		const account = backend.addAccount({ name: 'Brokerage', bank: 'Vanguard' }, [
+			[etf, [date, '42.1']]
+		]);
+		await open(pathTo(account));
 		await press('Update VTI');
-		return {
-			account,
-			etf,
-			form: await screen.findByRole('form', { name: 'Update VTI' }),
-			quantity: (body: object) => ({
-				method: 'POST',
-				path: `/api/accounts/${account.id}/holdings/${account.holdings[0]!.id}/snapshots`,
-				body
-			}),
-			price: (body: object) => ({
-				method: 'POST',
-				path: `/api/assets/${etf.id}/rates`,
-				body
-			})
-		};
+		return { account, etf, form: await screen.findByRole('form', { name: 'Update VTI' }) };
 	}
 
-	/** Saves, and waits until what was sent is what was expected, in whichever order. */
-	async function saveAndExpect(form: HTMLElement, expected: object[]): Promise<void> {
+	/** An update of VTI as it must be sent: once, with all of it. */
+	const update = (body: object) => ({
+		method: 'POST',
+		path: '/api/account/updates?id=Assets:Vanguard:Brokerage',
+		body: { asset: 'VTI', date: TODAY, ...body }
+	});
+
+	/** Saves, and checks that this is all that was sent. */
+	async function saveAndExpect(form: HTMLElement, expected: object): Promise<void> {
 		await press('Save', form);
-		await waitFor(() => expect(backend.saved).toHaveLength(expected.length));
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
 		await settle();
-		expect(backend.sent).toHaveLength(expected.length);
-		for (const write of expected) expect(backend.sent).toContainEqual(write);
+		expect(backend.sent).toEqual([expected]);
 	}
 
 	it('starts from the current figures, as of today', async () => {
@@ -334,150 +281,85 @@ describe('updating a holding', () => {
 
 		expect(field('Quantity', form)).toHaveValue('42.1');
 		expect(field('Price of one (USD)', form)).toHaveValue('295');
-		expect(field('As of', form)).toHaveValue('2026-12-24');
+		expect(field('As of', form)).toHaveValue(TODAY);
 		expect(field('Note (optional)', form)).toHaveValue('');
 	});
 
 	it('records only the quantity when only the quantity is edited', async () => {
-		const { form, quantity } = await openVti();
+		const { form } = await openVti();
 		await type(field('Quantity', form), '1,045');
 		await type(field('Note (optional)', form), 'Bought more');
 
-		await saveAndExpect(form, [quantity({ quantity: '1045', note: 'Bought more' })]);
+		await saveAndExpect(form, update({ quantity: '1045', note: 'Bought more' }));
 
 		expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), '1,045');
+		expect(await historyTable()).toHaveTextContent('Bought more');
 		expect(statusText()).not.toBe('');
 		expect(statusText()).not.toContain('newer');
 	});
 
 	it('records only the price when only the price is edited', async () => {
-		const { form, price } = await openVti();
+		const { form } = await openVti();
 		await type(field('Price of one (USD)', form), '300.5');
 		await type(field('Note (optional)', form), 'Close');
 
-		await saveAndExpect(form, [price({ rate: '300.5', note: 'Close' })]);
+		await saveAndExpect(form, update({ price: '300.5', note: 'Close' }));
 
 		expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), '$300.50');
 	});
 
-	it('records both, with the note on each, when both are edited', async () => {
-		const { form, quantity, price } = await openVti();
+	it('records both as one change when both are edited', async () => {
+		const { form } = await openVti();
+		const before = backend.changes.length;
 		await type(field('Quantity', form), '45');
 		await type(field('Price of one (USD)', form), '300.5');
 		await type(field('Note (optional)', form), 'Statement');
 
-		await saveAndExpect(form, [
-			quantity({ quantity: '45', note: 'Statement' }),
-			price({ rate: '300.5', note: 'Statement' })
-		]);
+		await saveAndExpect(form, update({ quantity: '45', price: '300.5', note: 'Statement' }));
+		expect(backend.changes).toHaveLength(before + 1);
 	});
 
 	it('confirms the quantity when nothing is edited', async () => {
-		const { form, quantity } = await openVti();
+		const { form } = await openVti();
 
-		await saveAndExpect(form, [quantity({ quantity: '42.1' })]);
+		await saveAndExpect(form, update({ quantity: '42.1' }));
 	});
 
 	it('records the quantity too when the price and only its sign are changed', async () => {
-		const { form, quantity, price } = await openVti();
+		const { form } = await openVti();
 		await type(field('Price of one (USD)', form), '300');
 		await type(field('Quantity', form), '-42.1');
 
-		await saveAndExpect(form, [quantity({ quantity: '-42.1' }), price({ rate: '300' })]);
+		await saveAndExpect(form, update({ quantity: '-42.1', price: '300' }));
 	});
 
-	it('has no price for the main currency or an unknown one', async () => {
+	it('has no price for the main asset', async () => {
 		const dollar = backend.addDollar();
-		const unknown = backend.addAsset('Unknown Currency', null, true);
-		const account = backend.addAccount({ name: 'Travel card' }, [
-			[dollar, [DEC_15, '10']],
-			[unknown, [DEC_15, '7']]
-		]);
-		await open(`/accounts/${account.id}`);
+		const account = backend.addAccount({ name: 'Everyday' }, [[dollar, [DEC_15, '10']]]);
+		await open(pathTo(account));
 
-		for (const name of ['USD', 'Unknown Currency']) {
-			await press(`Update ${name}`);
-			const form = await screen.findByRole('form', { name: `Update ${name}` });
-			expect(field('Quantity', form)).toBeVisible();
-			expect(noField('Price of one (USD)', form)).toBe(true);
-			await press('Cancel', form);
-		}
+		await press('Update USD');
+		const form = await screen.findByRole('form', { name: 'Update USD' });
+		expect(field('Quantity', form)).toBeVisible();
+		expect(noField(/^Price/, form)).toBe(true);
 	});
 
 	it.each([
-		{
-			when: 'noon on an earlier day',
-			current: '2026-12-22T22:00:00Z',
-			picked: '2026-12-23',
-			sent: '2026-12-23T17:00:00Z'
-		},
-		{
-			when: 'noon in summer, an hour closer to UTC',
-			current: '2026-06-01T12:00:00Z',
-			picked: '2026-07-01',
-			sent: '2026-07-01T16:00:00Z'
-		},
-		{
-			when: 'noon on the day of the current figure, which was in the morning',
-			current: '2026-12-23T14:00:00Z',
-			picked: '2026-12-23',
-			sent: '2026-12-23T17:00:00Z'
-		},
-		{
-			when: 'the time of the current figure, later that day',
-			current: '2026-12-23T22:00:05Z',
-			picked: '2026-12-23',
-			sent: '2026-12-23T22:00:05Z'
-		},
-		{
-			when: 'the time of the current figure, late enough to be the next day in UTC',
-			current: '2026-12-24T03:00:00Z',
-			picked: '2026-12-23',
-			sent: '2026-12-24T03:00:00Z'
-		}
-	])('dates an entry $when', async ({ current, picked, sent }) => {
-		const { form, quantity, price } = await openVti(current);
+		{ when: 'an earlier day', current: '2026-12-22', picked: '2026-12-23' },
+		{ when: 'the day of the current figure', current: '2026-12-23', picked: '2026-12-23' },
+		{ when: 'a day in summer', current: '2026-06-01', picked: '2026-07-01' }
+	])('records an entry for $when, as it was picked', async ({ current, picked }) => {
+		const { form } = await openVti(current);
 		await type(field('Quantity', form), '45');
 		await type(field('Price of one (USD)', form), '300');
 		await type(field('As of', form), picked);
 
-		await saveAndExpect(form, [
-			quantity({ quantity: '45', as_of: sent }),
-			price({ rate: '300', as_of: sent })
-		]);
+		await saveAndExpect(form, update({ quantity: '45', price: '300', date: picked }));
 
 		// Either way this is now the current figure.
 		const row = textOf(rowOf(await holdingsTable(), 'VTI'));
 		expectAmount(row, '45');
 		expectAmount(row, '$300.00');
-		expect(statusText()).not.toContain('newer');
-	});
-
-	it.each([
-		{
-			what: 'the price has a later time that day',
-			quantityAt: '2026-12-22T22:00:00Z',
-			priceAt: '2026-12-23T23:00:00Z',
-			quantitySent: '2026-12-23T17:00:00Z',
-			priceSent: '2026-12-23T23:00:00Z'
-		},
-		{
-			what: 'the quantity has a later time that day',
-			quantityAt: '2026-12-23T23:00:00Z',
-			priceAt: '2026-12-22T22:00:00Z',
-			quantitySent: '2026-12-23T23:00:00Z',
-			priceSent: '2026-12-23T17:00:00Z'
-		}
-	])('dates the quantity and the price separately when $what', async (dates) => {
-		const { form, quantity, price } = await openVti(dates.quantityAt, dates.priceAt);
-		await type(field('Quantity', form), '45');
-		await type(field('Price of one (USD)', form), '300');
-		await type(field('As of', form), '2026-12-23');
-
-		await saveAndExpect(form, [
-			quantity({ quantity: '45', as_of: dates.quantitySent }),
-			price({ rate: '300', as_of: dates.priceSent })
-		]);
 		expect(statusText()).not.toContain('newer');
 	});
 
@@ -491,7 +373,7 @@ describe('updating a holding', () => {
 		await press('Save', form);
 
 		await waitFor(() => expect(statusText()).toMatch(/Saved for Nov 1, 2026\..*newer/s));
-		expect(backend.saved.map((write) => write.body.as_of)).toEqual(['2026-11-01T17:00:00Z']);
+		expect(backend.saved.map((write) => write.body.date)).toEqual(['2026-11-01']);
 		expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), stays);
 	});
 
@@ -516,8 +398,10 @@ describe('updating a holding', () => {
 	/** The update form of an account that holds dollars, with these entries. */
 	async function openDollars(entries: Entry[]) {
 		const dollar = backend.addDollar();
-		const account = backend.addAccount({ name: 'Visa' }, [[dollar, ...entries]]);
-		await open(`/accounts/${account.id}`);
+		const account = backend.addAccount({ name: 'Visa', kind: 'credit_card' }, [
+			[dollar, ...entries]
+		]);
+		await open(pathTo(account));
 		await press('Update USD');
 		return screen.findByRole('form', { name: 'Update USD' });
 	}
@@ -533,14 +417,14 @@ describe('updating a holding', () => {
 		expect(quantitiesSent()).toEqual([sent]);
 	});
 
-	it('lets the sign say what is owed, and says so for the main currency', async () => {
+	it('lets the sign say what is owed, and says so for the main asset', async () => {
 		const dollar = backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		const etf = backend.addAsset('VTI', 'Total Market ETF');
 		const account = backend.addAccount({ name: 'Brokerage' }, [
 			[dollar, [DEC_15, '10']],
 			[etf, [DEC_15, '1']]
 		]);
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 
 		await press('Update USD');
 		const dollars = await screen.findByRole('form', { name: 'Update USD' });
@@ -554,7 +438,7 @@ describe('updating a holding', () => {
 
 	const DEBT: Entry[] = [[DEC_15, '-450']];
 	const PAID_OFF: Entry[] = [
-		['2026-10-20T12:00:00Z', '-300'],
+		['2026-10-20', '-300'],
 		[DEC_15, '0']
 	];
 
@@ -595,55 +479,37 @@ describe('updating a holding', () => {
 			expect(quantitiesSent()).toEqual([sent]);
 			await waitFor(async () => {
 				const row = textOf(rowOf(await holdingsTable(), 'USD'));
-				expectAmount(row, sent.replace('-', '\u2212'));
+				expectAmount(row, `${sent.replace('-', '\u2212')}.00`);
 			});
 		}
 	);
 
-	it('sends only the price again when the quantity was saved without it', async () => {
-		const { form, quantity, price } = await openVti();
+	it('saves all of it again after a failure, as it was corrected', async () => {
+		const { form } = await openVti();
 		await type(field('Quantity', form), '45');
 		await type(field('Price of one (USD)', form), '300');
-		backend.failNext('POST', /rates$/, 'The database is locked');
+		await type(field('Note (optional)', form), 'Statement');
+		await type(field('As of', form), '2026-12-20');
+		backend.failNext('POST', /updates/, 'The database is locked');
 		await press('Save', form);
 
-		await findAlert("The quantity was saved, but the price wasn't");
 		await findAlert('The database is locked');
+		expect(statusText()).not.toMatch(/saved/i);
 		const stillOpen = screen.getByRole('form', { name: 'Update VTI' });
-		await waitFor(async () => {
-			expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), '45');
-		});
+		expect(field('Quantity', stillOpen)).toHaveValue('45');
 		expect(field('Price of one (USD)', stillOpen)).toHaveValue('300');
-		expect(backend.saved).toEqual([quantity({ quantity: '45' })]);
+		expect(field('Note (optional)', stillOpen)).toHaveValue('Statement');
+		expect(field('As of', stillOpen)).toHaveValue('2026-12-20');
 
+		await type(field('Quantity', stillOpen), '46');
 		await press('Save', stillOpen);
 
-		await waitFor(() => expect(backend.saved).toHaveLength(2));
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
 		await settle();
-		expect(backend.saved).toEqual([quantity({ quantity: '45' }), price({ rate: '300' })]);
-	});
-
-	it.each([
-		['another', '46'],
-		['the one before', '42.1']
-	])('ends up with a quantity corrected to %s after the price fails', async (_, corrected) => {
-		const { account, etf, form } = await openVti();
-		await type(field('Quantity', form), '45');
-		await type(field('Price of one (USD)', form), '300');
-		backend.failNext('POST', /rates$/, 'The database is locked');
-		await press('Save', form);
-		await findAlert("The quantity was saved, but the price wasn't");
-
-		const stillOpen = screen.getByRole('form', { name: 'Update VTI' });
-		await type(field('Quantity', stillOpen), corrected);
-		await press('Save', stillOpen);
-
-		await waitFor(() => expect(backend.pricesOf(etf)).toEqual(['295', '300']));
-		await settle();
-		expect(backend.quantityOf(account, etf)).toBe(corrected);
-		const row = textOf(rowOf(await holdingsTable(), 'VTI'));
-		expectAmount(row, corrected);
-		expectAmount(row, '$300.00');
+		expect(backend.saved).toEqual([
+			update({ quantity: '46', price: '300', note: 'Statement', date: '2026-12-20' })
+		]);
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
 	it('says that it was saved when the page cannot refresh afterwards', async () => {
@@ -695,7 +561,7 @@ describe('updating a holding', () => {
 		const { form } = await openVti();
 		await type(field('Quantity', form), '45');
 		await settle();
-		backend.failNext('GET', /snapshots$/, 'The database is locked');
+		backend.failNext('GET', /register/, 'The database is locked');
 		await press('Save', form);
 		await waitFor(() => expect(backend.saved).toHaveLength(1));
 		await settle();
@@ -711,51 +577,6 @@ describe('updating a holding', () => {
 		expect(backend.sent).toHaveLength(1);
 	});
 
-	it.each([
-		['without refreshing first', false],
-		['after "Try again"', true]
-	])('can finish a half-saved update from old figures %s', async (_, refreshFirst) => {
-		const { account, etf, form, quantity, price } = await openVti();
-		await type(field('Quantity', form), '45');
-		await type(field('Price of one (USD)', form), '300');
-		await type(field('Note (optional)', form), 'Statement');
-		backend.offlineAfterSave = true; // so the price can't be saved either
-		await press('Save', form);
-		await findAlert("The quantity was saved, but the price wasn't");
-		await screen.findByRole('button', { name: 'Try again' });
-		await settle();
-		for (const name of FROM_THE_FIGURES) {
-			expect(screen.getByRole('button', { name }), name).toBeDisabled();
-		}
-
-		backend.offline = false;
-		backend.offlineAfterSave = false;
-		if (refreshFirst) {
-			await press('Try again');
-			await waitFor(async () => {
-				expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), '45');
-			});
-			await settle();
-		}
-		const stillOpen = screen.getByRole('form', { name: 'Update VTI' });
-		expect(field('Quantity', stillOpen)).toHaveValue('45');
-		expect(field('Price of one (USD)', stillOpen)).toHaveValue('300');
-		expect(field('Note (optional)', stillOpen)).toHaveValue('Statement');
-		await press('Save', stillOpen);
-
-		await waitFor(() => expect(backend.pricesOf(etf)).toEqual(['295', '300']));
-		await settle();
-		await expectNewFigures();
-		expect(backend.saved).toEqual([
-			quantity({ quantity: '45', note: 'Statement' }),
-			price({ rate: '300', note: 'Statement' })
-		]);
-		expect(backend.quantityOf(account, etf)).toBe('45');
-		const row = textOf(rowOf(await holdingsTable(), 'VTI'));
-		expectAmount(row, '45');
-		expectAmount(row, '$300.00');
-	});
-
 	it('stays open, with what was typed, when "Update" is pressed again', async () => {
 		const { form } = await openVti();
 		await type(field('Quantity', form), '45');
@@ -768,47 +589,34 @@ describe('updating a holding', () => {
 
 	it('allows nothing else while it is saving', async () => {
 		const dollar = backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
+		const etf = backend.addAsset('VTI', 'Total Market ETF');
 		const bike = backend.addAsset('Sold bike');
 		const account = backend.addAccount({ name: 'Brokerage' }, [
 			[dollar, [DEC_15, '10']],
 			[etf, [DEC_15, '42.1']],
 			[bike, [DEC_15, '0']]
 		]);
-		await open(`/accounts/${account.id}`);
+		await open(pathTo(account));
 		await press('Update VTI');
 		const form = await screen.findByRole('form', { name: 'Update VTI' });
-		const release = backend.hold('POST', /snapshots$/);
-		backend.failNext('POST', /snapshots$/, 'The database is locked');
+		const release = backend.hold('POST', /updates/);
+		backend.failNext('POST', /updates/, 'The database is locked');
 		const save = within(form).getByRole('button', { name: 'Save' });
 		const others = ['Cancel', 'Add holding', 'Update USD', 'Show 1 empty holding'];
 
 		await press('Save', form);
 		await settle();
 		await expectOthers('disabled', save, others);
+		expect(form).toHaveTextContent('Saving…');
 
 		release();
 		await findAlert('The database is locked');
 		await expectOthers('enabled', save, others);
 	});
 
-	it("keeps the form and shows the backend's reason for refusing", async () => {
-		const dollar = backend.addDollar();
-		const account = backend.addAccount({ name: 'Everyday', source: 'plaid' }, [
-			[dollar, [DEC_15, '10']]
-		]);
-		await open(`/accounts/${account.id}`);
-		await press('Update USD');
-		await type(field('Quantity', await screen.findByRole('form', { name: 'Update USD' })), '12');
-		await press('Save');
-
-		await findAlert('is connected to Plaid, which keeps its holdings up to date');
-		expect(field('Quantity', screen.getByRole('form', { name: 'Update USD' }))).toHaveValue('12');
-	});
-
 	it('saves once when the button is pressed twice', async () => {
 		const { form } = await openVti();
-		const release = backend.hold('POST', /snapshots$/);
+		const release = backend.hold('POST', /updates/);
 		const button = within(form).getByRole('button', { name: 'Save' });
 
 		button.click();
@@ -821,7 +629,7 @@ describe('updating a holding', () => {
 		expect(backend.sent).toHaveLength(1);
 	});
 
-	it('opens from an "Add a price" link', async () => {
+	it('opens from an "Add a price" link, and records only the price', async () => {
 		const dollar = backend.addDollar();
 		const painting = backend.addAsset('Painting');
 		const account = backend.addAccount({ name: 'Attic' }, [
@@ -829,13 +637,15 @@ describe('updating a holding', () => {
 			[painting, [DEC_15, '1']]
 		]);
 
-		await open(`/accounts/${account.id}?holding=${account.holdings[1]!.id}`);
+		await open(pathTo(account, '?holding=Painting'));
 
 		const form = await screen.findByRole('form', { name: 'Update Painting' });
 		await type(field('Price of one (USD)', form), '800');
-		await saveAndExpect(form, [
-			{ method: 'POST', path: `/api/assets/${painting.id}/rates`, body: { rate: '800' } }
-		]);
+		await saveAndExpect(form, {
+			method: 'POST',
+			path: '/api/account/updates?id=Assets:Attic',
+			body: { asset: 'Painting', price: '800', date: TODAY }
+		});
 	});
 
 	it.each([
@@ -855,18 +665,18 @@ describe('updating a holding', () => {
 	});
 
 	it.each([
-		{ what: 'the quantity', holding: 0, name: 'VTI', focused: 'Quantity' },
-		{ what: 'the price if it has none', holding: 1, name: 'EUR', focused: 'Price of one (USD)' }
-	])('puts the focus on $what from a link to the form', async ({ holding, name, focused }) => {
+		{ what: 'the quantity', name: 'VTI', focused: 'Quantity' },
+		{ what: 'the price if it has none', name: 'EUR', focused: 'Price of one (USD)' }
+	])('puts the focus on $what from a link to the form', async ({ name, focused }) => {
 		backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
-		backend.addRate(etf, '295', DEC_15);
+		const etf = backend.addAsset('VTI', 'Total Market ETF');
+		backend.addPrice(etf, '295', DEC_15);
 		const account = backend.addAccount({ name: 'Brokerage' }, [
 			[etf, [DEC_15, '42.1']],
-			[backend.addAsset('Euro', 'EUR'), [DEC_15, '100']]
+			[backend.addAsset('EUR', 'Euro'), [DEC_15, '100']]
 		]);
 
-		await open(`/accounts/${account.id}?holding=${account.holdings[holding]!.id}`);
+		await open(pathTo(account, `?holding=${name}`));
 
 		const form = await screen.findByRole('form', { name: `Update ${name}` });
 		await waitFor(() => expect(field(focused, form)).toHaveFocus());
@@ -884,204 +694,5 @@ describe('updating a holding', () => {
 		await settle();
 		expect(screen.getByRole('button', { name: 'Update VTI' })).toHaveFocus();
 		expect(backend.sent).toHaveLength(close === 'Save' ? 1 : 0);
-	});
-});
-
-describe('history', () => {
-	/** Dates in a table, in the order they are shown. */
-	const dates = (table: HTMLElement) => textOf(table).match(/(Nov|Dec) \d+/g);
-
-	it('lists who recorded what, newest first, and shows what was just recorded', async () => {
-		const dollar = backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
-		const account = backend.addAccount({ name: 'Brokerage' }, [
-			[dollar, [DEC_15, '10', 'Statement'], [NOV_15, '20', 'Opening balance']],
-			[etf, [DEC_15, '42.1'], ['2026-11-20T12:00:00Z', '40.5', 'First buy']]
-		]);
-		await open(`/accounts/${account.id}`);
-
-		const picker = await findField('Holding');
-		await choose(picker, within(picker).getAllByRole('option').find(isDollar)!.textContent!.trim());
-		await waitFor(async () => expect(await historyTable()).toHaveTextContent('Opening balance'));
-		const table = await historyTable();
-		expect([...new Set(dates(table))]).toEqual(['Dec 15', 'Nov 15']);
-		const newest = rowOf(table, 'Dec 15');
-		expectAmount(textOf(newest), '10');
-		expect(newest).toHaveTextContent('You');
-		expect(newest).toHaveTextContent('Statement');
-
-		await press('Update VTI');
-		const form = await screen.findByRole('form', { name: 'Update VTI' });
-		await type(field('Quantity', form), '45');
-		await press('Save', form);
-
-		await waitFor(async () => {
-			const followed = await historyTable();
-			expect(followed).toHaveTextContent('First buy');
-			expectAmount(textOf(followed), '45');
-			expect([...new Set(dates(followed))]).toEqual(['Dec 24', 'Dec 15', 'Nov 20']);
-		});
-		expect(field('Holding')).toHaveDisplayValue(/VTI|Total Market ETF/);
-	});
-
-	const isDollar = (option: HTMLElement) => /US Dollar|USD/.test(option.textContent ?? '');
-
-	it('follows the holding whose update form was opened', async () => {
-		const dollar = backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
-		const account = backend.addAccount({ name: 'Brokerage' }, [
-			[dollar, [DEC_15, '10', 'Statement']],
-			[etf, [DEC_15, '42.1', 'First buy']]
-		]);
-		await open(`/accounts/${account.id}`);
-		await findField('Holding');
-
-		// Both ways, so that neither can be where the page happens to start.
-		for (const [name, option, note] of [
-			['VTI', /VTI|Total Market ETF/, 'First buy'],
-			['USD', /USD|US Dollar/, 'Statement'],
-			['VTI', /VTI|Total Market ETF/, 'First buy']
-		] as const) {
-			await press(`Update ${name}`);
-			await screen.findByRole('form', { name: `Update ${name}` });
-			await waitFor(() => expect(field('Holding')).toHaveDisplayValue(option));
-			await waitFor(async () => expect(await historyTable()).toHaveTextContent(note));
-		}
-	});
-
-	it('names the bank for a connected account, without a picker for one holding', async () => {
-		const dollar = backend.addDollar();
-		const account = backend.addAccount({ name: 'Everyday', source: 'plaid' }, [
-			[dollar, [DEC_15, '10']]
-		]);
-		await open(`/accounts/${account.id}`);
-
-		await waitFor(async () => {
-			expect(rowOf(await historyTable(), 'Dec 15')).toHaveTextContent('Bank');
-		});
-		expect(rowOf(await historyTable(), 'Dec 15')).not.toHaveTextContent('You');
-		expect(noField('Holding')).toBe(true);
-	});
-
-	it('shows the newest 100 and says so', async () => {
-		const dollar = backend.addDollar();
-		const entries = Array.from({ length: 101 }, (_, index): Entry => [
-			new Date(Date.UTC(2026, 6, 1 + index, 12)).toISOString().replace('.000', ''),
-			String(5000 + index)
-		]);
-		const account = backend.addAccount({ name: 'Everyday' }, [[dollar, ...entries]]);
-		await open(`/accounts/${account.id}`);
-
-		await waitFor(async () => expectAmount(textOf(await historyTable()), '5,100'));
-		const table = await historyTable();
-		expectAmount(textOf(table), '5,001');
-		expect(countAmount(textOf(table), '5,000')).toBe(0);
-		expectAmount(textOutsideTables(), '100');
-	});
-
-	it.each<{ which: string; entries: Entry[]; delete: string; backTo: string }>([
-		{
-			which: 'the current entry',
-			entries: [
-				[NOV_15, '40.5'],
-				[DEC_15, '42.1']
-			],
-			delete: 'Dec 15, 2026',
-			backTo: '40.5'
-		},
-		{
-			which: 'the only entry',
-			entries: [[DEC_15, '42.1']],
-			delete: 'Dec 15, 2026',
-			backTo: '0'
-		}
-	])('asks before deleting $which and says what is left', async (scenario) => {
-		backend.addDollar();
-		const etf = backend.addAsset('Total Market ETF', 'VTI');
-		const account = backend.addAccount({ name: 'Brokerage' }, [[etf, ...scenario.entries]]);
-		const deleted = account.holdings[0]!.snapshots.at(-1)!;
-		await open(`/accounts/${account.id}`);
-		const ask = `Delete entry for ${scenario.delete}`;
-		await screen.findByRole('button', { name: ask });
-		const mentions = () => countAmount(textOf(document.body), scenario.backTo);
-		const before = mentions();
-
-		await press(ask);
-		expect(await screen.findByRole('button', { name: 'Delete entry' })).toBeVisible();
-		expect(mentions()).toBeGreaterThan(before);
-
-		await press('Keep entry');
-		await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep entry' })).toBeNull());
-		expect(mentions()).toBe(before);
-		expect(backend.sent).toEqual([]);
-
-		await press(ask);
-		await press('Delete entry');
-
-		await waitFor(() => expect(screen.queryByRole('button', { name: ask })).toBeNull());
-		expect(backend.sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
-			`DELETE /api/accounts/${account.id}/holdings/${account.holdings[0]!.id}/snapshots/${deleted.id}`
-		]);
-		await waitFor(async () => {
-			expectAmount(textOf(rowOf(await holdingsTable(), 'VTI')), scenario.backTo);
-		});
-		expect(screen.queryByRole('alert')).toBeNull();
-	});
-
-	it('names the quantity of the entry it asks about', async () => {
-		const dollar = backend.addDollar();
-		const account = backend.addAccount({ name: 'Everyday' }, [
-			[dollar, [NOV_15, '40.5'], [DEC_15, '42.1']]
-		]);
-		await open(`/accounts/${account.id}`);
-		await screen.findByRole('button', { name: 'Delete entry for Nov 15, 2026' });
-		const before = countAmount(textOf(document.body), '40.5');
-
-		await press('Delete entry for Nov 15, 2026');
-		await screen.findByRole('button', { name: 'Keep entry' });
-
-		expect(countAmount(textOf(document.body), '40.5')).toBeGreaterThan(before);
-	});
-
-	it('does not say the quantity changes when an older entry is deleted', async () => {
-		const dollar = backend.addDollar();
-		const account = backend.addAccount({ name: 'Everyday' }, [
-			[dollar, ['2026-10-15T12:00:00Z', '38.25'], [NOV_15, '40.5'], [DEC_15, '42.1']]
-		]);
-		await open(`/accounts/${account.id}`);
-		await screen.findByRole('button', { name: 'Delete entry for Nov 15, 2026' });
-		const before = countAmount(textOf(document.body), '38.25');
-
-		await press('Delete entry for Nov 15, 2026');
-		await screen.findByRole('button', { name: 'Keep entry' });
-		expect(countAmount(textOf(document.body), '38.25')).toBe(before);
-		// "goes back to 40.5" would be the entry being deleted.
-		expect(textOf(document.body)).not.toMatch(/\bto (38\.25|40\.5|0)(?!\d|[.,]\d)/);
-
-		await press('Delete entry');
-		await waitFor(() => expect(account.holdings[0]!.snapshots).toHaveLength(2));
-		expect(backend.quantityOf(account, dollar)).toBe('42.1');
-	});
-
-	it('allows nothing else while an entry is being deleted', async () => {
-		const dollar = backend.addDollar();
-		const account = backend.addAccount({ name: 'Everyday' }, [
-			[dollar, [NOV_15, '40.5'], [DEC_15, '42.1']]
-		]);
-		await open(`/accounts/${account.id}`);
-		await press('Delete entry for Dec 15, 2026');
-		const confirm = await screen.findByRole('button', { name: 'Delete entry' });
-		const release = backend.hold('DELETE', /snapshots/);
-		backend.failNext('DELETE', /snapshots/, 'The database is locked');
-		const others = ['Add holding', 'Update USD', 'Delete entry for Nov 15, 2026'];
-
-		await press('Delete entry');
-		await settle();
-		await expectOthers('disabled', confirm, ['Keep entry', ...others]);
-
-		release();
-		await findAlert('The database is locked');
-		await expectOthers('enabled', confirm, others);
-		expect(account.holdings[0]!.snapshots).toHaveLength(2);
 	});
 });
