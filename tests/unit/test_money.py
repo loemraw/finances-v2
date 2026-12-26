@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
-from app.money import canonicalize_quantity, canonicalize_rate
+from app.money import canonicalize_quantity, canonicalize_rate, money_text
 
 
 @pytest.mark.parametrize(
@@ -126,3 +128,17 @@ def test_canonicalize_rate_valid(raw: str, expected: str) -> None:
 def test_canonicalize_rate_rejects_invalid(bad: object) -> None:
     with pytest.raises(ValueError):
         canonicalize_rate(bad)
+
+
+@pytest.mark.parametrize(
+    ("number", "asset", "expected"),
+    [
+        ("-1700", "USD", "\N{MINUS SIGN}$1,700.00"),
+        ("0", "USD", "$0.00"),
+        ("12.345", "EUR", "€12.345"),
+        ("90000", "JPY", "¥90,000"),
+        ("-5", "VTI", "\N{MINUS SIGN}5 VTI"),
+    ],
+)
+def test_money_text(number: str, asset: str, expected: str) -> None:
+    assert money_text(Decimal(number), asset) == expected

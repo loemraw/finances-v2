@@ -5,6 +5,7 @@
 	import { Button, ProgressBar, Table } from '$lib/ui';
 	import { assetName, type Account } from '../accounts/data';
 	import {
+		isIdle,
 		partName,
 		placeName,
 		searchAddress,
@@ -28,11 +29,23 @@
 		openId: string | null;
 		disabled: boolean;
 		onopen: (line: Line) => void;
+		onremove: (line: Line) => void;
 		form: Snippet;
 	}
 
-	let { label, lines, isOver, main, assets, accounts, openId, disabled, onopen, form }: Props =
-		$props();
+	let {
+		label,
+		lines,
+		isOver,
+		main,
+		assets,
+		accounts,
+		openId,
+		disabled,
+		onopen,
+		onremove,
+		form
+	}: Props = $props();
 
 	const hasTargets = $derived(lines.some((line) => line.target !== null));
 
@@ -96,23 +109,29 @@
 	<tbody>
 		{#each lines as line (line.id)}
 			{@const name = placeName(line.id, accounts)}
+			{@const idle = isIdle(line, accounts)}
 			<tr
 				data-line={line.id}
 				data-has-parts={line.parts.length > 0 || openId === line.id ? '' : undefined}
 			>
 				<th scope="row" data-fold="main"
-					><a href={searchAddress(line.query)} data-short={name.length <= 10 ? 'true' : undefined}
-						>{name}</a
-					></th
+					>{#if idle}{name}{:else}<a
+							href={searchAddress(line.query)}
+							data-short={name.length <= 10 ? 'true' : undefined}>{name}</a
+						>{/if}</th
 				>
-				<td class="ui-table__number" data-fold="figure">{@render amount(line.actual)}</td>
+				<td class="ui-table__number" data-fold="figure">
+					{#if !idle}{@render amount(line.actual)}{/if}
+				</td>
 				{#if line.target}
 					{@const { left, value } = line.target}
 					<td class="ui-table__number ui-table__target" data-fold="detail">
-						{@render targetAmount(line.target)}
+						{#if !idle}{@render targetAmount(line.target)}{/if}
 					</td>
 					<td class="ui-table__left" data-fold="detail">
-						{#if left.value !== null && value.value !== null}
+						{#if idle}
+							This is an everyday account now, so nothing counts toward it.
+						{:else if left.value !== null && value.value !== null}
 							{wordsFor(line, left.value)}
 							<ProgressBar
 								label="{name}, compared with its target"
@@ -125,6 +144,13 @@
 				<td class="ui-table__action" data-fold="action">
 					{#if line.target?.by_hand}
 						<span class="ui-table__note">Set in budget.journal</span>
+					{:else if idle}
+						<Button
+							aria-label="Remove target for {name}"
+							data-target={line.id}
+							{disabled}
+							onclick={() => onremove(line)}>Remove target</Button
+						>
 					{:else}
 						<Button
 							aria-label="{line.target ? 'Change target' : 'Set a target'} for {name}"
