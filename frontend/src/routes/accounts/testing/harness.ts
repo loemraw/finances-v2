@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { clearUnsaved } from '../../transactions/unsaved.svelte';
 import { FakeTransactions } from '../../transactions/testing/fake-transactions';
 import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
@@ -107,6 +108,7 @@ beforeEach(() => {
 	loading = false;
 	layouts = new Map();
 	banks = new FakeBanks(backend);
+	clearUnsaved(); // stays from page to page in an open tab, and each test starts a new one
 });
 
 afterEach(async () => {
