@@ -7,6 +7,12 @@ from decimal import Context, Decimal, InvalidOperation
 MAX_DECIMAL_RAW_LENGTH = 80
 MAX_DECIMAL_FRACTIONAL_DIGITS = 18
 MAX_DECIMAL_TOTAL_DIGITS = 38
+# How the pages write money in these. Anything else has its name after the number.
+_SYMBOLS = {
+    **{"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "CNY": "CN¥", "KRW": "₩"},
+    **{"CAD": "CA$", "AUD": "A$", "NZD": "NZ$", "HKD": "HK$", "MXN": "MX$", "BRL": "R$"},
+}
+_WITHOUT_CENTS = {"JPY", "KRW"}
 _EXACT = Context(prec=1000)  # Python's own rounds to 28 digits.
 
 
@@ -121,3 +127,11 @@ def grouped(number: Decimal, decimals: int) -> str:
     fraction = fraction.ljust(decimals, "0")
     sign = "-" if whole.startswith("-") else ""
     return f"{sign}{int(whole.lstrip('-')):,}" + (f".{fraction}" if fraction else "")
+
+
+def money_text(number: Decimal, asset: str) -> str:
+    """For people, as on the pages: $1,700.00, or 5 VTI. No digit is lost."""
+    symbol = _SYMBOLS.get(asset)
+    text = grouped(number.copy_abs(), 0 if symbol is None or asset in _WITHOUT_CENTS else 2)
+    sign = "\N{MINUS SIGN}" if number < 0 else ""
+    return f"{sign}{text} {asset}" if symbol is None else f"{sign}{symbol}{text}"

@@ -1,11 +1,15 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
-	import { formatMoney, formatMonth } from '$lib/format';
-	import { Button } from '$lib/ui';
+	import { formatMoney, formatMonth, formatMonthName } from '$lib/format';
+	import { Button, focusLost, Notice, SavingNote, showErrors } from '$lib/ui';
+	import SaveFailure from '../transactions/SaveFailure.svelte';
 	import SaveOutcome from '../transactions/SaveOutcome.svelte';
 	import { show, type Outcome } from '../transactions/shown';
 	import {
+		addUp,
+		isIdle,
 		loadBudgetPage,
+		placeName,
 		searchAddress,
 		size,
 		thisMonth,
@@ -58,11 +62,16 @@
 	const others = $derived(budget.lines.filter((line) => line.target === null));
 	/** What the open form is about, unless that's chosen there or the month doesn't list it any more. */
 	const openLine = $derived(budget.lines.find((line) => line.id === draft?.line) ?? null);
-	/** What there's no target for yet. What someone has chosen stays, whatever is saved meanwhile. */
+	/**
+	 * What can get a target: nothing that has one, or that's in or around something that does. What
+	 * someone has chosen stays, whatever is saved meanwhile.
+	 */
 	const targetable = $derived.by(() => {
 		const chosen = draft?.place;
 		const places = budget.targetable.filter(
-			(place) => place === chosen || !withTarget.some((line) => line.id === place)
+			(place) =>
+				place === chosen ||
+				!withTarget.some((line) => !isIdle(line, loaded.accounts) && addUp(line.id, place))
 		);
 		return chosen && !places.includes(chosen) ? [...places, chosen] : places;
 	});
@@ -88,6 +97,24 @@
 			draft = new TargetDraft(line);
 		}
 		await focusOn('form :is(select, input)');
+	}
+
+	/** Remove a target toward which nothing counts any more. */
+	async function remove(line: Line) {
+		done = null;
+		draft = draft?.line === line.id ? draft : new TargetDraft(line);
+		const monthName = formatMonthName(budget.month);
+		await draft.send(budget.month, null, {
+			name: placeName(line.id, loaded.accounts),
+			amount: '',
+			months: line.target?.only_month ? `only in ${monthName}` : `from ${monthName} on`
+		});
+		// A button that can't be pressed loses the focus.
+		const find = () => body?.querySelector<HTMLElement>(`[data-target="${CSS.escape(line.id)}"]`);
+		await focusLost(find);
+		if (draft?.failed) {
+			showErrors(find()?.closest('tbody'));
+		}
 	}
 
 	/** Close the form and return to the button that opened it. */
@@ -128,6 +155,9 @@
 		await tick();
 		if (from && !from.element.isConnected && document.activeElement === document.body) {
 			returnTo(from);
+		} else if (isStale && from?.element.matches(':disabled')) {
+			// It can't be pressed until the page has loaded.
+			result?.querySelector('button')?.focus();
 		}
 	}
 
@@ -231,9 +261,18 @@
 		openId={draft?.line ?? null}
 		disabled={busy || isStale}
 		onopen={open}
+		onremove={remove}
 	>
 		{#snippet form()}
-			{#if draft}{@render targetForm(draft)}{/if}
+			{#if draft && openLine && isIdle(openLine, loaded.accounts)}
+				<!-- There's nothing to fill in. -->
+				{#if draft.failed}
+					<Notice tone="error"><SaveFailure {...draft.failed} /></Notice>
+				{/if}
+				<SavingNote saving={draft.running !== null} />
+			{:else if draft}
+				{@render targetForm(draft)}
+			{/if}
 		{/snippet}
 	</LinesTable>
 {/snippet}
@@ -256,7 +295,7 @@
 					Your everyday accounts also changed in a way that nothing explains.
 				{:else}
 					Your everyday accounts also {value.startsWith('-') ? 'lost' : 'gained'}
-					{formatMoney(size(value), loaded.main)} that nothing explains.
+					<span class="ui-amount">{formatMoney(size(value), loaded.main)}</span> that nothing explains.
 				{/if}
 				<MissingPrices {missing} assets={loaded.assets} />
 				<a href={searchAddress(budget.unexplained_query)}>See what changed</a>
@@ -271,7 +310,9 @@
 				{#if value === null || value === '0'}
 					There's more that
 				{:else}
-					{formatMoney(size(value), loaded.main)} that {value.startsWith('-')
+					<span class="ui-amount">{formatMoney(size(value), loaded.main)}</span> that {value.startsWith(
+						'-'
+					)
 						? 'went out'
 						: 'came in'}
 				{/if}
@@ -285,7 +326,7 @@
 	<section class="ui-budget" aria-labelledby="{id}-targets">
 		<div class="ui-section__header">
 			<h3 id="{id}-targets" class="ui-section__title">Targets</h3>
-			{#if budget.targetable.length > 0}
+			{#if targetable.length > 0}
 				<div>
 					<Button
 						data-add-target

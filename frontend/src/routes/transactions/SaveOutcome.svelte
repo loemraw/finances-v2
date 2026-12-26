@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { searchAddress } from '$lib/navigation';
-	import { Button, Notice } from '$lib/ui';
+	import { Button, Notice, Words } from '$lib/ui';
 	import type { Outcome } from './shown';
 
 	interface Props {
@@ -23,15 +23,17 @@
 		<Notice tone="status" announced>
 			<div class="ui-stack ui-stack--sm">
 				<p>
-					{#if stale.text}{stale.text}. But the{:else}The{/if} page couldn't refresh. What's shown is
-					from before.
+					{#if stale.text}<Words text={stale.text} />. But the{:else}The{/if} page couldn't refresh. What's
+					shown is from before.
 				</p>
 				<div><Button {disabled} onclick={onretry}>Try again</Button></div>
 			</div>
 		</Notice>
 	{:else if done}
 		<Notice tone="status" announced>
-			{done.text}{#if done.canUndo}. You can undo it on the <a href="/history">History</a> page.{/if}
+			<Words text={done.text} />{#if done.canUndo}. You can undo it on the <a href="/history"
+					>History</a
+				> page.{/if}
 			{#if done.search}<a class="ui-inline-link" href={searchAddress(done.search)}>Show it</a>{/if}
 		</Notice>
 	{/if}

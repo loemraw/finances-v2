@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { searchAddress } from '$lib/navigation';
-	import { Button, Notice, Table } from '$lib/ui';
+	import { Button, Notice, Table, Words } from '$lib/ui';
 	import {
 		amountSearch,
 		groupCategories,
@@ -232,7 +232,7 @@
 	{/if}
 
 	{#if markError}
-		<div class="ui-section"><Notice tone="error">{markError}</Notice></div>
+		<div class="ui-section"><Notice tone="error"><Words text={markError} /></Notice></div>
 	{/if}
 
 	{#if isEmpty}
@@ -283,7 +283,7 @@
 			</tbody>
 		</Table>
 		{#if olderError}
-			<Notice tone="error">{olderError}</Notice>
+			<Notice tone="error"><Words text={olderError} /></Notice>
 		{/if}
 		{#if list.next !== null}
 			<div class="ui-table-footer" data-older>

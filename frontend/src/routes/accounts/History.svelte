@@ -151,7 +151,12 @@
 	</div>
 	{@render notice()}
 	{#if history.problem !== null}
-		<LoadProblem reason={history.problem} disabled={busy} onretry={() => onchoose(asset)} />
+		<LoadProblem
+			reason={history.problem}
+			disabled={busy}
+			onretry={() => onchoose(asset)}
+			findLoaded={() => section?.querySelector('h2')}
+		/>
 	{:else if entries === null}
 		<p>The history couldn't be loaded.</p>
 	{:else if entries.length === 0}
@@ -203,13 +208,14 @@
 									data-confirm
 								>
 									<p id="confirm-{entry.id}">
-										Delete the entry of {formatQuantity(entry.balance, history.asset)}
-										{history.asset} for {date}?
+										Delete the entry of <span class="ui-amount"
+											>{formatQuantity(entry.balance, history.asset)} {history.asset}</span
+										>
+										for {date}?
 										{#if index === 0}
-											It is the current quantity, which goes back to {formatQuantity(
-												entries[1]?.balance ?? '0',
-												history.asset
-											)}.
+											It is the current quantity, which goes back to <span class="ui-amount"
+												>{formatQuantity(entries[1]?.balance ?? '0', history.asset)}</span
+											>.
 										{/if}
 									</p>
 									{#if deleteError}

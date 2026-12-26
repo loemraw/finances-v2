@@ -33,11 +33,17 @@ export type BudgetPage =
 	| Ready<BudgetData>
 	| { state: 'no-main'; problem: string | null }
 	| { state: 'no-everyday'; problem: string | null }
-	| Failed;
+	| (Failed & {
+			/** The address has something else than a month, so trying again is no use. */
+			isNoMonth?: boolean;
+	  });
 
-export function loadBudgetPage(month: string | null, fetch?: Fetch): Promise<BudgetPage> {
+/** The months that the backend has figures for. */
+const MONTH = /^[1-8]\d{3}-(0[1-9]|1[0-2])$/;
+
+export async function loadBudgetPage(month: string | null, fetch?: Fetch): Promise<BudgetPage> {
 	const askedAt = performance.now();
-	return withBook<BudgetPage>(fetch, async (loading) => {
+	const page = await withBook<BudgetPage>(fetch, async (loading) => {
 		// The backend refuses to give a budget without a main asset, so that is known first.
 		const budget = loading.then(({ main }) => (main === null ? null : loadBudget(month, fetch)));
 		const [{ main, assets, problem }, { accounts }, loaded] = await Promise.all([
@@ -53,6 +59,9 @@ export function loadBudgetPage(month: string | null, fetch?: Fetch): Promise<Bud
 		}
 		return { state: 'ready', problem, budget: loaded, main, assets, accounts, askedAt };
 	});
+	return page.state === 'failed' && month !== null && !MONTH.test(month)
+		? { ...page, isNoMonth: true }
+		: page;
 }
 
 /** The month today is in, as "2026-12". */
@@ -83,6 +92,16 @@ export function isCategory(id: string): boolean {
 
 function isIncome(id: string): boolean {
 	return /^income:/i.test(id);
+}
+
+/** Whether it's for an account that has become an everyday one, so nothing counts toward it. */
+export function isIdle(line: Line, accounts: Account[]): boolean {
+	return accounts.some((account) => account.id === line.id && account.everyday);
+}
+
+/** Whether a target for one of them would also count in the other's. The backend refuses that. */
+export function addUp(one: string, other: string): boolean {
+	return one === other || one.startsWith(`${other}:`) || other.startsWith(`${one}:`);
 }
 
 /** What people call a line: "Food: Groceries" for a category, and otherwise the account's name. */

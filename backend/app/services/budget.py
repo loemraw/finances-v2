@@ -29,7 +29,7 @@ from ..books import (
     rows,
     table,
 )
-from ..money import difference, plain
+from ..money import difference, money_text, plain
 from ..schemas import AmountOut, BudgetOut, LineOut, PartOut, TargetIn, TargetOut, TotalOut
 from ..validation import MONTH_RE
 from .errors import ConflictError, DomainValidationError
@@ -132,9 +132,17 @@ class _Month:
         self._main = main
         names = books.names()
         self._places = Places(names.accounts, books.accounts())
-        self._rules = [
-            rule for rule in books.rules() if isinstance(rule, MonthlyRule) and month in rule.months
-        ]
+        rules = [rule for rule in books.rules() if month in rule.months]
+        self._rules = [rule for rule in rules if isinstance(rule, MonthlyRule)]
+        # Everyday accounts with a target from before they were one. In a rule together with a place
+        # they're only the other side of its target.
+        self._former = {
+            name
+            for names in map(_accounts_of, rules)
+            if not any(map(self._places.is_place, names))
+            for name in names
+            if name in self._places.everyday
+        }
         self._start, self._end = _first_day(month), _first_day(month + 1)
         # Later transactions don't count yet.
         self._is_over = self._end <= str(today)
@@ -180,9 +188,15 @@ class _Month:
         for name in happened:
             members.setdefault(self._places.line_of(name, targets), []).append(name)
 
+        # Nothing counts toward these any more.
+        idle = self._former & {*amounts, *(rule.account for rule in self._rules)}
+
         ins = [name for name, found in happened.items() if self._sign(found) > 0]
         outs = [name for name in happened if name not in ins]
         money_in, money_out, *sums = self._add_up(happened, [ins, outs, *members.values()])
+        members |= {name: [] for name in idle}
+        sums += [{} for _ in idle]
+        targets |= idle
         lines = []
         for (name, parts), actual in zip(members.items(), sums, strict=True):
             meant = (values.get(name) or amounts.get(name, {})) if name in targets else None
@@ -195,7 +209,7 @@ class _Month:
                 if name in targets
                 else None,
                 parts=[] if parts in ([], [name]) else self._parts(parts, happened),
-                query=self._query(name, targets),
+                query=self._query(name, targets - idle),
             )
             size = self._size(actual if meant is None else meant)
             lines.append(((meant is None, direction == "in", *size, name), line))
@@ -392,7 +406,7 @@ def set_target(books: Books, body: TargetIn) -> None:
         draft.message = (
             f"Remove the target for {title} {when}"
             if body.amount is None
-            else f"Set the target for {title} to {body.amount} {asset} {when}"
+            else f"Set the target for {title} to {money_text(Decimal(body.amount), asset)} {when}"
         )
         _change_and_confirm(draft, places, rules, body.id, months, target)
 

@@ -1,13 +1,29 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { formatMonth } from '$lib/format';
 	import { reload } from '$lib/moves';
-	import { LinkButton, LoadProblem, PageHeader } from '$lib/ui';
+	import { focusLost, LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import BudgetMonth from './BudgetMonth.svelte';
 	import { monthAddress, monthAfter, thisMonth } from './data';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
+
+	let shown = untrack(() => data);
+
+	// What someone pressed can be gone in another month, such as "This month" itself.
+	$effect(() => {
+		if (data !== shown) {
+			shown = data;
+			void focusLost(
+				() =>
+					document.querySelector<HTMLElement>('[data-month]') ??
+					document.querySelector<HTMLElement>('[data-retry]') ??
+					document.querySelector('h1')
+			);
+		}
+	});
 </script>
 
 <PageHeader title="Budgets" />
@@ -15,7 +31,14 @@
 <BooksProblem problem={data.problem} />
 
 {#if data.state === 'failed'}
-	{#if data.reason !== data.problem}
+	{#if data.isNoMonth}
+		<Notice tone="error">
+			<div class="ui-stack ui-stack--sm">
+				<Reason reason={data.reason} />
+				<div><LinkButton href="/budgets">This month</LinkButton></div>
+			</div>
+		</Notice>
+	{:else if data.reason !== data.problem}
 		<LoadProblem reason={data.reason} onretry={reload} />
 	{/if}
 {:else if data.state === 'no-main'}

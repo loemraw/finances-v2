@@ -14,6 +14,7 @@ import {
 	textOf,
 	textOutsideTables
 } from '../accounts/testing/harness';
+import { click } from '../transactions/testing/helpers';
 import {
 	addMonth,
 	BROKERAGE,
@@ -250,6 +251,41 @@ describe('going through the months', () => {
 
 		expectFigures('$0.00', '$0.00', '$0.00');
 		expect(screen.getByRole('button', { name: 'Add a target' })).toBeEnabled();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('keeps the focus on the page after "This month", which is gone then', async () => {
+		addMonth();
+		await openBudget('/budgets?month=2026-11', 'November 2026');
+		await pick('This month');
+		await screen.findByRole('heading', { level: 2, name: 'December 2026' });
+
+		expect(screen.queryByRole('link', { name: 'This month' })).toBeNull();
+		expect(document.activeElement).not.toBe(document.body);
+	});
+
+	it('keeps the focus on the page after "Try again" loads the month', async () => {
+		addMonth();
+		const stop = backend.failAll('GET', /\/budget/, 'The disk is full');
+		await open('/budgets');
+		await findAlert('The disk is full');
+		stop();
+		await click(screen.getByRole('button', { name: 'Try again' }));
+		await screen.findByRole('heading', { level: 2, name: 'December 2026' });
+		await settle();
+
+		expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+		expect(document.activeElement).not.toBe(document.body);
+	});
+
+	it.each(['2026-13', 'December'])('offers this month instead of %s', async (month) => {
+		addMonth();
+		await open(`/budgets?month=${month}`);
+		await findAlert(`${month} is not a month`);
+		await pick('This month');
+
+		await screen.findByRole('heading', { level: 2, name: 'December 2026' });
+		expectFigures('$5,220.00', '−$2,380.00', '$2,840.00');
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
