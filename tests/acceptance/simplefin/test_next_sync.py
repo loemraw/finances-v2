@@ -29,14 +29,17 @@ def test_only_what_is_new(bank: Bank) -> None:
     # What the opening balances have already. The next sync asks for these days again.
     old = [moved("0", day(-7), "-99.00", "Too old"), moved("00", day(-6), "7", "Old")]
     first = moved("1", day(-5), "-10.00", "Kiosk")
+    bus = moved("7", day(-3), "-3.00", "Bus")
     other = moved("1", day(-4), "-20.00", "Cinema")
     bank.reports(
-        account("Checking", "100.00", *old, first), account("Card", "-20.00", other)
+        account("Checking", "100.00", *old, first, bus),
+        account("Card", "-20.00", other),
     )
     bank.start("Checking", "Card", since=-5)
     came_first = [
         seen(day(-5), "Kiosk", "-10", CHECKING, SPENT),
         seen(day(-4), "Cinema", "-20", CARD, SPENT),
+        seen(day(-3), "Bus", "-3", CHECKING, SPENT),
     ]
     assert bank.listed() == came_first
 
@@ -46,13 +49,19 @@ def test_only_what_is_new(bank: Bank) -> None:
     assert (answer["added"], answer["moves"], answer["balances"]) == (0, 0, 0)
     assert (bank.books.files(), bank.books.head()) == before
 
-    # New ones have ids that the other account has. One is late, but not too old.
+    # One is late, but not too old. Another has the id of one the other account had before.
     late = moved("2", day(-5), "-1.00", "Late")
     bank.reports(
         account(
-            "Checking", "104.00", *old, first, late, moved("3", day(-1), "5", "Gift")
+            "Checking",
+            "104.00",
+            *old,
+            first,
+            bus,
+            late,
+            moved("3", day(-1), "5", "Gift"),
         ),
-        account("Card", "-22.00", other, moved("2", day(-1), "-2.00", "Tea")),
+        account("Card", "-22.00", other, moved("7", day(-1), "-2.00", "Tea")),
     )
     changes = bank.app.changes()
     answer = bank.sync()

@@ -14,7 +14,6 @@ from .bank import (
     EARNED,
     SAVINGS,
     SPENT,
-    UNEXPLAINED,
     Bank,
     account,
     in_order,
@@ -81,7 +80,7 @@ def test_in_two_syncs(bank: Bank) -> None:
     assert balances[CHECKING] == {"USD": Decimal(300)}
     assert balances[CARD] == {"USD": Decimal(-10)}
     assert balances[BROKERAGE] == {"USD": Decimal(1500)}
-    assert UNEXPLAINED not in balances and SPENT not in balances
+    assert SPENT not in balances
     assert bank.sync()["moves"] == 0
 
 
@@ -171,24 +170,25 @@ def test_one_that_someone_changed_is_left_alone(bank: Bank) -> None:
 
 def test_taking_one_apart(bank: Bank) -> None:
     day = bank.day
-    bank.reports(
-        account(
-            "Checking",
-            "500.00",
-            moved("1", day(-5), "-200.00", "Landlord", description="TRANSFER 88"),
-            moved("2", day(-1), "-3.00", "Kiosk"),
-        ),
-        account("Card", "-10.00", moved("1", day(-3), "200.00", "Refund")),
-    )
+    checking = [
+        moved("1", day(-5), "-200.00", "Landlord", description="TRANSFER 88"),
+        moved("2", day(-2), "-3.00", "Kiosk"),
+    ]
+    card = account("Card", "-10.00", moved("1", day(-3), "200.00", "Refund"))
+    bank.reports(account("Checking", "500.00", *checking), card)
     bank.start("Checking", "Card")
-    [move, kiosk] = bank.listed()
+    # A move that someone entered isn't one that was recognized.
+    bank.write(entries=f"{day(-6)} * Mine\n    {CHECKING}  -50 USD\n    {CARD}\n")
+    [mine, move, kiosk] = bank.listed()
     balances = bank.books.balance(CHECKING), bank.books.balance(CARD)
     before = bank.app.changes()
 
-    path = f"/api/transactions/{bank.entry(move.text)['id']}/apart"
-    bank.app.without_content("POST", path, {})
+    found = bank.entry(move.text)
+    assert found["recognized_move"] is True
+    bank.app.without_content("POST", f"/api/transactions/{found['id']}/apart", {})
 
     apart = [
+        mine,
         seen(day(-5), "Landlord | TRANSFER 88", "-200", CHECKING, SPENT),
         seen(day(-3), "Refund", "200", CARD, EARNED),
         kiosk,
@@ -197,9 +197,14 @@ def test_taking_one_apart(bank: Bank) -> None:
     assert (bank.books.balance(CHECKING), bank.books.balance(CARD)) == balances
     assert bank.app.gained(before) == 1
 
-    # They stay two, and neither is a move that could be taken apart.
-    assert bank.sync()["moves"] == 0
-    assert bank.listed() == apart
+    # They stay two, also when a sync looks for moves again.
+    tea = moved("3", day(-1), "-1.00", "Tea")
+    bank.reports(account("Checking", "499.00", *checking, tea), card)
+    answer = bank.sync()
+    assert (answer["added"], answer["moves"]) == (1, 0)
+    assert bank.listed() == [*apart, seen(day(-1), "Tea", "-1", CHECKING, SPENT)]
     for entry in apart:
-        path = f"/api/transactions/{bank.entry(entry.text)['id']}/apart"
+        found = bank.entry(entry.text)
+        assert found["recognized_move"] is False
+        path = f"/api/transactions/{found['id']}/apart"
         bank.app.refused("POST", path, {}, status=409)

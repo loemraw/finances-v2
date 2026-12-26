@@ -234,7 +234,10 @@ def kept(stack: LiveStack, given: dict[str, str]) -> set[str]:
     for path in stack.connections.rglob("*"):
         if path.is_file():
             assert path.stat().st_mode & 0o077 == 0, f"others can read {path}"
-            for locked in re.findall(rb"gAAAAA[\w=-]+", path.read_bytes()):
+            content = path.read_bytes()
+            for each in (*given, *given.values()):
+                assert each.encode() not in content, f"{path} has it in plain text"
+            for locked in re.findall(rb"gAAAAA[\w=-]+", content):
                 opened = key.decrypt(locked).decode()
                 found |= {each for each in given.values() if each in opened}
     return found
