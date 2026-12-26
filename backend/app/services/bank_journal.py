@@ -27,6 +27,8 @@ from .errors import ConflictError
 FILE = "bank.journal"
 # How long it may take, if the bank doesn't say when something happened.
 MOST_DAYS_TO_POST = timedelta(days=5)
+# How long after the first day a transfer may still turn up that's there from the day before.
+FIRST_DAYS = timedelta(days=3)
 _COMMENT = "; "
 
 type _Line = dict[str, Any]
@@ -47,7 +49,7 @@ class Progress:
     def may_have(self, sent: BankTransaction) -> bool:
         """Whether it may be in the books from the day it happened, though the bank is new."""
         if sent.is_day_known:
-            return self.continues and sent.day < self.since
+            return self.continues and sent.day < self.since + FIRST_DAYS
         return self.continues and sent.posted < self.since + MOST_DAYS_TO_POST
 
 
