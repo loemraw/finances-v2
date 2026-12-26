@@ -507,15 +507,29 @@ def test_one_line_for_a_mortgage(app: App, books: Folder) -> None:
 def test_an_account_with_a_target_is_not_shown_under_a_category(
     app: App, books: Folder
 ) -> None:
-    books.fill(accounts=ACCOUNTS, entries=PAYMENTS)
+    this_month = books.day()[:7]
+    last_month, _, next_month = months(this_month, 3, before=1)
+    december = f"2024-12-02 Paid extra\n    {LOAN}  50 USD\n    {CHECKING}\n"
+    books.fill(accounts=ACCOUNTS, entries=f"{PAYMENTS}\n{december}")
     under = {"budget_under": MORTGAGE}
 
-    put(app, LOAN, "2025-01", "-600", only=True)
-    app.refused("PATCH", "/api/account", under, status=409, id=LOAN)
+    # Refused with a target this month or later, also one that began long ago.
+    for month, only in ((this_month, True), (next_month, True), ("2024-11", False)):
+        put(app, LOAN, month, "-600", only=only)
+        app.refused("PATCH", "/api/account", under, status=409, id=LOAN)
+        put(app, LOAN, month, None, only=only)
 
-    put(app, LOAN, "2025-01", None, only=True)
+    # One that's over is no reason to refuse.
+    put(app, LOAN, "2024-11", "-600", only=True)
+    put(app, LOAN, last_month, "-600", only=True)
     app.send("PATCH", "/api/account", under, id=LOAN)
-    assert set(actuals(read(app, "2024-11"))) == {MORTGAGE, SIMILAR}
+
+    # Its month still shows it on a line of its own. The others show it under the category.
+    line = lines_of(read(app, "2024-11"))[LOAN]
+    assert value(line["actual"]) == usd("-599.60")
+    assert target(line) == ("USD", Decimal(-600), True, False)
+    [line] = read(app, "2024-12")["lines"]
+    assert (line["id"], parts(line)) == (MORTGAGE, {LOAN: usd("-50")})
 
 
 def test_a_category_that_is_only_a_level(app: App, books: Folder) -> None:

@@ -22,8 +22,9 @@ Line = dict[str, Any]
 Value = tuple[Decimal | None, list[str]]
 
 
-def months(first: str, count: int) -> list[str]:
-    start = int(first[:4]) * 12 + int(first[5:]) - 1
+def months(month: str, count: int, *, before: int = 0) -> list[str]:
+    """This one and the ones after it, or from some months before it."""
+    start = int(month[:4]) * 12 + int(month[5:]) - 1 - before
     return [f"{n // 12}-{n % 12 + 1:02}" for n in range(start, start + count)]
 
 
