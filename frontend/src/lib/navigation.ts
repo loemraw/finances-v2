@@ -25,10 +25,32 @@ export function searchAddress(q: string): string {
 	return q ? `/transactions?${new URLSearchParams({ q })}` : '/transactions';
 }
 
-/** The search for everything in an account, its lots included, but not in others under it. */
-export function accountSearch(id: string): string {
-	const name = id.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&').replaceAll('"', '.');
-	return `acct:"^${name}(:[{]|$)"`;
+/** The form for a new transaction, which goes back to the search it was opened from. */
+export function addAddress(q: string): string {
+	return q ? `/transactions/new?${new URLSearchParams({ q })}` : '/transactions/new';
+}
+
+/** A name as a pattern for hledger. A double quote can't be written, so any character fits there. */
+function literally(name: string): string {
+	return name.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&').replaceAll('"', '.');
+}
+
+function term(prefix: string, pattern: string): string {
+	return /^[\w:-]+$/.test(pattern) ? `${prefix}:${pattern}` : `${prefix}:"${pattern}"`;
+}
+
+/**
+ * The search for everything in an account, its lots included, but not in others whose name goes on
+ * after it or has it as a part. The name alone does if there are none among `ids`.
+ */
+export function accountSearch(id: string, ids: string[]): string {
+	const isPart = (other: string) => other !== id && other.toLowerCase().includes(id.toLowerCase());
+	return ids.some(isPart) ? `acct:"^${literally(id)}(:[{]|$)"` : term('acct', literally(id));
+}
+
+/** The search for one transaction, by what someone knows about it. */
+export function transactionSearch({ date, payee }: { date: string; payee: string }): string {
+	return `date:${date} ${term('desc', literally(payee))}`;
 }
 
 /** The address one level up, or null for a main section. */

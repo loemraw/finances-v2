@@ -54,8 +54,17 @@ interface Stored {
 	text: string;
 }
 
-/** What hledger says about a search with a date that isn't one. */
-export const BAD_DATE = 'hledger: Error: This query is invalid: date:nonsense. Expected a date.';
+/** What hledger 2 says about the search `date:nonsense`. */
+export const BAD_DATE = 'hledger: Error: "date:nonsense" gave a date parse error ()';
+/** And about `expr:(a`, pointing at a place in it. */
+export const BAD_EXPRESSION = [
+	'hledger: Error: failed to parse query:1:3:',
+	'  |',
+	'1 | (a',
+	'  |   ^',
+	'unexpected end of input',
+	`expecting "and", "or", or ')'`
+].join('\n');
 /** What hledger says about a text that doesn't add up. */
 export const NO_MOVE = "This isn't a move that a sync made out of two transactions.";
 export const UNBALANCED = 'This transaction is unbalanced.';
@@ -250,10 +259,25 @@ export class FakeTransactions {
 		const has = (texts: string[]) =>
 			texts.some((said) => said.toLowerCase().includes(words.toLowerCase()));
 		if (prefix === undefined) return has([description, ...accounts]);
-		if (prefix === 'acct') return has(accounts);
-		if (prefix === 'desc') return has([description]);
+		const matches = (texts: string[]) => texts.some((said) => new RegExp(words, 'i').test(said));
+		if (prefix === 'acct') return matches(accounts);
+		if (prefix === 'desc') return matches([description]);
+		if (prefix === 'payee') return matches([payee]);
+		if (prefix === 'tag' && words.startsWith('id=')) {
+			return new RegExp(words.slice(3)).test(transaction.id);
+		}
+		if (prefix === 'date' && /^\d{4}-\d\d-\d\d$/.test(words)) return transaction.date === words;
+		const [, sign, size] = /^(<=|>=|[<>=]?)(\d+(?:\.\d+)?)$/.exec(words) ?? [];
+		if (prefix === 'amt' && size !== undefined) {
+			return postings.some(({ amount }) => {
+				const difference = parseDecimal(amount.quantity.replace('-', '')) - parseDecimal(size);
+				if (difference === 0n) return sign !== '<' && sign !== '>';
+				return Boolean(sign?.startsWith(difference > 0n ? '>' : '<'));
+			});
+		}
 		if (prefix === 'status' && words === '!') return review === 'to_review';
 		if (term === 'date:nonsense') throw new Refusal(422, BAD_DATE);
+		if (term === 'expr:(a') throw new Refusal(422, BAD_EXPRESSION);
 		this.backend.mistakes.push(`the fake backend doesn't know the search "${term}"`);
 		return false;
 	}

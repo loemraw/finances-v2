@@ -1,6 +1,6 @@
 /** Stand-ins for the two SvelteKit modules the app uses: `$app/state` and `$app/navigation`. */
 
-import { tick, type Component } from 'svelte';
+import { onMount, tick, type Component } from 'svelte';
 import { SvelteURL } from 'svelte/reactivity';
 
 const ORIGIN = 'http://localhost:3000';
@@ -63,6 +63,8 @@ class FakePage {
 	status = $state.raw(200);
 	error = $state.raw<{ message: string } | null>(null);
 	data = $state.raw<Record<string, unknown>>({});
+	/** What `goto` was given to keep with the address. */
+	state = $state.raw<object>({});
 }
 
 export const page = new FakePage();
@@ -140,7 +142,8 @@ export const navigating = new FakeNavigating();
  * The harness knows how.
  */
 export const move = {
-	within: async (path: string): Promise<void> => visit(path),
+	within: (path: string, keepFocus = false): Promise<void> =>
+		Promise.reject(new Error(`Nothing can show ${path} yet, keeping the focus: ${keepFocus}`)),
 	reload: async (path: string): Promise<Record<string, unknown>> => ({ path })
 };
 
@@ -167,6 +170,8 @@ export function visit(path: string, data: Record<string, unknown> = {}): void {
 	page.status = 200;
 	page.error = null;
 	page.data = data;
+	page.state = asked?.path === normal(page.url) ? asked.state : {};
+	asked = null;
 }
 
 /** As when the address belongs to no page, and the error page is shown for it. */
@@ -179,11 +184,47 @@ export function visitNowhere(path: string): void {
 }
 
 /** Like the real one, a page never sees the address of another page: it is replaced first. */
-export async function goto(target: string | URL): Promise<void> {
+export async function goto(target: string | URL, options: GotoOptions = {}): Promise<void> {
 	const url = new SvelteURL(target, page.url);
 	destinations.push(normal(url));
 	begin();
-	if (routeOf(url).id === routeOf(page.url).id) await move.within(url.pathname + url.search);
+	asked = { path: normal(url), state: options.state ?? {} };
+	if (routeOf(url).id === routeOf(page.url).id) {
+		await move.within(url.pathname + url.search, options.keepFocus);
+	}
+}
+
+interface GotoOptions {
+	keepFocus?: boolean;
+	state?: object;
+}
+
+/** Where `goto` was last asked to go, with what it was given to keep. */
+let asked: { path: string; state: object } | null = null;
+
+let callbacks: (() => void)[] = [];
+
+/** Calls back whenever the app has arrived somewhere, also where the component came from. */
+export function afterNavigate(callback: () => void): void {
+	onMount(() => {
+		callbacks.push(callback);
+		return () => {
+			callbacks = callbacks.filter((other) => other !== callback);
+		};
+	});
+}
+
+/**
+ * What SvelteKit does once a page is shown. The focus goes back to the top, unless the page has
+ * moved it by then or has a field with `autofocus`.
+ */
+export function arrived(focused: Element | null, keepFocus: boolean): void {
+	if (!keepFocus && document.activeElement === focused && focused instanceof HTMLElement) {
+		const field = document.querySelector<HTMLElement>('[autofocus]');
+		if (field) field.focus();
+		else focused.blur();
+	}
+	for (const callback of callbacks) callback();
 }
 
 /** Runs `load` again for the address the app is at, and gives the page what it returns. */

@@ -10,7 +10,7 @@
 		formatQuantity,
 		formatRecentDate
 	} from '$lib/format';
-	import { accountAddress, accountSearch, searchAddress } from '$lib/navigation';
+	import { accountAddress, searchAddress } from '$lib/navigation';
 	import { Button, Figure, LinkButton, Notice, PageHeader, Reason, Table } from '$lib/ui';
 	import AddHoldingForm from './AddHoldingForm.svelte';
 	import {
@@ -362,7 +362,7 @@
 <div bind:this={body}>
 	<PageHeader title={account.name} lead={[account.bank, account.last4].filter(Boolean).join(' ')}>
 		{#snippet actions()}
-			<LinkButton href={searchAddress(accountSearch(account.id))}>All activity</LinkButton>
+			<LinkButton href={searchAddress(loaded.search)}>All activity</LinkButton>
 			{#if !isArchived}
 				<Button
 					data-add-holding

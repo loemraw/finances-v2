@@ -1,20 +1,13 @@
 <script lang="ts">
+	import CodeBlock from './CodeBlock.svelte';
+
 	/** Why something failed: a sentence, or hledger's message with its own lines. */
 	let { reason }: { reason: string } = $props();
-
-	let block: HTMLElement | undefined = $state();
-
-	$effect(() => {
-		// Not every browser lets the keyboard reach something only because it scrolls.
-		if (block) {
-			block.tabIndex = 0;
-		}
-	});
 </script>
 
 {#if reason.includes('\n')}
-	<!-- hledger marks places in the lines above, so they never wrap. This scrolls sideways. -->
-	<pre class="ui-code" role="group" aria-label="hledger's message" bind:this={block}>{reason}</pre>
+	<!-- It marks places in the lines above, so those never wrap. -->
+	<CodeBlock text={reason} label="hledger's message" />
 {:else}
 	<p>{reason}</p>
 {/if}
