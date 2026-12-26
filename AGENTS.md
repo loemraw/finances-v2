@@ -33,7 +33,7 @@ Dev and explore keep separate state directories under `.local/`. Acceptance test
 
 Frontend and backend edits take effect in a running dev stack. `just explore start` always builds the frontend first.
 
-The `realistic` seed (`backend/app/services/seed.py`) is a year of made-up books ending today. The same day always gives the same books. They're ordinary journal files in `.local/dev/books`, so `.local/bin/hledger -f .local/dev/books/main.journal balance` works on them, and the app shows what you edit there by hand.
+The `realistic` seed (`backend/app/services/seed.py`) is a year of made-up books ending today, with one transaction still to come. The same day always gives the same books. They're ordinary journal files in `.local/dev/books`, so `.local/bin/hledger -f .local/dev/books/main.journal balance` works on them, and the app shows what you edit there by hand.
 
 ## Tests and verification
 
@@ -81,7 +81,7 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 ## Architectural boundaries and invariants
 
 - **hledger books (`backend/app/books/`):** The app's only store is a folder of hledger journal files (`BOOKS_DIR`), with git as the history. There is no database.
-  - **Only `Books` touches the folder.** Read with `report`, `lines` and `entry`, and write inside `with books.write("message") as draft:`. Take every number from an hledger report instead of adding up in Python, and pass search text from people through `query_terms`.
+  - **Only `Books` touches the folder.** Read with `report`, `lines` and `entry`, and write inside `with books.write("message") as draft:`. Take every number from an hledger report instead of adding up in Python, and pass search text from people through `search_terms` in `app/services/search.py`, so that it never becomes an option.
   - **Every new state goes through `accept.py`**, which has hledger check a copy and gives each transaction its `id:` tag. Nothing may reach the files without it. It has hledger confirm only what differs from the last accepted state, because listing everything takes seconds with years of data; its docstring says what must hold for that to be safe.
   - **Each hledger process costs about 0.1 s, and a write waits for them.** Ask for several things in one with `outputs`, and take names from `names()`, which the last check has listed. To make sure that hledger reads something as it was meant, use `draft.confirm`, which runs beside the check.
   - **Only `store.py` changes files, and only in `apply`.** Its docstring explains how a write survives a kill at any point, and the order of the three locks. Keep that true when you change it.
@@ -89,6 +89,7 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
   - **People edit the files by hand.** Never overwrite text the engine hasn't just read, and never reformat what wasn't edited.
   - The package imports nothing from FastAPI.
 - **What the app keeps in `accounts.journal`:** An account's kind, bank, last digits, whether it's an everyday account and when it was closed are tags on its `account` line (`kind:`, `bank:`, `last4:`, `everyday:`, `closed:`). The main asset and longer names are tags on `commodity` lines (`main:`, `name:`). Set them with `draft.tag_account` and `draft.tag_asset`, which leave everything else on the line alone.
+- **Transactions (`app/services/transactions.py`, `transaction_edits.py`):** `!` before the payee means to review, `*` reviewed, and what's after a `|` is the note. Lists come from `print -O csv`, which is ten times as fast as JSON and exact. Change a category or a mark with `draft.set_account` and `draft.set_mark`, which leave every other character alone.
 - **Bank sync:** `bank_sync.py` is what the routes call, `simplefin.py` holds everything special about SimpleFIN, and `bank_books.py` brings what a bank says into the books without knowing which service it came through.
   - **`bank.journal`** has a comment line of JSON for each transaction that a bank sent, and for how far each account is. It's what keeps anything from coming in twice, and it's part of the books, so that undoing a sync undoes it too. Its format is described in `bank_journal.py`.
   - **The tags `synced:` and `owed:`** on an `account` line say which account at the bank it is, and that the bank gives debt as a positive number.

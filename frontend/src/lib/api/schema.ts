@@ -108,6 +108,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Categories */
+        get: operations["list_categories_api_categories_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/connections": {
         parameters: {
             query?: never;
@@ -219,7 +236,8 @@ export interface paths {
         };
         /** Get Entry */
         get: operations["get_entry_api_entries__entry_id__get"];
-        put?: never;
+        /** Replace Entry */
+        put: operations["replace_entry_api_entries__entry_id__put"];
         post?: never;
         /** Delete Entry */
         delete: operations["delete_entry_api_entries__entry_id__delete"];
@@ -277,6 +295,58 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Transactions */
+        get: operations["list_transactions_api_transactions_get"];
+        put?: never;
+        /** Add Transaction */
+        post: operations["add_transaction_api_transactions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review All */
+        post: operations["review_all_api_transactions_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change Transaction */
+        patch: operations["change_transaction_api_transactions__entry_id__patch"];
         trace?: never;
     };
 }
@@ -453,6 +523,21 @@ export interface components {
             /** Problem */
             problem: string | null;
         };
+        /** CategoriesOut */
+        CategoriesOut: {
+            /** Categories */
+            categories: components["schemas"]["CategoryOut"][];
+        };
+        /**
+         * CategoryOut
+         * @description `used` counts the parts of transactions in it.
+         */
+        CategoryOut: {
+            /** Id */
+            id: string;
+            /** Used */
+            used: number;
+        };
         /** ChangeOut */
         ChangeOut: {
             /**
@@ -504,6 +589,13 @@ export interface components {
             id: string;
             /** Line */
             line: number;
+            /** Text */
+            text: string;
+        };
+        /** EntryUpdateIn */
+        EntryUpdateIn: {
+            /** Expected */
+            expected: string;
             /** Text */
             text: string;
         };
@@ -581,6 +673,18 @@ export interface components {
             /** Symbol */
             symbol: string;
         };
+        /**
+         * PostingOut
+         * @description `cost` is what all of it cost together, also where the books say what one did.
+         */
+        PostingOut: {
+            /** Account */
+            account: string;
+            amount: components["schemas"]["AmountOut"];
+            cost: components["schemas"]["AmountOut"] | null;
+            /** Note */
+            note: string | null;
+        };
         /** ProblemOut */
         ProblemOut: {
             /** Message */
@@ -610,6 +714,19 @@ export interface components {
             /** Next */
             next: string | null;
         };
+        /**
+         * Review
+         * @description hledger's own marks: `!` for what's to review, and `*` for what's reviewed.
+         * @enum {string}
+         */
+        Review: "to_review" | "reviewed";
+        /** ReviewAllIn */
+        ReviewAllIn: {
+            /** Count */
+            count: number;
+            /** Q */
+            q: string;
+        };
         /** SyncOut */
         SyncOut: {
             /** Added */
@@ -634,6 +751,83 @@ export interface components {
             missing: string[];
             /** Value */
             value: string | null;
+        };
+        /**
+         * TransactionCreateIn
+         * @description `amount` is the change in `account`, or what's moved from it to `to_account`.
+         */
+        TransactionCreateIn: {
+            /** Account */
+            account: string;
+            /** Amount */
+            amount: string;
+            /** Asset */
+            asset?: string | null;
+            /** Category */
+            category?: string | null;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Note */
+            note?: string | null;
+            /** Payee */
+            payee: string;
+            /** To Account */
+            to_account?: string | null;
+        };
+        /**
+         * TransactionKind
+         * @enum {string}
+         */
+        TransactionKind: "spending" | "income" | "move" | "trade" | "other";
+        /** TransactionOut */
+        TransactionOut: {
+            /** Accounts */
+            accounts: string[];
+            /** Categories */
+            categories: string[];
+            /** Change */
+            change: components["schemas"]["AmountOut"][];
+            /** Date */
+            date: string;
+            /** Id */
+            id: string;
+            kind: components["schemas"]["TransactionKind"];
+            /** Note */
+            note: string | null;
+            /** Payee */
+            payee: string;
+            /** Postings */
+            postings: components["schemas"]["PostingOut"][];
+            review: components["schemas"]["Review"] | null;
+            /** Upcoming */
+            upcoming: boolean;
+        };
+        /**
+         * TransactionUpdateIn
+         * @description Only what's given changes. A null for `review` takes the mark away.
+         */
+        TransactionUpdateIn: {
+            /** Category */
+            category?: string | null;
+            /** Expected */
+            expected: string;
+            /** New Category */
+            new_category?: string | null;
+            review?: components["schemas"]["Review"] | null;
+        };
+        /** TransactionsOut */
+        TransactionsOut: {
+            /** Next */
+            next: string | null;
+            /** To Review */
+            to_review: number;
+            /** To Review Found */
+            to_review_found: number;
+            /** Transactions */
+            transactions: components["schemas"]["TransactionOut"][];
         };
         /** ValidationError */
         ValidationError: {
@@ -899,6 +1093,26 @@ export interface operations {
             };
         };
     };
+    list_categories_api_categories_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoriesOut"];
+                };
+            };
+        };
+    };
     list_connections_api_connections_get: {
         parameters: {
             query?: never;
@@ -1113,6 +1327,41 @@ export interface operations {
             };
         };
     };
+    replace_entry_api_entries__entry_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntryUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_entry_api_entries__entry_id__delete: {
         parameters: {
             query?: never;
@@ -1216,6 +1465,140 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_transactions_api_transactions_get: {
+        parameters: {
+            query?: {
+                /** @description Words, and hledger's own terms */
+                q?: string;
+                /** @description The `next` of the page before */
+                before?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_transaction_api_transactions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransactionCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_all_api_transactions_review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewAllIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_transaction_api_transactions__entry_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransactionUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
             };
             /** @description Validation Error */
             422: {

@@ -39,6 +39,10 @@ def _price(raw: str) -> str:
     return canonicalize_rate(raw, field="The price")
 
 
+def _amount(raw: str) -> str:
+    return canonicalize_quantity(raw, field="The amount")
+
+
 def _written_out(raw: str) -> str:
     if "e" in raw.lower():
         raise ValueError("Write the number out, without an exponent")
@@ -53,6 +57,7 @@ Note = Annotated[str, StringConstraints(max_length=500), Trimmed]
 Day = Annotated[date, BeforeValidator(_day)]
 WrittenOut = AfterValidator(_written_out)
 Quantity = Annotated[str, WrittenOut, AfterValidator(canonicalize_quantity)]
+Amount = Annotated[str, WrittenOut, AfterValidator(_amount)]
 Price = Annotated[str, WrittenOut, AfterValidator(_price)]
 
 
@@ -281,6 +286,97 @@ class SyncOut(BaseModel):
     moves: int
     balances: int
     connection: ConnectionOut
+
+
+# Transactions
+
+
+class TransactionKind(StrEnum):
+    SPENDING = "spending"
+    INCOME = "income"
+    MOVE = "move"
+    TRADE = "trade"
+    OTHER = "other"
+
+
+class Review(StrEnum):
+    """hledger's own marks: `!` for what's to review, and `*` for what's reviewed."""
+
+    TO_REVIEW = "to_review"
+    REVIEWED = "reviewed"
+
+
+class PostingOut(BaseModel):
+    """`cost` is what all of it cost together, also where the books say what one did."""
+
+    account: str
+    amount: AmountOut
+    cost: AmountOut | None
+    note: str | None
+
+
+class TransactionOut(BaseModel):
+    id: str
+    date: str
+    payee: str
+    note: str | None
+    review: Review | None
+    upcoming: bool
+    kind: TransactionKind
+    change: list[AmountOut]
+    accounts: list[str]
+    categories: list[str]
+    postings: list[PostingOut]
+
+
+class TransactionsOut(BaseModel):
+    transactions: list[TransactionOut]
+    next: str | None
+    to_review: int
+    to_review_found: int
+
+
+class TransactionCreateIn(_Input):
+    """`amount` is the change in `account`, or what's moved from it to `to_account`."""
+
+    date: Day
+    payee: Text
+    note: Note | None = None
+    amount: Amount
+    asset: Symbol | None = None
+    account: str
+    category: str | None = None
+    to_account: str | None = None
+
+
+class TransactionUpdateIn(_Input):
+    """Only what's given changes. A null for `review` takes the mark away."""
+
+    expected: str
+    category: str | None = None
+    new_category: Annotated[str, StringConstraints(max_length=240), Trimmed] | None = None
+    review: Review | None = None
+
+
+class ReviewAllIn(_Input):
+    q: str
+    count: Annotated[int, Field(ge=0)]
+
+
+class EntryUpdateIn(_Input):
+    expected: str
+    text: str
+
+
+class CategoryOut(BaseModel):
+    """`used` counts the parts of transactions in it."""
+
+    id: str
+    used: int
+
+
+class CategoriesOut(BaseModel):
+    categories: list[CategoryOut]
 
 
 # History

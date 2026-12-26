@@ -13,20 +13,34 @@ from ..schemas import (
     AccountUpdateIn,
     BankAccountsIn,
     BookOut,
+    CategoriesOut,
     ConnectionOut,
     ConnectionsOut,
     EntryDeleteIn,
     EntryOut,
+    EntryUpdateIn,
     HealthOut,
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
     MainAssetIn,
     RegisterOut,
+    ReviewAllIn,
     SyncOut,
     TokenIn,
+    TransactionCreateIn,
+    TransactionOut,
+    TransactionsOut,
+    TransactionUpdateIn,
 )
-from ..services import accounts, history, overview, register
+from ..services import (
+    accounts,
+    history,
+    overview,
+    register,
+    transaction_edits,
+    transactions,
+)
 from .deps import AppSettings, OpenBooks, OurBanks
 
 router = APIRouter(prefix="/api")
@@ -91,9 +105,47 @@ def get_register(
     return register.read_register(books, account_id, asset, before=before, limit=limit)
 
 
+@router.get("/transactions", tags=["transactions"])
+def list_transactions(
+    books: OpenBooks,
+    q: Annotated[str, Query(description="Words, and hledger's own terms")] = "",
+    before: Before = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> TransactionsOut:
+    return transactions.read_transactions(books, q, before=before, limit=limit)
+
+
+@router.post("/transactions", status_code=status.HTTP_201_CREATED, tags=["transactions"])
+def add_transaction(books: OpenBooks, body: TransactionCreateIn) -> TransactionOut:
+    return transaction_edits.add_transaction(books, body)
+
+
+@router.post("/transactions/review", status_code=status.HTTP_204_NO_CONTENT, tags=["transactions"])
+def review_all(books: OpenBooks, body: ReviewAllIn) -> Response:
+    transaction_edits.review_all(books, q=body.q, count=body.count)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.patch("/transactions/{entry_id}", tags=["transactions"])
+def change_transaction(
+    books: OpenBooks, entry_id: str, body: TransactionUpdateIn
+) -> TransactionOut:
+    return transaction_edits.change_transaction(books, entry_id, body)
+
+
+@router.get("/categories", tags=["transactions"])
+def list_categories(books: OpenBooks) -> CategoriesOut:
+    return transactions.read_categories(books)
+
+
 @router.get("/entries/{entry_id}", tags=["entries"])
 def get_entry(books: OpenBooks, entry_id: str) -> EntryOut:
     return register.read_entry(books, entry_id)
+
+
+@router.put("/entries/{entry_id}", tags=["entries"])
+def replace_entry(books: OpenBooks, entry_id: str, body: EntryUpdateIn) -> EntryOut:
+    return transaction_edits.replace_entry(books, entry_id, expected=body.expected, text=body.text)
 
 
 @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["entries"])
