@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	backend,
 	banks,
+	choose,
 	destinations,
 	field,
 	findAlert,
@@ -14,7 +15,14 @@ import {
 	statusText,
 	textOf
 } from '../accounts/testing/harness';
-import { NOT_A_TOKEN, reasonOf, tokenFor, USED, type Problem } from './testing/fake-banks';
+import {
+	ASKS_OWED,
+	NOT_A_TOKEN,
+	reasonOf,
+	tokenFor,
+	USED,
+	type Problem
+} from './testing/fake-banks';
 import {
 	addBanks,
 	alertsIn,
@@ -29,6 +37,7 @@ import {
 	LEAVE,
 	linkTo,
 	openBanks,
+	OWED,
 	pathOf,
 	picker,
 	placeOf,
@@ -263,6 +272,18 @@ describe('a problem', () => {
 		expect(screen.queryByRole('link', { name: 'Fix it at SimpleFIN' })).toBeNull();
 	});
 
+	it('is all there is with a link to the account when its balance was never readable', async () => {
+		const { books, listed } = addBanks();
+		listed.savings.problem = { message: 'Its balance is no number.', url: null };
+		listed.savings.isUnreadable = true;
+		await openBanks();
+
+		expect(whereAlertsAre()).toEqual(['Assets:Ally Bank:Rainy day']);
+		const place = textOf(placeOf(linkTo(pathTo(books.rainyDay))));
+		expect(place).toContain('Its balance is no number.');
+		expect(place).not.toMatch(/\d|null|undefined|invalid|NaN|USD/i);
+	});
+
 	it('is plain text, whatever the bank writes', async () => {
 		const { twoBanks, listed } = addBanks();
 		const message = '<b>Log in</b> at <a href="https://evil.example">Chase</a> <img src="x">';
@@ -315,12 +336,90 @@ describe('a problem', () => {
 		addBanks();
 		await openBanks();
 		const ended = { message: 'SimpleFIN took the access back.', url: null };
-		banks.next = { ...NOTHING, change: (connection) => (connection.problem = ended) };
+		banks.next = { ...NOTHING, ended };
 		await press('Sync', section(TWO_BANKS));
 
 		await findAlert(ended.message);
+		await settle();
 		expect(whereAlertsAre()).toEqual([TWO_BANKS]);
 		expect(accountPlaces()).toHaveLength(7);
+		// It didn't work, so nothing says that it did.
+		expect(statusText()).toBe('');
+		expect(section(TWO_BANKS)).toHaveTextContent('Synced Dec 24, 3:04 PM');
+	});
+});
+
+describe('a card that is in, with a positive balance', () => {
+	/** The books' Visa is Chase's Sapphire, which has 450.25. */
+	function addCard(owed: boolean | null = null) {
+		const all = addBanks();
+		Object.assign(all.listed.sapphire, { account: all.books.visa, owed });
+		return all;
+	}
+	const place = (all: ReturnType<typeof addBanks>) => placeOf(linkTo(pathTo(all.books.visa)));
+
+	it.each([
+		{ answer: 'Yes', owed: true, shown: '-450.25' },
+		{ answer: 'No', owed: false, shown: '450.25' }
+	])('waits until someone says whether it is owed: $answer', async ({ answer, owed, shown }) => {
+		const all = addCard();
+		await openBanks();
+		expect(alertsIn(place(all)).map(textOf).join()).toContain(ASKS_OWED.message);
+		expect(screen.getAllByRole('combobox', { name: OWED })).toHaveLength(1);
+		expect(chosen(field(OWED, place(all)))).toBe('Choose…');
+		expect(backend.sent).toEqual([]);
+
+		await choose(field(OWED, place(all)), answer);
+		await waitFor(() => expect(alertsIn(document.body)).toEqual([]));
+		await settle();
+
+		const { sapphire } = all.listed;
+		expect(backend.sent).toHaveLength(1);
+		expect(backend.sent[0]).toMatchObject({ method: 'PUT', body: { owed } });
+		expect(sapphire.owed, 'the right one of the accounts').toBe(owed);
+		expect(chosen(field(OWED, place(all)))).toBe(answer);
+		expect(amountsIn(textOf(place(all)))).toEqual([shown]);
+	});
+
+	it('can get another answer later', async () => {
+		const all = addCard(true);
+		await openBanks();
+		expect(chosen(field(OWED, place(all)))).toBe('Yes');
+		await choose(field(OWED, place(all)), 'No');
+
+		await waitFor(() => expect(all.listed.sapphire.owed).toBe(false));
+		await waitFor(() => expect(amountsIn(textOf(place(all)))).toEqual(['450.25']));
+		expect(chosen(field(OWED, place(all)))).toBe('No');
+	});
+
+	it.each(['The disk is full', "Couldn't reach the app"])(
+		'does not look answered when that was not saved: %s',
+		async (reason) => {
+			const all = addCard();
+			await openBanks();
+			if (reason === 'The disk is full') backend.failNext('PUT', /./, reason);
+			else backend.offline = true;
+			await choose(field(OWED, place(all)), 'Yes');
+
+			await waitFor(() => expect(textOf(place(all))).toContain(reason));
+			await settle();
+			expect(chosen(field(OWED, place(all)))).toBe('Choose…');
+			expect(alertsIn(section(VANGUARD))).toEqual([]);
+
+			backend.offline = false;
+			await choose(field(OWED, place(all)), 'Yes');
+			await waitFor(() => expect(all.listed.sapphire.owed).toBe(true));
+			await waitFor(() => expect(textOf(place(all))).not.toContain(reason));
+		}
+	);
+
+	it.each(['-450.25', '0'])('is no question when the bank has %s', async (balance) => {
+		const all = addCard();
+		all.listed.sapphire.balance = balance;
+		await openBanks();
+
+		linkTo(pathTo(all.books.visa));
+		expect(screen.queryByRole('combobox', { name: OWED })).toBeNull();
 	});
 });
 
