@@ -512,6 +512,12 @@
 		background-color: var(--notice-status-accent);
 	}
 
+	/* An error from hledger has several lines. */
+	.ui-notice[data-tone='error'] {
+		white-space: pre-line;
+		overflow-wrap: anywhere;
+	}
+
 	.ui-notice--error::before,
 	.ui-notice[data-tone='error']::before {
 		background-color: var(--notice-error-accent);
@@ -1340,6 +1346,10 @@
 		border-bottom: var(--border-thin) solid var(--table-border-color);
 		font-family: var(--font-mono);
 		overflow-wrap: anywhere;
+	}
+
+	.ui-diff__file:last-child {
+		border-bottom: 0;
 	}
 
 	.ui-diff__lines {

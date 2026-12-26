@@ -55,11 +55,13 @@
 		{#each files as file (file.name)}
 			<div class="ui-diff">
 				<p class="ui-diff__file">{file.name}</p>
-				<!-- Kept on one line, because every line break in it would show. -->
-				<pre class="ui-diff__lines">{#each file.lines as { kind, text }, index (index)}<span
-							class="ui-diff__line"
-							data-kind={kind}>{SIGNS[kind]} {text}</span
-						>{/each}</pre>
+				{#if file.lines.length > 0}
+					<!-- Kept on one line, because every line break in it would show. -->
+					<pre class="ui-diff__lines">{#each file.lines as { kind, text }, index (index)}<span
+								class="ui-diff__line"
+								data-kind={kind}>{SIGNS[kind]} {text}</span
+							>{/each}</pre>
+				{/if}
 			</div>
 		{/each}
 	{/if}

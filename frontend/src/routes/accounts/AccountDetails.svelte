@@ -251,11 +251,18 @@
 			loaded = { ...loaded, history: { ...history, entries } };
 		}
 		const date = formatDate(entry.date);
-		await report({
+		const result: Status = {
 			at: 'history',
 			text: () => `Deleted the entry for ${date}.`,
 			stale: `Saved. The entry for ${date} was deleted, but the page couldn't refresh.`
-		});
+		};
+		await report(result);
+		if (account.holdings.length === 0) {
+			// The history went away with the last entry.
+			status = { ...result, at: 'holdings' };
+			busy = false;
+			await focusOn('[data-result]');
+		}
 	}
 
 	async function unarchive() {
@@ -356,7 +363,7 @@
 			value={value === null ? 'No price' : money(value)}
 			tone={value === null ? 'warning' : 'neutral'}
 		>
-			{#if missing.length > 0}
+			{#if value !== null && missing.length > 0}
 				<p>
 					Leaves out {formatList(missing.map(nameOf))}, because {missing.length === 1
 						? 'it has'

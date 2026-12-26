@@ -31,14 +31,21 @@ def _price(raw: str) -> str:
     return canonicalize_rate(raw, field="The price")
 
 
+def _written_out(raw: str) -> str:
+    if "e" in raw.lower():
+        raise ValueError("Write the number out, without an exponent")
+    return raw
+
+
 # Only spaces are cut off. A line break is refused later on, also at the end.
 Trimmed = AfterValidator(lambda text: text.strip(" "))
 Text = Annotated[str, StringConstraints(max_length=120), Trimmed]
 Symbol = Annotated[str, StringConstraints(max_length=32), Trimmed]
 Note = Annotated[str, StringConstraints(max_length=500), Trimmed]
 Day = Annotated[date, BeforeValidator(_day)]
-Quantity = Annotated[str, AfterValidator(canonicalize_quantity)]
-Price = Annotated[str, AfterValidator(_price)]
+WrittenOut = AfterValidator(_written_out)
+Quantity = Annotated[str, WrittenOut, AfterValidator(canonicalize_quantity)]
+Price = Annotated[str, WrittenOut, AfterValidator(_price)]
 
 
 class _Input(BaseModel):

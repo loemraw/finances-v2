@@ -90,7 +90,10 @@ def change_account(books: Books, account_id: str, body: AccountUpdateIn) -> Acco
             root, *rest = account_id.split(":")
             keeps_bank = bank == account.bank
             bank_part = rest[:1] if account.has_bank_in_id else []
-            new_id = ":".join([root, *(bank_part if keeps_bank else [bank] if bank else []), name])
+            if not keeps_bank:
+                # The bank may be the first level already, only not in the tag.
+                bank_part = [bank] if bank and not name.startswith(f"{bank}:") else []
+            new_id = ":".join([root, *bank_part, name])
         if new_id != account_id:
             keep = _apart(account, others)
             stay = [other for other in others if not _is_under(other.id, account_id, keep)]
@@ -132,6 +135,8 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
 
     with books.write("Update") as draft:
         account = _find(_accounts(draft), account_id)
+        if account.closed is not None:
+            raise ConflictError("This account is archived. Unarchive it first.")
         main = main_asset(draft.assets())
         asset = _known_asset(draft, body.asset)
         if asset is None:

@@ -67,7 +67,9 @@ class Identity:
 
     @property
     def has_bank_in_id(self) -> bool:
-        return self.bank is not None and self.id.count(":") > 1
+        """Whether the bank is a level of the account's name, as in Assets:Ally:Checking."""
+        parts = self.id.split(":")
+        return len(parts) > 2 and parts[1] == self.bank
 
     @property
     def name(self) -> str:
