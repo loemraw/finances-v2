@@ -178,9 +178,12 @@ export async function openText(who: string, id: string): Promise<HTMLInputElemen
 	return field('hledger text');
 }
 
-/** Goes to the form for a new transaction, and fills in what is given. */
-export async function openAdding(values: Record<string, string>): Promise<void> {
-	await openList();
+/** Goes from the list to the form for a new transaction, and fills in what is given. */
+export async function openAdding(
+	values: Record<string, string>,
+	list = '/transactions'
+): Promise<void> {
+	await openList(list);
 	await pick('Add transaction');
 	await findField('Payee');
 	await waitFor(() => within(field('Account')).getAllByRole('option', { name: /Checking/ }));
@@ -204,6 +207,58 @@ export async function backInList(): Promise<void> {
 	await settle();
 	const target = destinations.at(-1);
 	if (target) await openList(target);
+}
+
+export const markIn = (who: string) =>
+	within(row(who)).getByRole<HTMLButtonElement>('button', { name: 'Mark as reviewed' });
+
+/** Presses a key, and returns whether the browser goes on with what it does by itself. */
+export async function pressKey(control: HTMLElement, key: string): Promise<boolean> {
+	const goesOn = await fireEvent.keyDown(control, { key });
+	await fireEvent.keyUp(control, { key });
+	return goesOn;
+}
+
+/** Goes through choices with the arrow keys, each of which is chosen on the way. */
+export async function goThrough(select: HTMLSelectElement, choices: string[]): Promise<void> {
+	select.focus();
+	for (const name of choices) {
+		if (await fireEvent.keyDown(select, { key: 'ArrowDown' })) {
+			within(select).getByRole<HTMLOptionElement>('option', { name }).selected = true;
+			await fireEvent.input(select);
+			await fireEvent.change(select);
+		}
+		await fireEvent.keyUp(select, { key: 'ArrowDown' });
+		expect(select, 'what was chosen last').toHaveDisplayValue(name);
+		expect(select, 'the picker keeps the focus').toHaveFocus();
+	}
+}
+
+/** Goes on to another control with the Tab key. */
+export async function tabTo(control: HTMLElement): Promise<void> {
+	if (document.activeElement instanceof HTMLElement) {
+		await fireEvent.keyDown(document.activeElement, { key: 'Tab' });
+	}
+	control.focus();
+	await fireEvent.keyUp(control, { key: 'Tab' });
+}
+
+/** Presses a button as a person does, which moves the focus to it. */
+export async function click(button: HTMLElement): Promise<void> {
+	button.focus();
+	await fireEvent.click(button);
+}
+
+/** Takes the focus away from a control that is disabled, as browsers do, without any event. */
+export function dropDisabledFocus(): void {
+	if (!document.activeElement?.matches(':disabled')) return;
+	const events = ['focus', 'focusin', 'blur', 'focusout'];
+	const silence = (event: Event) => event.stopImmediatePropagation();
+	for (const name of events) window.addEventListener(name, silence, true);
+	const other = document.body.appendChild(document.createElement('button'));
+	other.focus(); // jsdom only lets go of the focus for something else
+	other.remove();
+	for (const name of events) window.removeEventListener(name, silence, true);
 }
 
 /** Asks to delete the open transaction, up to the question. */

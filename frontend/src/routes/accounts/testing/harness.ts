@@ -22,8 +22,8 @@ vi.mock('$app/state', async () => {
 	return { navigating, page };
 });
 vi.mock('$app/navigation', async () => {
-	const { goto, invalidateAll } = await import('./fake-kit.svelte');
-	return { goto, invalidateAll };
+	const { afterNavigate, goto, invalidateAll } = await import('./fake-kit.svelte');
+	return { afterNavigate, goto, invalidateAll };
 });
 
 /** A browser resolves relative addresses and has its own kind of abort signal; Node does neither. */
@@ -182,7 +182,11 @@ async function dataFor(path: string): Promise<Data> {
  *
  * The app's layout, with its navigation, is only around the page for tests that ask for it.
  */
-export async function prepare(path: string, withLayout = false): Promise<() => Promise<void>> {
+export async function prepare(
+	path: string,
+	withLayout = false,
+	keepFocus = false
+): Promise<() => Promise<void>> {
 	const isLatest = kit.begin();
 	const arrive = shown ? kit.navigating.start(path) : () => {};
 	const { id } = kit.routeOf(new URL(path, window.location.href));
@@ -194,6 +198,7 @@ export async function prepare(path: string, withLayout = false): Promise<() => P
 	const Layout = withLayout ? (await import('../../+layout.svelte')).default : null;
 	return async () => {
 		if (!isLatest()) return;
+		const focused = document.activeElement;
 		kit.visit(path, data);
 		kit.shown.Page = Page as unknown as typeof kit.shown.Page;
 		if (shown?.withLayout !== withLayout) {
@@ -203,6 +208,7 @@ export async function prepare(path: string, withLayout = false): Promise<() => P
 		}
 		await tick();
 		arrive();
+		kit.arrived(focused, keepFocus);
 		await tick();
 	};
 }
@@ -219,7 +225,10 @@ export async function open(path: string, withLayout = false): Promise<void> {
 	await show();
 }
 
-kit.move.within = (path) => open(path, shown?.withLayout);
+kit.move.within = async (path, keepFocus) => {
+	const show = await prepare(path, shown?.withLayout, keepFocus);
+	await show();
+};
 kit.move.reload = (path) => {
 	layouts.clear();
 	return dataFor(path);
@@ -466,8 +475,11 @@ export async function pick(name: Label): Promise<void> {
 	await waitFor(() => expect(find()).toHaveLength(1));
 	const [control] = find();
 	const href = control!.getAttribute('href');
-	if (href !== null) await open(new URL(href, kit.page.url).href.replace(kit.page.url.origin, ''));
-	else await fireEvent.click(control!);
+	control!.focus();
+	if (href !== null) {
+		const path = new URL(href, kit.page.url).href.replace(kit.page.url.origin, '');
+		await open(path, shown?.withLayout);
+	} else await fireEvent.click(control!);
 	await settle();
 }
 
@@ -520,8 +532,12 @@ export async function type(input: HTMLInputElement, value: string): Promise<void
 	await fireEvent.change(input);
 }
 
+/** Chooses with the mouse, or on a phone. */
 export async function choose(select: HTMLElement, option: string): Promise<void> {
 	const found = await within(select).findByRole<HTMLOptionElement>('option', { name: option });
+	await fireEvent.pointerDown(select);
+	await fireEvent.mouseDown(select);
+	select.focus();
 	found.selected = true;
 	await fireEvent.input(select);
 	await fireEvent.change(select);
