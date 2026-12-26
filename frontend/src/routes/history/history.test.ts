@@ -13,6 +13,7 @@ import {
 	statusText,
 	textOf
 } from '../accounts/testing/harness';
+import { diffOf } from '../accounts/testing/fake-backend';
 
 const UNDO = /^undo/i;
 
@@ -36,13 +37,16 @@ function addChanges(): void {
 	backend.addChange({
 		at: '2026-12-15T14:05:00Z',
 		message: 'Rename Everyday to Checking',
-		diff: '-account Assets:Everyday\n+account Assets:Checking',
+		diff: diffOf('accounts.journal', {
+			removed: ['account Assets:Everyday  ; kind:checking'],
+			added: ['account Assets:Checking  ; kind:checking']
+		}),
 		refusal: 'Checking was changed again later'
 	});
 	backend.addChange({
 		at: '2026-12-25T01:05:00Z', // which is still the 24th in New York
 		message: 'Update Checking',
-		diff: '+2026-12-24 Statement'
+		diff: diffOf('2026.journal', { added: ['2026-12-24 Statement'] })
 	});
 }
 
@@ -66,12 +70,53 @@ describe('the history', () => {
 		const update = textOf(about('Update Checking'));
 		expect(update).toMatch(/Dec 24/);
 		expect(update).toMatch(/\b(8|20):05/);
+		expect(update).toContain('2026.journal');
 		expect(update).toContain('2026-12-24 Statement');
 		const rename = textOf(about('Rename Everyday to Checking'));
 		expect(rename).toMatch(/Dec 15/);
 		expect(rename).toMatch(/\b0?9:05/);
+		expect(rename).toContain('accounts.journal');
 		expect(rename).toContain('account Assets:Everyday');
 		expect(rename).toContain('account Assets:Checking');
+	});
+
+	it('keeps a long change closed until asked, and shows a short one', async () => {
+		addChanges();
+		const added = Array.from({ length: 12 }, (_, index) => [
+			`2026-12-10 Shop ${index + 1}.`,
+			'    Expenses:Groceries  12.50 USD',
+			'    Assets:Checking'
+		]).flat();
+		backend.addChange({
+			at: '2026-12-25T01:30:00Z',
+			message: 'Import the bank statement',
+			diff:
+				diffOf('2026.journal', { added }) +
+				diffOf('prices.journal', { added: ['P 2026-12-10 VTI 295 USD'] })
+		});
+		await openHistory();
+		const change = () => about('Import the bank statement');
+		const isShown = (words: string) =>
+			within(change())
+				.queryAllByText(words, { exact: false })
+				.some((element) => !element.closest('[hidden], details:not([open])'));
+
+		expect(textOf(about('Update Checking'))).toContain('2026-12-24 Statement');
+		expect(isShown('Shop 12.')).toBe(false);
+		const [open, ...others] = within(change())
+			.getAllByRole('button')
+			.filter((button) => !UNDO.test(button.textContent?.trim() ?? ''));
+		expect(others).toEqual([]);
+		expect(open, 'it says what it opens').toHaveAccessibleName(expect.stringMatching(/\w+ \w+/));
+
+		open!.click();
+
+		await waitFor(() => expect(isShown('Shop 12.')).toBe(true));
+		for (const words of ['Shop 1.', '2026.journal', 'prices.journal', 'VTI 295 USD']) {
+			expect(isShown(words), words).toBe(true);
+		}
+		expect(undoOf('Import the bank statement')).toBeEnabled();
+		expect(backend.sent).toEqual([]);
 	});
 
 	it('is there as soon as the page is', async () => {
@@ -166,7 +211,11 @@ describe('the history', () => {
 	it('shows 50 at a time, and the older ones when asked', async () => {
 		for (let number = 1; number <= 59; number++) {
 			const at = new Date(Date.UTC(2026, 10, 1, 12, number)).toISOString();
-			backend.addChange({ at, message: `Change ${number}.`, diff: '+' });
+			backend.addChange({
+				at,
+				message: `Change ${number}.`,
+				diff: diffOf('2026.journal', { added: ['; A comment'] })
+			});
 		}
 		await openHistory();
 		expect(document.body).toHaveTextContent('Change 59.');

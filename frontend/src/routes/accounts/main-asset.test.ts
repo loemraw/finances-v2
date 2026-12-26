@@ -29,8 +29,10 @@ const holdingsTable = () => screen.findByRole('table', { name: 'Holdings' });
 
 /** That nothing says what anything is worth, or that a price for it is missing. */
 function expectNoValues(): void {
-	const words = textOf(document.body);
-	expect(words).not.toMatch(/\$|no price|leaves out|net worth/i);
+	expect(textOf(document.body)).not.toMatch(/\$|no price|leaves out/i);
+	// The page may explain what a main asset is for, but quantities are only in the tables.
+	expect(screen.queryByText('Net worth')).toBeNull();
+	expect(textOutsideTables()).not.toMatch(/net worth\W*\d|\d[.,]\d/i);
 	expect(screen.queryByRole('link', { name: 'Add a price' })).toBeNull();
 }
 

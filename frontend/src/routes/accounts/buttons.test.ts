@@ -13,6 +13,7 @@ import {
 	settle,
 	type
 } from './testing/harness';
+import { diffOf } from './testing/fake-backend';
 
 /**
  * Buttons are always boxed, and underlined text is always a link. The tests have no layout to
@@ -46,7 +47,10 @@ function addEverything() {
 	]);
 	const archived = backend.addAccount({ name: 'Old savings', closed: '2026-03-01' });
 	for (let number = 1; number <= 50; number++) {
-		backend.addChange({ at: '2026-12-01T12:00:00Z', message: `Change ${number}`, diff: '+' });
+		// The newest is long, which starts closed.
+		const added = Array.from({ length: number === 50 ? 40 : 1 }, (_, line) => `; Line ${line}`);
+		const diff = diffOf('2026.journal', { added });
+		backend.addChange({ at: '2026-12-01T12:00:00Z', message: `Change ${number}`, diff });
 	}
 	return { account, archived };
 }

@@ -5,12 +5,22 @@ import { SvelteURL } from 'svelte/reactivity';
 
 const ORIGIN = 'http://localhost:3000';
 
-/** Every page of the app, by its route, such as `/accounts/[id]`. */
-export const PAGES = Object.fromEntries(
-	Object.entries(import.meta.glob<{ default: Component }>('/src/routes/**/+page.svelte')).map(
-		([file, load]) => [routeIn(file), load]
+type PageFile = () => Promise<{ default: Component }>;
+
+/**
+ * Every page of the app, by its route, such as `/accounts/[id]`. One that only leads to another
+ * page has a `load` and nothing to show, which is null here.
+ */
+export const PAGES: Record<string, PageFile | null> = {
+	...Object.fromEntries(
+		Object.keys(import.meta.glob('/src/routes/**/+page.ts')).map((file) => [routeIn(file), null])
+	),
+	...Object.fromEntries(
+		Object.entries(import.meta.glob<{ default: Component }>('/src/routes/**/+page.svelte')).map(
+			([file, load]) => [routeIn(file), load]
+		)
 	)
-);
+};
 
 /** The route of a file in `src/routes`. */
 export function routeIn(file: string): string {

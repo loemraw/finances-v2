@@ -96,6 +96,7 @@ interface Change {
 	id: string;
 	at: string;
 	message: string;
+	/** What changed in the files, as `diffOf` writes it. */
 	diff: string;
 	/** Why it can't be undone, if it can't. */
 	refusal?: string;
@@ -210,6 +211,33 @@ function only(body: Body, known: string[]): void {
 	}
 }
 
+/** What changed in one file, as git writes it. Several files follow each other. */
+export function diffOf(
+	file: string,
+	{
+		removed = [],
+		added = [],
+		isNew = false
+	}: { removed?: string[]; added?: string[]; isNew?: boolean }
+): string {
+	const around = isNew ? [] : ['; A line that stays'];
+	const size = (lines: string[]) => lines.length + 2 * around.length;
+	return [
+		`diff --git a/${file} b/${file}`,
+		...(isNew
+			? ['new file mode 100644', 'index 0000000..3b18e51']
+			: ['index 3b18e51..a0423f9 100644']),
+		isNew ? '--- /dev/null' : `--- a/${file}`,
+		`+++ b/${file}`,
+		`@@ -${isNew ? '0,0' : `7,${size(removed)}`} +${isNew ? 1 : 7},${size(added)} @@`,
+		...around.map((line) => ` ${line}`),
+		...removed.map((line) => `-${line}`),
+		...added.map((line) => `+${line}`),
+		...around.map((line) => ` ${line}`),
+		''
+	].join('\n');
+}
+
 export function utc(when: Date | number): string {
 	return new Date(when).toISOString().replace(/\.\d+Z$/, 'Z');
 }
@@ -239,7 +267,12 @@ export class FakeBackend {
 	accounts: StoredAccount[] = [];
 	/** Every change to the books, newest first. */
 	changes: Change[] = [
-		{ id: 'c0', at: '2026-01-01T12:00:00Z', message: 'New books', diff: '+; Books' }
+		{
+			id: 'c0',
+			at: '2026-01-01T12:00:00Z',
+			message: 'New books',
+			diff: diffOf('accounts.journal', { added: ['; Accounts'], isNew: true })
+		}
 	];
 	/** hledger's message, when the books were edited by hand and don't pass its check. */
 	problem: string | null = null;
@@ -629,8 +662,9 @@ export class FakeBackend {
 			accounts: this.accounts.map((account) => new StoredAccount({ ...account }, account.entries))
 		};
 		const answer = change();
-		const diff = `+; ${message}`;
-		this.changes.unshift({ id: this.nextId('c'), at: utc(Date.now()), message, diff, before });
+		const id = this.nextId('c');
+		const diff = diffOf('2026.journal', { added: [`; Change ${id}`] });
+		this.changes.unshift({ id, at: utc(Date.now()), message, diff, before });
 		return answer;
 	}
 
@@ -664,7 +698,9 @@ export class FakeBackend {
 	}
 
 	private expectFree(account: StoredAccount, except?: StoredAccount): void {
-		if (this.accounts.some((other) => other !== except && other.id === account.id)) {
+		if (
+			this.accounts.some((other) => other !== except && ignoringCase(other.id, account.id) === 0)
+		) {
 			const where = account.bank === null ? '' : ` at ${account.bank}`;
 			throw new Refusal(409, `There is already an account called ${account.name}${where}`);
 		}

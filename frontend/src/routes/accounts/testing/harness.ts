@@ -178,11 +178,12 @@ export async function prepare(path: string, withLayout = false): Promise<() => P
 	const isLatest = kit.begin();
 	const arrive = shown ? kit.navigating.start(path) : () => {};
 	const { id } = kit.routeOf(new URL(path, window.location.href));
+	if (!(id in kit.PAGES)) throw new Error(`There is no page at ${path} yet`);
+	const data = await dataFor(path); // which throws where a page redirects to
 	const load = kit.PAGES[id];
-	if (!load) throw new Error(`There is no page at ${path} yet`);
+	if (!load) throw new Error(`The page at ${path} has nothing to show and leads nowhere`);
 	const { default: Page } = await load();
 	const Layout = withLayout ? (await import('../../+layout.svelte')).default : null;
-	const data = await dataFor(path);
 	return async () => {
 		if (!isLatest()) return;
 		kit.visit(path, data);
