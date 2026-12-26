@@ -1,4 +1,4 @@
-import { api, unwrap, type Schemas } from '$lib/api/client';
+import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 
 export type Book = Schemas['BookOut'];
 export type Asset = Schemas['AssetOut'];
@@ -17,5 +17,26 @@ export async function loadProblem(fetch?: Fetch): Promise<string | null> {
 		return (await loadBook(fetch)).problem;
 	} catch {
 		return null;
+	}
+}
+
+/** What a page that needs the books shows, with what is wrong with them. */
+export type Ready<T> = { state: 'ready'; problem: string | null } & T;
+export type Failed = { state: 'failed'; problem: string | null; reason: string };
+
+/** Read what a page needs along with the book, which every page needs to say what's wrong. */
+export async function withBook<T>(
+	fetch: Fetch | undefined,
+	read: (book: Promise<Book>) => Promise<T>
+): Promise<T | Failed> {
+	const book = loadBook(fetch);
+	try {
+		return await read(book);
+	} catch (err) {
+		const problem = await book.then(
+			({ problem }) => problem,
+			() => null
+		);
+		return { state: 'failed', problem, reason: reasonFor(err) };
 	}
 }

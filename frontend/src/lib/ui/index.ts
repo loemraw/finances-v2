@@ -12,6 +12,8 @@ export { default as LinkButton } from './LinkButton.svelte';
 export { default as LoadProblem } from './LoadProblem.svelte';
 export { default as Notice } from './Notice.svelte';
 export { default as PageHeader } from './PageHeader.svelte';
+export { default as ProgressBar } from './ProgressBar.svelte';
+export { default as RadioField, type RadioOption } from './RadioField.svelte';
 export { default as Reason } from './Reason.svelte';
 export { default as SavingNote } from './SavingNote.svelte';
 export { default as SelectField, type SelectGroup, type SelectOption } from './SelectField.svelte';

@@ -6,6 +6,7 @@ import { clearUnsaved } from '../../transactions/unsaved.svelte';
 import { FakeTransactions } from '../../transactions/testing/fake-transactions';
 import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
+import { FakeBudget } from '../../budgets/testing/fake-budget';
 import Host from './Host.svelte';
 
 /**
@@ -44,6 +45,9 @@ export let transactions = new FakeTransactions(backend);
 
 /** Where the pages asked to go. */
 export const destinations = kit.destinations;
+
+/** What the budget counts, and its targets. */
+export let budget = new FakeBudget(backend);
 
 /** The address of the page that is open. */
 export const address = () => kit.normal(kit.page.url);
@@ -100,6 +104,7 @@ beforeEach(() => {
 	transactions = new FakeTransactions(backend);
 	destinations.length = 0;
 	kit.navigating.reset();
+	budget = new FakeBudget(backend);
 	shown = null;
 	loading = false;
 	layouts = new Map();

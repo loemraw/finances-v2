@@ -1,19 +1,19 @@
 /**
- * The list that's shown. A save can take longer than its own list stays on the page, and whichever
- * list is there by then has to load again.
+ * The list or the month that's shown. A save can take longer than its own page stays, and whichever
+ * one is there by then has to load again.
  */
 
-/** What became of a save, for the list to say. */
+/** What became of a save, for the page to say. */
 export interface Outcome {
 	/** A sentence without its full stop, such as "Whole Foods is reviewed". */
 	text: string;
 	/**
-	 * It worked. If not, that's told where it was asked for, and the list only says so if it can't
+	 * It worked. If not, that's told where it was asked for, and the page only says so if it can't
 	 * load again.
 	 */
 	isSaved: boolean;
 	isNewCategory?: boolean;
-	/** The list says how to take it back. */
+	/** The page says how to take it back. */
 	canUndo?: boolean;
 	/** The search that shows what was added. */
 	search?: string;
@@ -25,7 +25,7 @@ let refreshShown: Refresh | null = null;
 let last: { at: number; outcome: Outcome } | null = null;
 
 /**
- * Take the place of the list that was shown. If something was saved since this one was asked for,
+ * Take the place of what was shown. If something was saved since this one was asked for,
  * it loads again right away. Returns how to leave.
  */
 export function show(refresh: Refresh, askedAt: number): () => void {
@@ -40,7 +40,7 @@ export function show(refresh: Refresh, askedAt: number): () => void {
 	};
 }
 
-/** Load the list that's shown again after a save, wherever that was started. */
+/** Load what's shown again after a save, wherever that was started. */
 export async function refreshAfter(outcome: Outcome): Promise<void> {
 	last = { at: performance.now(), outcome };
 	await refreshShown?.(outcome);

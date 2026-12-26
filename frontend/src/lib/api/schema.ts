@@ -108,6 +108,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Budget */
+        get: operations["get_budget_api_budget_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Target */
+        put: operations["put_target_api_budget_target_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/categories": {
         parameters: {
             query?: never;
@@ -265,6 +299,8 @@ export interface components {
         AccountOut: {
             /** Bank */
             bank: string | null;
+            /** Budget Under */
+            budget_under: string | null;
             /** Closed */
             closed: string | null;
             /** Everyday */
@@ -284,11 +320,13 @@ export interface components {
         };
         /**
          * AccountUpdateIn
-         * @description Only what's given changes. A null takes the bank, the digits or the closing day away.
+         * @description Only what's given changes. A null takes away what can be left out, such as the bank.
          */
         AccountUpdateIn: {
             /** Bank */
             bank?: string | null;
+            /** Budget Under */
+            budget_under?: string | null;
             /** Closed */
             closed?: string | null;
             /** Everyday */
@@ -368,6 +406,22 @@ export interface components {
             main: string | null;
             /** Problem */
             problem: string | null;
+        };
+        /** BudgetOut */
+        BudgetOut: {
+            in: components["schemas"]["TotalOut"];
+            left: components["schemas"]["TotalOut"];
+            /** Lines */
+            lines: components["schemas"]["LineOut"][];
+            /** Month */
+            month: string;
+            not_shown: components["schemas"]["TotalOut"] | null;
+            out: components["schemas"]["TotalOut"];
+            /** Targetable */
+            targetable: string[];
+            unexplained: components["schemas"]["TotalOut"];
+            /** Unexplained Query */
+            unexplained_query: string;
         };
         /** CategoriesOut */
         CategoriesOut: {
@@ -492,12 +546,34 @@ export interface components {
          * @enum {string}
          */
         Kind: "checking" | "savings" | "credit_card" | "loan" | "investments" | "other";
+        /** LineOut */
+        LineOut: {
+            actual: components["schemas"]["TotalOut"];
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "in" | "out";
+            /** Id */
+            id: string;
+            /** Parts */
+            parts: components["schemas"]["PartOut"][];
+            /** Query */
+            query: string;
+            target: components["schemas"]["TargetOut"] | null;
+        };
         /** MainAssetIn */
         MainAssetIn: {
             /** Name */
             name?: string | null;
             /** Symbol */
             symbol: string;
+        };
+        /** PartOut */
+        PartOut: {
+            actual: components["schemas"]["TotalOut"];
+            /** Id */
+            id: string;
         };
         /**
          * PostingOut
@@ -545,6 +621,30 @@ export interface components {
             q: string;
             /** Version */
             version: string;
+        };
+        /**
+         * TargetIn
+         * @description The amount is in the target's asset, or in the main one if there's no target yet.
+         */
+        TargetIn: {
+            /** Amount */
+            amount: string | null;
+            /** Id */
+            id: string;
+            /** Month */
+            month: string;
+            /** Only Month */
+            only_month: boolean;
+        };
+        /** TargetOut */
+        TargetOut: {
+            amount: components["schemas"]["AmountOut"];
+            /** By Hand */
+            by_hand: boolean;
+            left: components["schemas"]["TotalOut"];
+            /** Only Month */
+            only_month: boolean;
+            value: components["schemas"]["TotalOut"];
         };
         /**
          * TotalOut
@@ -895,6 +995,69 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["BookOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_budget_api_budget_get: {
+        parameters: {
+            query?: {
+                /** @description Such as 2026-12. This month if left out */
+                month?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_target_api_budget_target_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

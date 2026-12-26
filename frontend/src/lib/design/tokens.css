@@ -141,6 +141,8 @@
 		--form-max-width: 30rem;
 
 		/* Table */
+		--progress-track: var(--color-border);
+		--progress-bar: var(--color-ink-muted);
 		--table-bg: var(--color-surface);
 		--table-group-bg: var(--color-surface-subtle);
 		--table-border-color: var(--color-border);

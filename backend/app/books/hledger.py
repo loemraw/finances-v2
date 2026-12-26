@@ -262,6 +262,11 @@ def table(output: str) -> list[dict[str, str]]:
     return list(csv.DictReader(io.StringIO(output, newline="")))
 
 
+def rows(output: str) -> list[list[str]]:
+    """The same without its header, for a report in which columns share a name."""
+    return list(csv.reader(io.StringIO(output, newline="")))[1:]
+
+
 def amounts_of(text: str) -> dict[str, Decimal]:
     """The amounts in a field such as "1.50 USD, -3.00 VTI" of a CSV report made with `exactly`.
 
@@ -295,7 +300,22 @@ def exactly(symbols: Iterable[str], *, places: int = EXACT_PLACES) -> list[str]:
 
 def exact_name(name: str) -> str:
     """A pattern for a query that only this account or asset fits, capitals aside."""
-    return f"^{re.sub(r'([][\\^$.|?*+(){}])', r'\\\1', name)}$"
+    return f"^{_escaped(name)}$"
+
+
+def any_name(names: Iterable[str], above: Iterable[str] = ()) -> str:
+    """A pattern for a query that fits these accounts, and those in `above` with all under them.
+
+    It has no double quote, so it can stand between two. `any:` needs them around a term.
+    """
+    fitting = [*(f"{_escaped(name)}(:|$)" for name in above), *(f"{_escaped(n)}$" for n in names)]
+    # Without any names this fits nothing, because no account is called an empty name.
+    pattern = f"({'|'.join(fitting)})" if len(fitting) > 1 else (fitting or ["$"])[0]
+    return f"^{pattern}".replace('"', ".")
+
+
+def _escaped(name: str) -> str:
+    return re.sub(r"([][\\^$.|?*+(){}])", r"\\\1", name)
 
 
 def without_lot(name: str) -> str:

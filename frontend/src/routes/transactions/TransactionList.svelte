@@ -15,6 +15,7 @@
 		type ListPage,
 		type Names
 	} from './data';
+	import SaveOutcome from './SaveOutcome.svelte';
 	import { refreshAfter, show, takeAdded, type Outcome } from './shown';
 	import TransactionRow from './TransactionRow.svelte';
 	import { tellFailure } from './unsaved.svelte';
@@ -293,24 +294,5 @@
 		{/if}
 	{/if}
 
-	<!-- At the bottom of the window, so that it's seen anywhere in the list and moves nothing. -->
-	<div class="ui-said" role="status" tabindex="-1" data-result bind:this={result}>
-		{#if stale}
-			<Notice tone="status" announced>
-				<div class="ui-stack ui-stack--sm">
-					<p>
-						{#if stale.text}{stale.text}. But the{:else}The{/if} page couldn't refresh. What's shown is
-						from before.
-					</p>
-					<div><Button onclick={refreshAgain}>Try again</Button></div>
-				</div>
-			</Notice>
-		{:else if done}
-			<Notice tone="status" announced>
-				{done.text}{#if done.canUndo}. You can undo it on the <a href="/history">History</a> page.{/if}
-				{#if done.search}<a class="ui-inline-link" href={searchAddress(done.search)}>Show it</a
-					>{/if}
-			</Notice>
-		{/if}
-	</div>
+	<SaveOutcome {stale} {done} onretry={refreshAgain} bind:element={result} />
 </div>

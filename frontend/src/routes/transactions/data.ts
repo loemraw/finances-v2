@@ -1,10 +1,16 @@
 import { api, ApiError, isUnanswered, reasonFor, unwrap, type Schemas } from '$lib/api/client';
-import { loadProblem, type Book, type Fetch } from '$lib/books/book';
+import {
+	loadProblem,
+	withBook,
+	type Book,
+	type Failed,
+	type Fetch,
+	type Ready
+} from '$lib/books/book';
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import { parseQuantity } from '$lib/input';
 import type { KeyValueItem, SelectGroup } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
-import { withBook, type Failed, type Ready } from '../accounts/pages';
 import type { Outcome } from './shown';
 
 export type Transaction = Schemas['TransactionOut'];
