@@ -22,6 +22,7 @@ from ..books import (
     amounts_of,
     exact_account,
     exactly,
+    parse_report,
     table,
     without_lot,
 )
@@ -34,7 +35,7 @@ from .accounts import (
     add_account,
     find,
 )
-from .bank_answers import BankAccount, BankHolding
+from .bank_answers import BankAccount, BankHolding, BankTransaction
 from .bank_journal import FILE, MOST_DAYS_TO_POST, BankJournal, Progress, Sent, fingerprint
 from .bank_text import for_a_line, for_a_name
 from .connections import Problem
@@ -206,8 +207,8 @@ def _links(draft: Draft, journal: BankJournal, prefix: str = "") -> dict[str, Li
             progress = journal.progress(reference)
             if progress is None:
                 # Someone took the line out. What's there already mustn't come again.
-                first = _after_latest(draft, name) or date.today()
-                progress = Progress(since=first, continues=True)
+                first, latest = _continue(draft, name) or (date.today(), None)
+                progress = Progress(since=first, continues=latest)
             links.setdefault(reference, Link(identities[name], reference, progress))
     return links
 
@@ -220,7 +221,7 @@ def _choose(
     for choice in choices:
         asked, reference = choice.asked, choice.reference
         assert since is not None  # it comes with the choices
-        after_latest: date | None = None
+        continued: tuple[date, date] | None = None
         before: tuple[str, ...] = ()
         try:
             if asked.new is not None:
@@ -230,7 +231,7 @@ def _choose(
                 account_id, kind = account.id, account.kind
                 if account.closed is not None:
                     raise ConflictError("This account is archived. Unarchive it first.")
-                after_latest = _after_latest(draft, account_id)
+                continued = _continue(draft, account_id)
                 if was := draft.accounts().get(account_id, {}).get("synced"):
                     # Whatever has come into it before doesn't come again.
                     before = tuple(n for n in journal.names_of(was) if n != reference)
@@ -245,11 +246,11 @@ def _choose(
             say_owed(draft, account_id, asked.owed)
         journal.set_progress(
             reference,
-            since=after_latest or since,
+            since=continued[0] if continued else since,
             synced=None,
             before=before,
             # One without any transactions gets an opening balance, like a new one.
-            continues=after_latest is not None,
+            continues=continued[1] if continued else None,
         )
 
 
@@ -258,13 +259,27 @@ def say_owed(draft: Draft, account_id: str, owed: bool) -> None:
     draft.tag_account(account_id, {"owed": "yes" if owed else "no"})
 
 
-def _after_latest(draft: Draft, account_id: str) -> date | None:
-    """The day after its latest transaction. None if it has none yet."""
+def _continue(draft: Draft, account_id: str) -> tuple[date, date] | None:
+    """From which day on a bank keeps it, and the day of its latest transaction. None without any.
+
+    That's the same day, because more may post on it. But an update or an opening balance has all
+    of its day already.
+    """
     tomorrow = date.today() + timedelta(days=1)
-    until = ["-e", str(tomorrow)]
-    [listed] = draft.outputs(["register", exact_account(account_id), "-O", "csv", *until])
+    account = exact_account(account_id)
+    [listed] = draft.outputs(["register", account, "-O", "csv", "-e", str(tomorrow)])
     days = [date.fromisoformat(row["date"]) for row in table(listed)]
-    return max(days) + timedelta(days=1) if days else None
+    if not days:
+        return None
+    latest = max(days)
+    period = ["-b", str(latest), "-e", str(latest + timedelta(days=1))]
+    [printed] = draft.outputs(["print", "-O", "json", account, *period])
+    is_whole = any(update.account == account_id for update in read_updates(printed)) or any(
+        posting["paccount"] == OPENING
+        for entry in parse_report(printed)
+        for posting in entry["tpostings"]
+    )
+    return latest + timedelta(days=1) if is_whole else latest, latest
 
 
 # Bringing in
@@ -423,41 +438,49 @@ class _Work:
             for sent in at.transactions.values()
             if sent.posted >= first and not self._journal.has(link.reference, sent.id)
         ]
-        unsure: list[tuple[Sent, bool]] = []
+        added: list[tuple[Sent, BankTransaction]] = []
         for sent in sorted(new, key=lambda sent: (sent.day, sent.posted)):
             noted = self._journal.add(link.reference, sent, self._money(at.asset))
             self._new.append(_Half(noted, link, is_new=True))
-            if link.progress.may_have(sent):
-                unsure.append((noted, sent.is_day_known))
-        if unsure:
-            found = self._find(link, unsure, at.transactions.keys())
+            added.append((noted, sent))
+        if added:
+            found = self._find(link, added, at.transactions.keys())
             self._has_found = self._has_found or bool(found)
             self._new = [half for half in self._new if half.sent.number not in found]
 
     def _find(
-        self, link: Link, unsure: Sequence[tuple[Sent, bool]], sent_ids: Collection[str]
+        self,
+        link: Link,
+        added: Sequence[tuple[Sent, BankTransaction]],
+        sent_ids: Collection[str],
     ) -> set[int]:
         """Note which of these are in the books already, and give the numbers of their lines.
 
-        Each comes with whether the bank says when it happened. `sent_ids` is all it sent.
+        `sent_ids` is all that the bank sent.
         """
         former = set(self._journal.names_of(link.reference)[1:])
         earlier = [sent for sent in self._journal.transactions() if sent.account in former]
+        earlier_like: defaultdict[tuple[object, ...], list[Sent]] = defaultdict(list)
+        for line in earlier:
+            if line.id not in sent_ids:
+                earlier_like[_what(line)].append(line)
         # What's there, as how far off it is, which line it's for, and what tells it from others.
         fitting: list[tuple[timedelta, int, tuple[str, str]]] = [
             # Two purchases alike are common, so for one from a bank all of it has to be the same.
             (timedelta(0), sent.number, ("line", str(line.number)))
-            for sent, _ in unsure
-            for line in earlier
-            if (line.asset, line.amount, line.day, line.posted)
-            == (sent.asset, sent.amount, sent.day, sent.posted)
-            and line.id not in sent_ids
+            for sent, _ in added
+            for line in earlier_like[_what(sent)]
         ]
         entry_of = {("line", str(line.number)): line.entry for line in earlier}
         named = {line.entry for line in earlier} | {
             sent.entry for sent in self._journal.transactions() if sent.account == link.reference
         }
-        listed, transfers = self._listed(link, [sent for sent, _ in unsure])
+        unsure = [
+            (sent, given.is_day_known) for sent, given in added if link.progress.may_have(given)
+        ]
+        listed, transfers = (
+            self._listed(link, [sent for sent, _ in unsure]) if unsure else ([], set())
+        )
         for entry_id, asset, amount, day in listed:
             if entry_id in named:
                 continue
@@ -468,12 +491,12 @@ class _Work:
                 if not is_day_known:
                     off = sent.posted - day
                     is_near = timedelta(0) <= off <= MOST_DAYS_TO_POST
-                elif sent.day >= link.progress.since and entry_id not in transfers:
+                elif not link.progress.had(sent.day) and entry_id not in transfers:
                     # It may as well be another purchase like that one.
                     continue
                 if is_near and (sent.asset, sent.amount) == (asset, amount):
                     fitting.append((abs(off), sent.number, ("entry", entry_id)))
-        sent_as = {sent.number: sent for sent, _ in unsure}
+        sent_as = {sent.number: sent for sent, _ in added}
         found: set[int] = set()
         used: set[tuple[str, str]] = set()
         for _, number, what in sorted(fitting, key=lambda fit: (fit[0], fit[2][0] != "line")):
@@ -739,6 +762,11 @@ class _Work:
         """Have hledger confirm that it reads the figures as they were meant."""
         if questions := [*self._samples.values(), *self._questions]:
             confirm(self._draft, questions)
+
+
+def _what(sent: Sent) -> tuple[object, ...]:
+    """What the same transaction has in common with itself under another id."""
+    return sent.asset, sent.amount, sent.day, sent.posted
 
 
 def _signed(link: Link, at: BankAccount) -> Decimal:
