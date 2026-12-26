@@ -9,7 +9,7 @@ from urllib.parse import quote
 import pytest
 
 from ..driver import number
-from .bank import CARD, SPENT, Bank, account, moved, seen
+from .bank import CARD, CHECKING, SPENT, Bank, account, moved, seen
 
 LOAN = "Liabilities:River Bank:Loan"
 
@@ -125,3 +125,35 @@ def test_what_nobody_can_answer(bank: Bank) -> None:
         one = f"{path}/{quote(shown(bank, name)['id'], safe='')}"
         bank.app.refused("PUT", one, {"owed": True})
     assert asks(bank)["Checking"] == (None, False)
+
+
+def test_accounts_say_what_is_wrong_at_the_bank(bank: Bank) -> None:
+    """The list of accounts knows it too, until it works again."""
+
+    def said() -> dict[str, dict[str, Any] | None]:
+        found = bank.app.accounts()
+        assert bank.app.account(CARD)["bank_problem"] == found[CARD]["bank_problem"]
+        return {name: found[name]["bank_problem"] for name in (CHECKING, CARD, LOAN)}
+
+    checking = account("Checking", "10")
+    bank.reports(checking, account("Card", "-20"), account("Loan", "0.00"))
+    bank.start("Checking", "Card", "Loan")
+    assert said() == {CHECKING: None, CARD: None, LOAN: None}
+
+    # The card can't be read, and nobody has said yet what a positive balance of the loan is.
+    bank.reports(checking, account("Card", "N/A"), account("Loan", "900.00"))
+    bank.sync()
+    now, at_the_bank = said(), bank.problems()
+    own = at_the_bank["Card"]
+    assert own is not None and own["message"]
+    assert now[CHECKING] is None
+    assert now[CARD] == {"message": own["message"], "url": own["url"]}
+    waiting = now[LOAN]
+    assert waiting is not None and waiting["message"]
+    assert waiting["message"] != own["message"]
+
+    # One is answered, and the other can be read again.
+    answer(bank, "Loan", owed=True)
+    bank.reports(checking, account("Card", "-20"), account("Loan", "900.00"))
+    bank.sync()
+    assert said() == {CHECKING: None, CARD: None, LOAN: None}
