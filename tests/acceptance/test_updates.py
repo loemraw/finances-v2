@@ -325,6 +325,44 @@ def test_every_digit_is_kept(app: App, books: Folder) -> None:
     assert optional(holding(account["account"], "VTI")["value"]) == Decimal("0.185175")
 
 
+def test_no_digit_is_lost_in_a_large_amount(app: App, books: Folder) -> None:
+    """More digits than Python's decimals keep when they're added up."""
+    start(books)
+    first, later = "12345678901.123456789012345678", "22345678901.123456789012345679"
+    other = "10000000000.000000000000000002"
+
+    app.update(BROKERAGE, asset="ETH", quantity=first, price="2", date=books.day(-1))
+    app.update(BROKERAGE, asset="ETH", quantity=later)
+    app.update(RETIREMENT, asset="ETH", quantity=other)
+
+    # What hledger says, given out in full. Each is typed out: adding would round here too.
+    both, change = "32345678901.123456789012345681", "10000000000.000000000000000001"
+    worth = {
+        later: "44691357802.246913578024691358",
+        other: "20000000000.000000000000000004",
+    }
+    overview = app.get("/api/accounts")
+    for account_id, quantity in ((BROKERAGE, later), (RETIREMENT, other)):
+        [listed] = [a for a in overview["accounts"] if a["id"] == account_id]
+        for account in (listed, app.account(account_id)):
+            eth = holding(account, "ETH")
+            assert (eth["quantity"], eth["value"]) == (quantity, worth[quantity])
+    [eth] = [a for a in overview["assets"] if a["asset"] == "ETH"]
+    assert (eth["quantity"], eth["value"]) == (both, "64691357802.246913578024691362")
+    assert [(a["quantity"], a["value"]) for a in eth["accounts"]] == [
+        (later, worth[later]),
+        (other, worth[other]),
+    ]
+    # With 90 USD in savings, 50.25 USD in the brokerage, and 50 VTI at 200 USD.
+    assert overview["total"]["value"] == "64691367942.496913578024691362"
+
+    entries = app.register(BROKERAGE, "ETH")["entries"]
+    assert [(e["change"], e["balance"]) for e in entries] == [
+        (change, later),
+        (first, first),
+    ]
+
+
 def test_assets_declared_with_a_decimal_comma(app: App, books: Folder) -> None:
     """hledger reads 1.234 EUR as a thousand here. The app must write what it means."""
     books.fill(

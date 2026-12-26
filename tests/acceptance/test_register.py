@@ -127,6 +127,88 @@ def test_the_same_quantity_recorded_again_is_listed_again(
     assert app.register(CHECKING, "VTI")["entries"] == []
 
 
+def test_balances_of_an_account_with_another_one_below_it(
+    app: App, books: Folder
+) -> None:
+    """Each history is about its own account, as in the list."""
+    broker, ira = "Assets:Broker", "Assets:Broker:IRA"
+    day = books.day
+    books.fill(
+        accounts=f"{ASSETS}account {broker}\naccount {ira}\naccount Equity:Start\n",
+        entries=f"""\
+{day(-9)} First
+    {broker}  100 USD
+    Equity:Start
+
+{day(-7)} Only below
+    {ira}  40 USD
+    Equity:Start
+
+{day(-5)} Between the two
+    {broker}  -5 USD
+    {ira}
+
+{day(-3)} Only above
+    {broker}  20 USD
+    Equity:Start
+
+{day(-1)} Below again
+    {ira}  7 USD
+    Equity:Start
+""",
+    )
+
+    own = {
+        broker: [
+            (day(-3), "Only above", Decimal(20), Decimal(115)),
+            (day(-5), "Between the two", Decimal(-5), Decimal(95)),
+            (day(-9), "First", Decimal(100), Decimal(100)),
+        ],
+        ira: [
+            (day(-1), "Below again", Decimal(7), Decimal(52)),
+            (day(-5), "Between the two", Decimal(5), Decimal(45)),
+            (day(-7), "Only below", Decimal(40), Decimal(40)),
+        ],
+    }
+    for account_id, expected in own.items():
+        assert held(app.account(account_id)) == {"USD": expected[0][3]}
+        assert rows(app.register(account_id, "USD")) == expected
+
+
+def test_a_posting_with_its_own_date_counts_from_that_day(
+    app: App, books: Folder
+) -> None:
+    day = books.day
+    books.fill(
+        accounts=ACCOUNTS,
+        entries=f"""\
+{day(-9)} Start
+    {CHECKING}  100 USD
+    Equity:Start
+
+{day(-2)} Cleared later
+    {CHECKING}  -30 USD  ; date:{day(5)}
+    {CHECKING_TOO}  30 USD
+
+{day(-1)} Partly later
+    {CHECKING}  -1 USD
+    {CHECKING}  -10 USD  ; date:{day(5)}
+    Expenses:Food
+""",
+    )
+
+    assert held(app.account(CHECKING)) == books.balance(CHECKING)
+    assert held(app.account(CHECKING)) == {"USD": Decimal(99)}
+    assert rows(app.register(CHECKING, "USD")) == [
+        (day(-1), "Partly later", Decimal(-1), Decimal(99)),
+        (day(-9), "Start", Decimal(100), Decimal(100)),
+    ]
+    # The other side of it counts already.
+    assert rows(app.register(CHECKING_TOO, "USD")) == [
+        (day(-2), "Cleared later", Decimal(30), Decimal(30)),
+    ]
+
+
 def test_an_asset_that_another_name_contains(app: App, books: Folder) -> None:
     """Symbols are names, not patterns to search for."""
     books.fill(

@@ -142,7 +142,7 @@ def read_overview(books: Books) -> Overview:
     asked = _Questions(books.names().assets, main_asset(books.assets()))
     try:
         answers = books.outputs(*asked.commands.values(), also=asked.also)
-        return _overview(_Reports(asked, answers, books.accounts(), books.assets()))
+        return _overview(asked, answers, books.accounts(), books.assets())
     except DomainValidationError as exc:
         # In the same words as the notice about it, so that a page needs to show only one.
         raise DomainValidationError(books.problem() or str(exc)) from exc
@@ -158,15 +158,21 @@ def foresee[T](draft: Draft, answer: Callable[[Overview], T]) -> Callable[[], T]
     found: list[T] = []
 
     def read(answers: list[str]) -> None:
-        overview = _overview(_Reports(asked, answers, draft.accounts(), draft.assets()))
+        overview = _overview(asked, answers, draft.accounts(), draft.assets())
         found.append(answer(overview))
 
     draft.foresee(*asked.commands.values(), read=read, also=asked.also)
     return lambda: found[0]
 
 
-def _overview(reports: _Reports) -> Overview:
+def _overview(
+    asked: _Questions,
+    answers: Sequence[str],
+    accounts: Mapping[str, Tags],
+    assets: Mapping[str, Tags],
+) -> Overview:
     with localcontext(prec=_DIGITS):
+        reports = _Reports(asked, answers, accounts, assets)
         listed = [reports.account(account) for account in reports.accounts.values()]
         active = [account for account in listed if account.closed is None]
 

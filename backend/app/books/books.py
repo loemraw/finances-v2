@@ -46,6 +46,11 @@ _SPLIT = (
     "The account was used again under its new name, so this can't be undone any more. "
     "Change the name or the bank back on the account's page instead."
 )
+# An account passes its tags on to those below it, so the newer one would get those of the old one.
+_IN_THE_WAY = (
+    "There's a newer account under the old name now, so this can't be undone any more. Give that "
+    "one another name or bank first."
+)
 
 type _Question = tuple[str | tuple[str, ...], ...]
 
@@ -239,6 +244,8 @@ class Books:
                     names = _accounts(added) if renamed else set()
                     if names and has_newer_account_under(names, after, start.files):
                         raise ConflictError(_SPLIT)
+                    if has_newer_account_under(renamed, after, start.files):
+                        raise ConflictError(_IN_THE_WAY)
                     if added and start.files != after:
                         # What a later change uses as well has to stay declared.
                         workspace.show(files)
