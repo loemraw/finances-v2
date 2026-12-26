@@ -1,0 +1,216 @@
+import { fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import {
+	backend,
+	CHANGED,
+	choose,
+	field,
+	findAlert,
+	press,
+	settle,
+	statusText,
+	textOf,
+	transactions,
+	type
+} from '../accounts/testing/harness';
+import { UNBALANCED } from './testing/fake-transactions';
+import {
+	addBooks,
+	askToDelete,
+	detailsOf,
+	expectMoney,
+	HARDWARE,
+	listed,
+	openList,
+	openText,
+	picker,
+	WHOLE_FOODS,
+	words
+} from './testing/helpers';
+
+const LABEL = 'hledger text';
+
+const pageText = () => textOf(document.body);
+
+describe('the details of a transaction', () => {
+	it('show every part, the note, where it is in the books, and its text', async () => {
+		addBooks();
+		const id = transactions.add(
+			[
+				'2026-12-05 * Big Store | for the party',
+				'    Expenses:Food:Groceries  40.00 USD  ; cake',
+				'    Expenses:Clothes  44.25 USD  ; hats',
+				'    Assets:Ally Bank:Checking'
+			].join('\n')
+		);
+		await openList();
+		expect(pageText()).not.toContain('Clothes');
+
+		await openText('Big Store, Dec 5', id);
+
+		const said = ['Food: Groceries', 'Clothes', 'Checking', 'cake', 'hats', 'for the party'];
+		for (const part of said) expect(pageText()).toContain(part);
+		expect(pageText(), 'the file and the line').toMatch(/2026\.journal\D{1,10}12\b/);
+		for (const amount of ['40.00', '44.25', '84.25']) {
+			// The spec doesn't say which sign the parts have.
+			expect(pageText()).toContain(amount);
+		}
+	});
+
+	it('are those of the row that was opened last, however slow another one is', async () => {
+		const { wholeFoods, hardware } = addBooks();
+		await openList();
+		const release = backend.hold('GET', new RegExp(`/entries/${wholeFoods}$`));
+		await fireEvent.click(detailsOf(WHOLE_FOODS));
+		await settle();
+		await fireEvent.click(detailsOf(HARDWARE));
+		await settle();
+		release();
+		await settle();
+
+		// Either only the second one is open now, or each has a field of its own.
+		const values = screen.getAllByLabelText<HTMLTextAreaElement>(LABEL).map(({ value }) => value);
+		const [first, second] = [wholeFoods, hardware].map((id) => transactions.textOf(id));
+		expect(values.length === 1 ? values : [...values].sort()).toEqual(
+			values.length === 1 ? [second] : [first, second].sort()
+		);
+	});
+});
+
+describe('editing the text', () => {
+	it('replaces the transaction, and shows it in the list', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		const input = await openText(WHOLE_FOODS, wholeFoods);
+
+		await type(input, input.value.replace('84.20', '48.20').replace('Whole Foods', 'Corner shop'));
+		await press('Save');
+
+		await waitFor(() => expectMoney(words('Corner shop, Dec 1'), '−48.20'));
+		expect(transactions.get(wholeFoods)).toMatchObject({ payee: 'Corner shop' });
+		expect(transactions.textOf(wholeFoods)).toContain('; receipt in the drawer');
+		expect(transactions.all).toHaveLength(4);
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it.each([
+		{ why: 'hledger refuses it', reason: UNBALANCED },
+		{ why: 'the app is unreachable', reason: "Couldn't reach the app" }
+	])('keeps what was typed when $why', async ({ reason }) => {
+		const { wholeFoods } = addBooks();
+		const before = transactions.textOf(wholeFoods);
+		await openList();
+		const input = await openText(WHOLE_FOODS, wholeFoods);
+		const balanced = before.replace('84.20', '48.20');
+		const typed =
+			reason === UNBALANCED ? balanced.replace('Checking', 'Checking  -1.00 USD') : balanced;
+		backend.offline = reason !== UNBALANCED;
+		await type(input, typed);
+		await press('Save');
+
+		await findAlert(reason);
+		backend.offline = false;
+		await settle();
+		expect(field(LABEL)).toHaveValue(typed);
+		expect(transactions.textOf(wholeFoods)).toBe(before);
+
+		await type(field(LABEL), balanced);
+		await press('Save');
+		await waitFor(() => expect(transactions.textOf(wholeFoods)).toBe(balanced));
+		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+	});
+
+	it('does not overwrite a change made since, but shows it next to what was typed', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		const input = await openText(WHOLE_FOODS, wholeFoods);
+		const before = input.value;
+		const theirs = before.replace('with the coupon', 'paid twice');
+		const mine = before.replace('84.20', '48.20');
+		transactions.edit(wholeFoods, theirs);
+		await type(input, mine);
+		await press('Save');
+
+		await findAlert(CHANGED);
+		const shown = () => {
+			const typed = [...document.querySelectorAll('textarea')].map(({ value }) => value);
+			return [pageText(), ...typed].join('\n');
+		};
+		await waitFor(() => expect(shown()).toContain('paid twice'));
+		expect(field(LABEL)).toHaveValue(mine);
+		expect(transactions.textOf(wholeFoods)).toBe(theirs);
+
+		// Having seen both, someone can still decide for what they typed.
+		await press('Save');
+		await waitFor(() => expect(transactions.textOf(wholeFoods)).toBe(mine));
+	});
+
+	it('changes nothing when cancelled', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		const input = await openText(WHOLE_FOODS, wholeFoods);
+		await type(input, 'something else');
+		await press('Cancel');
+		await waitFor(() => expect(screen.queryByLabelText(LABEL)).toBeNull());
+
+		await openText(WHOLE_FOODS, wholeFoods);
+		expect(backend.sent).toEqual([]);
+	});
+
+	it('keeps what is typed while another row is saved', async () => {
+		const { wholeFoods, hardware } = addBooks();
+		await openList();
+		const input = await openText(WHOLE_FOODS, wholeFoods);
+		await type(input, 'half a thought');
+
+		await choose(picker(HARDWARE), 'Rent');
+		await waitFor(() => expect(transactions.get(hardware).categories).toEqual(['Expenses:Rent']));
+		await screen.findByRole('link', { name: '2 to review' });
+		await settle();
+
+		expect(field(LABEL)).toHaveValue('half a thought');
+	});
+});
+
+describe('deleting', () => {
+	it('asks first, and then deletes only this one', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		await openText(WHOLE_FOODS, wholeFoods);
+		await askToDelete();
+		await press('Keep it');
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep it' })).toBeNull());
+		expect(backend.sent).toEqual([]);
+
+		await askToDelete();
+		await press('Delete');
+
+		await waitFor(() => expect(listed()).toHaveLength(3));
+		expect(listed()).not.toContain(WHOLE_FOODS);
+		expect(transactions.all.map(({ id }) => id)).not.toContain(wholeFoods);
+		await screen.findByRole('link', { name: '2 to review' });
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it.each([
+		{ why: 'it changed since', reason: CHANGED },
+		{ why: 'saving fails', reason: 'The disk is full' }
+	])('deletes nothing and says so when $why', async ({ reason }) => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		await openText(WHOLE_FOODS, wholeFoods);
+		await askToDelete();
+		if (reason === CHANGED) {
+			const text = transactions.textOf(wholeFoods);
+			transactions.edit(wholeFoods, text.replace('coupon', 'voucher'));
+		} else backend.failNext('DELETE', /./, reason);
+
+		await press('Delete');
+
+		await findAlert(reason);
+		await settle();
+		expect(listed()).toContain(WHOLE_FOODS);
+		expect(transactions.all).toHaveLength(4);
+		expect(statusText()).not.toMatch(/deleted/i);
+	});
+});

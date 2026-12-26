@@ -10,7 +10,15 @@
 		quantityProblem,
 		today
 	} from '$lib/input';
-	import { Button, focusFirstInvalid, Notice, SavingNote, startOn, TextField } from '$lib/ui';
+	import {
+		Button,
+		focusFirstInvalid,
+		Notice,
+		Reason,
+		SavingNote,
+		startOn,
+		TextField
+	} from '$lib/ui';
 	import { MAX_LENGTH, saveUpdate, SIGN_HINT, type Holding } from './data';
 
 	interface Props {
@@ -156,7 +164,7 @@
 		/>
 	</div>
 	{#if error}
-		<Notice tone="error">{error}</Notice>
+		<Notice tone="error"><Reason reason={error} /></Notice>
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary" disabled={busy && !saving}>Save</Button>

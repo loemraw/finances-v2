@@ -45,8 +45,3 @@ class Settings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()
-
-
-def reset_settings_cache() -> None:
-    """Clear cached settings (primarily for tests overriding env vars)."""
-    get_settings.cache_clear()

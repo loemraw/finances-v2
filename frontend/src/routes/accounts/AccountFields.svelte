@@ -80,8 +80,7 @@
 	{#if categories && !draft.isEveryday}
 		<SelectField
 			label="Show in the budget under"
-			options={[{ value: OWN_LINE, label: 'Its own line' }]}
-			groups={groupPlaces(categories, [])}
+			options={[{ value: OWN_LINE, label: 'Its own line' }, ...groupPlaces(categories, [])]}
 			bind:value={draft.budgetUnder}
 		/>
 	{/if}

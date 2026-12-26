@@ -137,8 +137,7 @@
 		{#if !line}
 			<SelectField
 				label="What for"
-				options={[{ value: '', label: 'Choose…' }]}
-				groups={groupPlaces(targetable, accounts)}
+				options={[{ value: '', label: 'Choose…' }, ...groupPlaces(targetable, accounts)]}
 				bind:value={place}
 				error={errors.place}
 			/>

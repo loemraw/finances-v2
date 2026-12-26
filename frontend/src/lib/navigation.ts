@@ -11,12 +11,24 @@ export const MAIN_SECTIONS = [
 /** What a link that goes up to each route says, unless its page knows a better name. */
 const PLACE_NAMES: Record<string, string> = {
 	'/accounts': 'All accounts',
-	'/accounts/[id]': 'Account'
+	'/accounts/[id]': 'Account',
+	'/transactions': 'All transactions'
 };
 
 /** The page of an account. Its id is a name, which may hold any character. */
 export function accountAddress(id: string): string {
 	return `/accounts/${encodeURIComponent(id)}`;
+}
+
+/** The transactions that a search finds. */
+export function searchAddress(q: string): string {
+	return q ? `/transactions?${new URLSearchParams({ q })}` : '/transactions';
+}
+
+/** The search for everything in an account, and in those under it. */
+export function accountSearch(id: string): string {
+	const name = id.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&').replaceAll('"', '.');
+	return `acct:"^${name}(:|$)"`;
 }
 
 /** The address one level up, or null for a main section. */

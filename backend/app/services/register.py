@@ -6,11 +6,20 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, amount_of, exact_name, exactly, table
+from ..books import (
+    Books,
+    amounts_of,
+    exact_account,
+    exact_name,
+    exactly,
+    parse_report,
+    table,
+    without_lot,
+)
 from ..money import plain
 from ..schemas import EntryOut, RegisterEntryOut, RegisterOut
 from .errors import NotFoundError
-from .overview import OWNED, UNEXPLAINED
+from .overview import NO_ACCOUNT, UNEXPLAINED, identities, is_owned
 from .unmoved import Unmoved, read_unmoved, unmoved_command
 
 
@@ -18,35 +27,41 @@ def read_register(
     books: Books, account_id: str, asset: str, *, before: str | None, limit: int
 ) -> RegisterOut:
     """The transactions of one asset in an account up to today, newest first."""
-    # With the asset as the last part of its account, a register shows only that asset. Not even
-    # a query by asset does: it also finds what was bought with it.
-    holding = f"{account_id}:{asset}"
-    by_asset = ["--pivot", "acct:cur"]
+    names = books.names()
+    if account_id not in identities(filter(is_owned, names.accounts), {}):
+        raise NotFoundError(NO_ACCOUNT)
+    # Not even a query by asset shows only that asset: it also finds what was bought with it.
+    account = exact_account(account_id)
     until = ["-e", str(date.today() + timedelta(days=1))]
-    known, found, ids, unmoved = books.outputs(
-        ["accounts", OWNED],
-        ["accounts", "--used", *by_asset, f"{exact_name(account_id).removesuffix('$')}:"],
-        ["register", exact_name(account_id), "-E", "--pivot", "id", "-O", "csv", *until],
-        unmoved_command(exact_name(account_id), *until),
+    exact = ["-E", "-O", "csv", *exactly(names.assets)]
+    # Its lots are the only accounts under it that belong to it.
+    under = f"not:acct:{exact_name(account_id).removesuffix('$')}:[^{{]"
+    lines, postings, unmoved = books.outputs(
+        ["aregister", exact_name(account_id), under, *exact, *until],
+        ["register", account, "--pivot", "id", *exact, *until],
+        unmoved_command(account, *until),
     )
-    if account_id not in known.splitlines():
-        raise NotFoundError("There's no such account.")
-    lines = ""
-    if holding in found.splitlines():  # asked about anything else, `aregister` fails
-        only = [exact_name(holding), f"not:acct:{exact_name(holding).removesuffix('$')}:"]
-        as_table = ["-O", "csv", *exactly([asset])]
-        [lines] = books.outputs(["aregister", *only, "-E", *by_asset, *as_table, *until])
-    id_of = {row["txnidx"]: row["account"].strip("()[]") for row in table(ids)}
+    id_of = {}
+    moved = set()
+    # After the last posting of each transaction. The balance that `aregister` gives also counts
+    # transactions that only touch an account below this one.
+    balance_of = {}
+    for row in table(postings):
+        id_of[row["txnidx"]] = row["account"].strip("()[]")
+        balance_of[row["txnidx"]] = amounts_of(row["total"]).get(asset, Decimal(0))
+        if asset in amounts_of(row["amount"]):
+            moved.add(row["txnidx"])
     rows = [
         _Row(
             day=row["date"],
             transaction=int(row["txnidx"]),
             description=row["description"],
-            change=amount_of(row["amount"]),
-            balance=amount_of(row["balance"]),
-            is_update=row["otheraccounts"].rpartition(":")[0] == UNEXPLAINED,
+            change=amounts_of(row["amount"]).get(asset, Decimal(0)),
+            balance=balance_of[row["txnidx"]],
+            is_update=row["otheraccounts"] == UNEXPLAINED,
         )
         for row in table(lines)
+        if row["txnidx"] in moved
     ]
     for update in read_unmoved(unmoved):
         if update.account == account_id and update.asset == asset:
@@ -111,6 +126,17 @@ def read_entry(books: Books, entry_id: str) -> EntryOut:
 
 def delete_entry(books: Books, entry_id: str, *, expected: str) -> None:
     with books.write("Delete a transaction") as draft:
-        header = draft.entry(entry_id).text.split("\n")[0]
-        draft.message = f"Delete {header.partition(';')[0].strip()}"
+        draft.entry(entry_id)  # raises if it's gone
+        accounts = identities(draft.names().accounts, draft.accounts())
+
+        def describe(answers: list[str]) -> None:
+            for entry in parse_report(answers[0]):
+                named = {without_lot(posting["paccount"]): None for posting in entry["tpostings"]}
+                owned = [accounts[name].title for name in named if is_owned(name)]
+                what = entry["tdescription"] or "the entry"
+                where = f" from {' and '.join(owned)}" if owned else ""
+                draft.message = f"Delete {what} of {entry['tdate']}{where}"
+
+        query = f"tag:^id$={exact_name(entry_id)}"
+        draft.confirm(["print", query, "-O", "json"], judge=describe)
         draft.delete(entry_id, expected=expected)

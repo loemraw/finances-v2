@@ -135,14 +135,18 @@ class Store:
     @contextmanager
     def scratch(self) -> Iterator[Path]:
         """A folder for work in progress. A later write cleans up after a killed process."""
-        with tempfile.TemporaryDirectory(dir=self._private, prefix=_SCRATCH_PREFIX) as name:
+        with tempfile.TemporaryDirectory(
+            dir=self._private, prefix=_SCRATCH_PREFIX, ignore_cleanup_errors=True
+        ) as name:
             yield Path(name)
 
-    def apply(self, before: Snapshot, after: Snapshot, message: str) -> str:
+    def apply(
+        self, before: Snapshot, after: Snapshot, message: str, *, undoes: str | None = None
+    ) -> str:
         """Turn the files from `before` into `after`, as one new commit. Needs the write lock."""
         with _explained(), self.scratch() as scratch:
             head = self.head
-            commit = self.git.commit(head, after, message, scratch)
+            commit = self.git.commit(head, after, message, scratch, undoes=undoes)
             if head and self.git.files(head) == before:
                 start = head
             else:
@@ -162,9 +166,13 @@ class Store:
                     self._replace_files(after, before, scratch)
                     self._clear_pending()
                     raise
-                self._clear_pending()
+                # The change counts by now, so from here on nothing may fail. A `pending` that
+                # stays is cleared by whoever comes next.
                 self.head = commit
-        self.git.tidy()
+                with suppress(OSError):
+                    self._clear_pending()
+        with suppress(GitError, OSError):
+            self.git.tidy()
         return commit
 
     def _ensure_repository(self) -> None:
@@ -235,7 +243,9 @@ class Store:
             if not self.git.is_ancestor(commit, of=head):
                 [details] = self.git.commits([commit])
                 files = self.git.files(commit)
-                commit = self.git.commit(head, files, details.message, scratch)
+                commit = self.git.commit(
+                    head, files, details.message, scratch, undoes=details.undoes
+                )
                 self._set_pending(start, commit, scratch)
                 self.git.advance(commit, head)
         # The commit counts by now, so nothing may fail any more. The next one fills the index too.

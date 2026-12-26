@@ -10,6 +10,7 @@ import {
 	prepare,
 	press,
 	settle,
+	showOlderFromKeyboard,
 	statusText,
 	textOf
 } from '../accounts/testing/harness';
@@ -33,6 +34,14 @@ function about(message: string): HTMLElement {
 
 const undoOf = (message: string) => within(about(message)).getByRole('button', { name: UNDO });
 
+/** Whether a change is said to be undone. One that is can't be undone again. */
+function isUndone(message: string): boolean {
+	const says = /\bUndone\b/.test(textOf(about(message)));
+	const button = within(about(message)).queryByRole('button', { name: UNDO });
+	expect(button === null, `"${message}" has no Undo button`).toBe(says);
+	return says;
+}
+
 function addChanges(): void {
 	backend.addChange({
 		at: '2026-12-15T14:05:00Z',
@@ -49,6 +58,8 @@ function addChanges(): void {
 		diff: diffOf('2026.journal', { added: ['2026-12-24 Statement'] })
 	});
 }
+
+const focused = () => document.activeElement as HTMLElement;
 
 async function openHistory(): Promise<void> {
 	await open('/history');
@@ -149,6 +160,39 @@ describe('the history', () => {
 		await waitFor(() => expect(undoOf('Undo: Update Checking')).toBeEnabled());
 	});
 
+	it('says which change was undone, and offers to undo only the others', async () => {
+		addChanges();
+		const { id } = backend.changes[0]!;
+		const at = '2026-12-25T01:10:00Z';
+		const diff = diffOf('2026.journal', { removed: ['2026-12-24 Statement'] });
+		backend.addChange({ at, message: 'Undo: Update Checking', diff, undoes: id });
+		await openHistory();
+
+		expect(isUndone('Update Checking')).toBe(true);
+		expect(isUndone('Undo: Update Checking')).toBe(false);
+		expect(isUndone('Rename Everyday to Checking')).toBe(false);
+	});
+
+	it('brings the button back when the undo is undone', async () => {
+		addChanges();
+		await openHistory();
+		expect(isUndone('Update Checking')).toBe(false);
+
+		undoOf('Update Checking').click();
+		await screen.findByText('Undo: Update Checking');
+		await waitFor(() => expect(isUndone('Update Checking')).toBe(true));
+		expect(isUndone('Rename Everyday to Checking')).toBe(false);
+		await waitFor(() => expect(undoOf('Undo: Update Checking')).toBeEnabled());
+
+		undoOf('Undo: Update Checking').click();
+		await screen.findByText('Redo: Update Checking');
+		await waitFor(() => expect(undoOf('Update Checking')).toBeEnabled());
+		expect(isUndone('Update Checking')).toBe(false);
+		expect(isUndone('Undo: Update Checking')).toBe(true);
+		expect(isUndone('Redo: Update Checking')).toBe(false);
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
 	it('says why a change cannot be undone any more', async () => {
 		addChanges();
 		await openHistory();
@@ -208,7 +252,8 @@ describe('the history', () => {
 		expect(backend.sent).toHaveLength(1);
 	});
 
-	it('shows 50 at a time, and the older ones when asked', async () => {
+	/** 59 changes and the beginning of the books, which is one page and ten more. */
+	function addManyChanges(): void {
 		for (let number = 1; number <= 59; number++) {
 			const at = new Date(Date.UTC(2026, 10, 1, 12, number)).toISOString();
 			backend.addChange({
@@ -217,6 +262,10 @@ describe('the history', () => {
 				diff: diffOf('2026.journal', { added: ['; A comment'] })
 			});
 		}
+	}
+
+	it('shows 50 at a time, and the older ones when asked', async () => {
+		addManyChanges();
 		await openHistory();
 		expect(document.body).toHaveTextContent('Change 59.');
 		expect(document.body).toHaveTextContent('Change 10.');
@@ -227,6 +276,16 @@ describe('the history', () => {
 		await waitFor(() => expect(document.body).toHaveTextContent('Change 9.'));
 		expect(document.body).toHaveTextContent('New books');
 		expect(offersOlder(), 'nothing is older').toBe(false);
+	});
+
+	it('moves the focus to the first older change once there is nothing older to ask for', async () => {
+		addManyChanges();
+		await openHistory();
+
+		await showOlderFromKeyboard();
+
+		await waitFor(() => expect(offersOlder()).toBe(false));
+		await waitFor(() => expect(about('Change 9.')).toContainElement(focused()));
 	});
 
 	it.each([

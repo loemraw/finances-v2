@@ -121,7 +121,7 @@ export function groupPlaces(ids: string[], accounts: Account[]): SelectGroup[] {
 		group('Money out', (id) => isCategory(id) && !isIncome(id)),
 		group('Money in', isIncome),
 		group('Accounts', (id) => !isCategory(id))
-	];
+	].filter(({ options }) => options.length > 0);
 }
 
 /** Without its sign. */

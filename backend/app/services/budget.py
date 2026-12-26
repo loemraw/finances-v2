@@ -86,7 +86,7 @@ class Places:
         account = self._accounts.get(name)
         if account is None or is_category(name):
             return (name.partition(":")[2] or name).replace(":", ": ")
-        return f"{account.name} at {account.bank}" if account.bank else account.name
+        return account.title
 
     def line_of(self, name: str, targets: Iterable[str]) -> str:
         """The line that a place belongs to, given those with a target."""

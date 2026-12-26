@@ -44,6 +44,10 @@ def _price(raw: str) -> str:
     return canonicalize_rate(raw, field="The price")
 
 
+def _amount(raw: str) -> str:
+    return canonicalize_quantity(raw, field="The amount")
+
+
 def _written_out(raw: str) -> str:
     if "e" in raw.lower():
         raise ValueError("Write the number out, without an exponent")
@@ -53,12 +57,12 @@ def _written_out(raw: str) -> str:
 # Only spaces are cut off. A line break is refused later on, also at the end.
 Trimmed = AfterValidator(lambda text: text.strip(" "))
 Text = Annotated[str, StringConstraints(max_length=120), Trimmed]
-Symbol = Annotated[str, StringConstraints(max_length=32), Trimmed]
 Note = Annotated[str, StringConstraints(max_length=500), Trimmed]
 Day = Annotated[date, BeforeValidator(_day)]
 Month = Annotated[str, BeforeValidator(_month)]
 WrittenOut = AfterValidator(_written_out)
 Quantity = Annotated[str, WrittenOut, AfterValidator(canonicalize_quantity)]
+Amount = Annotated[str, WrittenOut, AfterValidator(_amount)]
 Price = Annotated[str, WrittenOut, AfterValidator(_price)]
 
 
@@ -91,7 +95,7 @@ class BookOut(BaseModel):
 
 
 class MainAssetIn(_Input):
-    symbol: Symbol
+    symbol: Text
     name: Text | None = None
 
 
@@ -173,7 +177,7 @@ class AccountUpdateIn(_Input):
 
 
 class HoldingUpdateIn(_Input):
-    asset: Symbol
+    asset: Text
     asset_name: Text | None = None
     quantity: Quantity | None = None
     price: Price | None = None
@@ -214,12 +218,109 @@ class EntryDeleteIn(_Input):
     expected: str
 
 
-# The budget. Money out is negative, and money in is positive.
+# Transactions
+
+
+class TransactionKind(StrEnum):
+    SPENDING = "spending"
+    INCOME = "income"
+    MOVE = "move"
+    TRADE = "trade"
+    OTHER = "other"
+
+
+class Review(StrEnum):
+    """hledger's own marks: `!` for what's to review, and `*` for what's reviewed."""
+
+    TO_REVIEW = "to_review"
+    REVIEWED = "reviewed"
 
 
 class AmountOut(BaseModel):
     asset: str
     quantity: str
+
+
+class PostingOut(BaseModel):
+    """`cost` is what all of it cost together, also where the books say what one did."""
+
+    account: str
+    amount: AmountOut
+    cost: AmountOut | None
+    note: str | None
+
+
+class TransactionOut(BaseModel):
+    """`text` is how it's written in the books, to give as `expected` with a change."""
+
+    id: str
+    date: str
+    payee: str
+    note: str | None
+    review: Review | None
+    upcoming: bool
+    kind: TransactionKind
+    change: list[AmountOut]
+    accounts: list[str]
+    categories: list[str]
+    postings: list[PostingOut]
+    text: str
+
+
+class TransactionsOut(BaseModel):
+    """`to_review_version` is another one once `q` finds others to review, or one has changed."""
+
+    transactions: list[TransactionOut]
+    next: str | None
+    to_review: int
+    to_review_found: int
+    to_review_version: str
+
+
+class TransactionCreateIn(_Input):
+    """`amount` is the change in `account`, or what's moved from it to `to_account`."""
+
+    date: Day
+    payee: Text
+    note: Note | None = None
+    amount: Amount
+    asset: Text | None = None
+    account: str
+    category: str | None = None
+    to_account: str | None = None
+
+
+class TransactionUpdateIn(_Input):
+    """Only what's given changes. A null for `review` takes the mark away."""
+
+    expected: str
+    category: str | None = None
+    new_category: Annotated[str, StringConstraints(max_length=240), Trimmed] | None = None
+    review: Review | None = None
+
+
+class ReviewAllIn(_Input):
+    q: str
+    version: str
+
+
+class EntryUpdateIn(_Input):
+    expected: str
+    text: str
+
+
+class CategoryOut(BaseModel):
+    """`used` counts the parts of transactions in it."""
+
+    id: str
+    used: int
+
+
+class CategoriesOut(BaseModel):
+    categories: list[CategoryOut]
+
+
+# The budget. Money out is negative, and money in is positive.
 
 
 class TargetOut(BaseModel):
@@ -274,6 +375,7 @@ class ChangeOut(BaseModel):
     at: datetime
     message: str
     diff: str
+    undone: bool
     can_undo: bool
 
 
