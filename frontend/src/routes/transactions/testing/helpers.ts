@@ -90,6 +90,17 @@ export function row(who: string): HTMLElement {
 
 export const words = (who: string) => textOf(row(who));
 
+/** What is said about a transaction in its row, or right below it. */
+export function wordsAt(who: string): string {
+	const said = [words(who)];
+	let next = row(who).nextElementSibling;
+	while (next && !next.querySelector('[aria-label^="Details of "]')) {
+		said.push(textOf(next));
+		next = next.nextElementSibling;
+	}
+	return said.join(' ');
+}
+
 /** The transactions that are listed, from top to bottom. */
 export const listed = () =>
 	screen
