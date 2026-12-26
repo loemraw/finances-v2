@@ -13,17 +13,28 @@
 
 	let { data }: PageProps = $props();
 
+	/** How long the rows wait for the names of the accounts, which take longer with many years. */
+	const PATIENCE = 500;
+
 	/** What is typed, which starts as what the address asks for. */
-	let typed = $derived(data.q);
+	let typed = $state(untrack(() => data.q));
+	/** The search that was sent from the field, until it's answered. */
+	let sent: string | null = null;
+	/** Something was typed since then, so its answer leaves the field alone. */
+	let isTyping = false;
 	/** What's wrong with the books, which the rows don't wait for. */
 	let problem = $state(untrack(() => (data.state === 'failed' ? data.problem : null)));
 	let accounts = $state.raw(lastAccountNames());
+	let isNamed = $state(false);
 	let search: HTMLFormElement | undefined = $state();
 
 	async function loadRest() {
 		await Promise.all([
 			loadProblem().then((found) => (problem = found)),
-			loadAccountNames().then((names) => (accounts = names))
+			loadAccountNames().then((names) => {
+				accounts = names;
+				isNamed = true;
+			})
 		]);
 	}
 
@@ -32,6 +43,8 @@
 	}
 
 	async function find(q: string) {
+		sent = q === data.q ? null : q;
+		isTyping = false;
 		// A newer search replaces one that is still loading.
 		await goto(searchAddress(q), { keepFocus: true });
 	}
@@ -46,7 +59,21 @@
 		search?.querySelector('input')?.focus();
 		void find('');
 	}
-	onMount(() => void loadRest());
+
+	const asked = $derived(data.q);
+	$effect(() => {
+		// Going back or following a link always changes the field.
+		if (asked !== sent || !isTyping) {
+			typed = asked;
+		}
+		sent = null;
+	});
+
+	onMount(() => {
+		void loadRest();
+		const timer = setTimeout(() => (isNamed = true), PATIENCE);
+		return () => clearTimeout(timer);
+	});
 </script>
 
 <PageHeader title="Transactions">
@@ -57,7 +84,13 @@
 
 <BooksProblem {problem} oncheck={checkAgain} />
 
-<form class="ui-search" role="search" onsubmit={submit} bind:this={search}>
+<form
+	class="ui-search"
+	role="search"
+	onsubmit={submit}
+	oninput={() => (isTyping = true)}
+	bind:this={search}
+>
 	<TextField
 		label="Search transactions"
 		type="search"
@@ -71,9 +104,11 @@
 </form>
 
 {#if data.state === 'ready'}
-	{#key data}
-		<TransactionList initial={data} {accounts} />
-	{/key}
+	{#if isNamed}
+		{#key data}
+			<TransactionList initial={data} {accounts} />
+		{/key}
+	{/if}
 {:else if data.state === 'refused'}
 	<Notice tone="error"><Reason text={data.reason} /></Notice>
 {:else if data.reason !== problem}

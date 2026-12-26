@@ -2,14 +2,13 @@
 	import { tick } from 'svelte';
 	import { api, unwrap, type Schemas } from '$lib/api/client';
 	import { formatDate } from '$lib/format';
-	import { Button, Notice, SavingNote, SelectField } from '$lib/ui';
+	import { Button, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
 	import {
 		categoryToChoose,
 		countParts,
 		describeAccounts,
 		describeChange,
 		DIRECTIONS,
-		groupCategories,
 		loadEntry,
 		nameOf,
 		readFailure,
@@ -24,6 +23,8 @@
 	interface Props {
 		transaction: Transaction;
 		names: Names;
+		/** The choices for a category. */
+		groups: SelectGroup[];
 		/** Nothing can be saved, because the page shows the books from before a save. */
 		disabled: boolean;
 		/** How many rows are saving, this one included. */
@@ -36,6 +37,7 @@
 	let {
 		transaction,
 		names,
+		groups,
 		disabled,
 		rowsSaving = $bindable(),
 		onsaved,
@@ -48,7 +50,6 @@
 	const title = $derived(titleOf(transaction));
 	const category = $derived(categoryToChoose(transaction));
 	const options = $derived.by(() => {
-		const groups = groupCategories(names);
 		// Such as the other side of an opening balance.
 		const isElsewhere = category !== null && !names.categories.includes(category);
 		return [

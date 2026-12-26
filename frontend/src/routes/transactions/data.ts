@@ -27,7 +27,7 @@ export interface Names {
 }
 
 export type ListPage = { q: string } & (
-	| { state: 'ready'; list: Transactions; categories: string[] }
+	| { state: 'ready'; askedAt: number; list: Transactions; categories: string[] }
 	/** hledger doesn't understand the search. */
 	| { state: 'refused'; reason: string }
 	| Failed
@@ -50,11 +50,12 @@ export async function loadCategories(fetch?: Fetch): Promise<string[]> {
 
 /** The rows alone. What the accounts are called takes longer, so the page asks for it itself. */
 export async function loadListPage(q: string, fetch?: Fetch): Promise<ListPage> {
+	const askedAt = performance.now();
 	const categories = loadCategories(fetch);
 	categories.catch(() => {});
 	try {
 		const list = await loadList(q, {}, fetch);
-		return { q, state: 'ready', list, categories: await categories };
+		return { q, state: 'ready', askedAt, list, categories: await categories };
 	} catch (err) {
 		const reason = reasonFor(err);
 		const problem = await loadProblem(fetch);

@@ -43,17 +43,16 @@
 </script>
 
 <div class={classes} data-ui="field" data-invalid={error ? 'true' : undefined}>
-	<label
-		class={labelHidden ? 'ui-field__label ui-visually-hidden' : 'ui-field__label'}
-		data-ui="field-label"
-		for="{id}-control"
-	>
-		{label}{#if qualifier}<span class="ui-field__qualifier">{` (${qualifier})`}</span>{/if}
-	</label>
+	{#if !labelHidden}
+		<label class="ui-field__label" data-ui="field-label" for="{id}-control">
+			{label}{#if qualifier}<span class="ui-field__qualifier">{` (${qualifier})`}</span>{/if}
+		</label>
+	{/if}
 	<select
 		id="{id}-control"
 		class="ui-field__control"
 		data-ui="field-control"
+		aria-label={labelHidden ? label : undefined}
 		aria-invalid={error ? 'true' : undefined}
 		aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined}
 		{disabled}

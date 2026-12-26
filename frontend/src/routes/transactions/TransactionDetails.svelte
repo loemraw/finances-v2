@@ -91,7 +91,8 @@
 			} catch (again) {
 				problem = readFailure(again).reason;
 			}
-			await onsaved('Nothing was saved.');
+			// The row may be outdated too. Saving again doesn't have to wait for that.
+			void onsaved('Nothing was saved.');
 		}
 	}
 

@@ -1,9 +1,17 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import { searchAddress } from '$lib/navigation';
 	import { Button, Notice, Table } from '$lib/ui';
-	import { loadCategories, loadList, TO_REVIEW, type ListPage, type Names } from './data';
+	import {
+		groupCategories,
+		loadCategories,
+		loadList,
+		TO_REVIEW,
+		type ListPage,
+		type Names
+	} from './data';
+	import { refreshAfter, show } from './shown';
 	import TransactionRow from './TransactionRow.svelte';
 
 	interface Props {
@@ -18,6 +26,7 @@
 	const { q } = untrack(() => initial);
 	let categories = $state.raw(untrack(() => initial.categories));
 	const names = $derived<Names>({ accounts, categories });
+	const groups = $derived(groupCategories(names));
 	let list = $state.raw(untrack(() => initial.list));
 	/** What was saved, if the rows don't show it themselves. */
 	let done = $state<string | null>(null);
@@ -37,7 +46,7 @@
 	const isStale = $derived(stale !== null);
 
 	/** Load the rows that are shown again, keeping them if that fails. */
-	async function refresh(saved: string, isNewCategory = false) {
+	async function refresh(saved: string, isNewCategory: boolean) {
 		const refreshing = ++started;
 		const focused = document.activeElement?.closest<HTMLElement>('[data-transaction]')?.dataset;
 		const place = list.transactions.findIndex(({ id }) => id === focused?.transaction);
@@ -84,13 +93,13 @@
 	}
 
 	async function finish(saved: string) {
-		await refresh(saved);
+		await refreshAfter(saved);
 		done = saved;
 		await focusResult();
 	}
 
 	async function refreshAgain() {
-		await refresh(stale ?? '');
+		await refresh(stale ?? '', true);
 		await focusResult();
 	}
 
@@ -114,7 +123,7 @@
 		} catch (err) {
 			markError = reasonFor(err);
 			// There may be others now, and the number on the button should be right.
-			await refresh('Nothing was marked.');
+			await refreshAfter('Nothing was marked.');
 		}
 		marking = false;
 	}
@@ -136,6 +145,8 @@
 		}
 		loadingOlder = false;
 	}
+
+	onMount(() => show(refresh, initial.askedAt));
 
 	onDestroy(() => {
 		isGone = true;
@@ -202,9 +213,10 @@
 					<TransactionRow
 						{transaction}
 						{names}
+						{groups}
 						disabled={isStale || marking}
 						bind:rowsSaving
-						onsaved={refresh}
+						onsaved={refreshAfter}
 						ondeleted={finish}
 					/>
 				{/each}
