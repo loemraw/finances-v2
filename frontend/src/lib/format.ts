@@ -36,6 +36,17 @@ export function formatMoney(amount: string, code: string | null): string {
 	return roundMoney(amount, code);
 }
 
+/** The same for what something changed by, so a gain has a plus sign. */
+export function formatGain(amount: string, code: string | null): string {
+	return `${!amount.startsWith('-') && isVisible(amount, code) ? '+' : ''}${formatMoney(amount, code)}`;
+}
+
+/** Whether it's at least the smallest amount that money in this currency is shown with. */
+export function isVisible(amount: string, code: string | null): boolean {
+	const [whole = '', fraction = ''] = amount.split('.');
+	return /[1-9]/.test(whole + fraction.slice(0, currencyDecimals(code) ?? 2));
+}
+
 /** Like formatMoney, but below 1 with up to four significant digits, so it never reads as zero. */
 export function formatPrice(amount: string, code: string | null): string {
 	const zeros = /^-?0?\.(0*)[1-9]/.exec(amount)?.[1];

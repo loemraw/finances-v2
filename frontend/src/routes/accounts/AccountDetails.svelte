@@ -3,7 +3,7 @@
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { formatDate, formatList, formatMoney, formatPrice, formatQuantity } from '$lib/format';
-	import { accountAddress, searchAddress } from '$lib/navigation';
+	import { accountAddress, changesAddress, searchAddress } from '$lib/navigation';
 	import { Button, Figure, LinkButton, Notice, PageHeader, Reason, Table } from '$lib/ui';
 	import AddHoldingForm from './AddHoldingForm.svelte';
 	import { assetName, isZero, loadRegister, type Holding, type RegisterEntry } from './data';
@@ -371,6 +371,7 @@
 						: 'they have'} no price.
 				</p>
 			{/if}
+			<p><a href={changesAddress({ of: account.id })}>What changed</a></p>
 		</Figure>
 	{/if}
 

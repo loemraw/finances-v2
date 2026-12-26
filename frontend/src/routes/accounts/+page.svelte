@@ -3,7 +3,7 @@
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { formatList, formatMoney } from '$lib/format';
 	import { reload } from '$lib/moves';
-	import { accountAddress } from '$lib/navigation';
+	import { accountAddress, changesAddress } from '$lib/navigation';
 	import { Figure, LinkButton, LoadProblem, PageHeader } from '$lib/ui';
 	import AssetsTable from './AssetsTable.svelte';
 	import AccountsTables from './AccountsTables.svelte';
@@ -75,6 +75,7 @@
 					{/if}
 				</p>
 			{/each}
+			<p><a href={changesAddress({})}>What changed</a></p>
 		</Figure>
 	{/if}
 

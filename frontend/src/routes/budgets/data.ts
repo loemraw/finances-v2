@@ -81,11 +81,6 @@ export function monthAddress(month: string): string {
 	return `/budgets?month=${month}`;
 }
 
-/** The Transactions page with a search. */
-export function searchAddress(query: string): string {
-	return `/transactions?q=${encodeURIComponent(query)}`;
-}
-
 export function isCategory(id: string): boolean {
 	return /^(income|expenses):/i.test(id);
 }
