@@ -1,7 +1,7 @@
-import { screen, waitFor } from '@testing-library/svelte';
+import { screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import type { Kind, StoredAccount } from './testing/fake-backend';
-import type { StoredBankAccount } from '../banks/testing/fake-banks';
+import { ASKS_OWED, type StoredBankAccount } from '../banks/testing/fake-banks';
 import {
 	backend,
 	banks,
@@ -133,6 +133,51 @@ describe('when the bank and the books disagree', () => {
 		expect(field('As of', await form())).toHaveValue(YESTERDAY);
 		expect(field('Note (optional)', await form())).toHaveValue('Checked');
 		expect(words()).toContain('The bank has 1,234.56 USD');
+	});
+});
+
+describe('the accounts list', () => {
+	const row = async (account: StoredAccount) => {
+		const table = await screen.findByRole('table', { name: 'Accounts' });
+		const link = within(table).getByRole('link', { name: account.name });
+		return textOf(link.closest('tr')!);
+	};
+
+	it('shows which account the bank has something else for, and what', async () => {
+		const account = addSynced('1200', '1234.56');
+		await open('/accounts');
+		expect(await row(account)).toMatch(/The bank has \$?1,234\.56/);
+	});
+
+	it.each([
+		{ when: 'they agree', add: () => addSynced('1234.56', '1234.56') },
+		{ when: 'the server says so', add: () => addSynced('1', '2', { differs: false }) }
+	])('says nothing when $when', async ({ add }) => {
+		const account = add();
+		await open('/accounts');
+		expect(await row(account)).not.toContain('The bank');
+	});
+});
+
+describe('when something about the bank is open', () => {
+	const PROBLEM = { message: 'Chase needs a new login.', url: null };
+
+	it.each([
+		{ what: 'its problem', more: { problem: PROBLEM }, says: PROBLEM.message },
+		{ what: 'the question what is owed', more: {}, says: ASKS_OWED.message }
+	])('says so on its page, with the way to Banks: $what', async ({ more, says }) => {
+		await openAccount(addSynced('0', '450.25', more, 'credit_card'));
+
+		expect(words()).toContain(says);
+		expect(screen.getAllByRole('link', { name: 'Banks' })[0]).toHaveAttribute('href', '/banks');
+	});
+
+	it('says nothing once it works again', async () => {
+		const account = addSynced('1234.56', '1234.56', { problem: PROBLEM });
+		banks.connections[0]!.accounts[0]!.problem = null;
+		await openAccount(account);
+		expect(words()).not.toContain(PROBLEM.message);
+		expect(screen.queryByRole('link', { name: 'Banks' })).toBeNull();
 	});
 });
 

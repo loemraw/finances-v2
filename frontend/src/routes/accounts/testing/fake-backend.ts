@@ -40,6 +40,7 @@ export interface Account {
 	total: Total;
 	holdings: Holding[];
 	bank_says: BankSays | null;
+	bank_problem: { message: string; url: string | null } | null;
 }
 
 /** What the bank of an account says it holds, and whether the books disagree. */
@@ -306,6 +307,8 @@ export class FakeBackend {
 	offlineAfterSave = false;
 	/** What a bank says about an account, which the fake for banks knows. */
 	bankSays: (account: StoredAccount) => BankSays | null = () => null;
+	/** Why it may not be as its bank has it. */
+	bankProblem: (account: StoredAccount) => Account['bank_problem'] = () => null;
 
 	/** Loses the answer to the next write that is carried out, as when the connection breaks. */
 	losesAnswer = false;
@@ -358,6 +361,15 @@ export class FakeBackend {
 		[date, amount, description]: [date: string, change: string, description: string]
 	): StoredEntry {
 		return this.addEntry(account, asset, { date, amount, description, isUpdate: false });
+	}
+
+	/** Makes an account hold what its bank says, as a sync does. */
+	settle(account: StoredAccount, symbol: string, amount: string): void {
+		const asset = this.assets.find((one) => one.symbol === symbol);
+		if (asset && this.quantityOf(account, asset) !== amount) {
+			const how = { description: 'From the bank', isUpdate: true };
+			this.addEntry(account, asset, { date: today(), amount, ...how });
+		}
 	}
 
 	private addEntry(
@@ -863,7 +875,8 @@ export class FakeBackend {
 			...{ id, name, bank, last4, kind, everyday, closed, holdings },
 			updated: dates.sort(compare).at(-1) ?? null,
 			total: this.total(holdings),
-			bank_says: this.bankSays(account)
+			bank_says: this.bankSays(account),
+			bank_problem: this.bankProblem(account)
 		};
 	}
 
