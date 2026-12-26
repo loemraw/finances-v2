@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 
 MAX_DECIMAL_RAW_LENGTH = 80
 MAX_DECIMAL_FRACTIONAL_DIGITS = 18
 MAX_DECIMAL_TOTAL_DIGITS = 38
+_EXACT = Context(prec=1000)  # Python's own rounds to 28 digits.
 
 
 def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> str:
@@ -107,3 +108,8 @@ def plain(number: Decimal) -> str:
     if "." in text:
         text = text.rstrip("0").removesuffix(".")
     return "0" if number == 0 else text
+
+
+def difference(number: Decimal, other: Decimal) -> Decimal:
+    """What's left of a number without another one, with every digit."""
+    return _EXACT.subtract(number, other)

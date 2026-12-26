@@ -24,6 +24,7 @@ from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
 from .records import Change, Entry, Snapshot
+from .rules import Rule, read_rules
 from .store import Store
 from .undo import added_declarations, undo
 
@@ -169,6 +170,10 @@ class Books:
     def assets(self) -> dict[str, dict[str, str]]:
         """The assets declared in accounts.journal, with their tags."""
         return declared(self._documents(), "commodity")
+
+    def rules(self) -> list[Rule]:
+        """The `~` rules, which say what a month should come to."""
+        return read_rules(self._documents())
 
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""

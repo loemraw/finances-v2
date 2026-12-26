@@ -379,6 +379,14 @@ class Document:
         self.blocks.insert(index + 1, block)
         self._by_id = None
 
+    def insert_apart(self, index: int, text: str) -> None:
+        """Put a new entry after another one, with a blank line between the two."""
+        previous = self.blocks[index]
+        block = Block(text, self._line_end(previous.gap))
+        previous.gap = self._newline * 2 if previous.gap.count("\n") < 2 else previous.gap
+        self.blocks.insert(index + 1, block)
+        self._by_id = None
+
     def insert_before(self, index: int, block: Block) -> None:
         block.gap = self._line_end(block.gap)
         self.blocks.insert(index, block)
