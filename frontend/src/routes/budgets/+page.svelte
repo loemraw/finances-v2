@@ -34,7 +34,7 @@
 {:else}
 	{@const { month } = data.budget}
 	<div class="ui-section__header">
-		<h2 class="ui-section__title">{formatMonth(month)}</h2>
+		<h2 class="ui-section__title" tabindex="-1" data-month>{formatMonth(month)}</h2>
 		<nav class="ui-views" aria-label="Month" data-sveltekit-keepfocus data-sveltekit-noscroll>
 			<a href={monthAddress(monthAfter(month, -1))}>Previous month</a>
 			<a href={monthAddress(monthAfter(month, 1))}>Next month</a>

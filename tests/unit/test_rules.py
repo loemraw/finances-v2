@@ -77,7 +77,7 @@ def test_only_the_months_that_were_meant_change(seed: int) -> None:
         new = change(text, Months(first, first + 1 if by_itself else None), amount)
         if amount is None:
             plan = {m: target for m, target in plan.items() if m not in meant}
-        elif all(m in plan and plan[m][0] == amount for m in meant):
+        elif all(plan.get(m) == (amount, by_itself) for m in meant):
             assert new == text
         else:
             plan |= dict.fromkeys(meant, (Decimal(amount), by_itself))
@@ -106,6 +106,22 @@ def test_comments_stay_whichever_month_a_target_changes_from(
 def test_a_target_that_is_there_already_leaves_two_rules_as_they_are() -> None:
     ended = f"~ monthly from 2026-01 to 2026-09\n    ({FOOD})  600 USD\n\n"
     assert change(ended + MINE, Months(month_number("2026-03")), 600) == ended + MINE
+
+
+def test_the_same_amount_can_be_set_for_other_months() -> None:
+    december = month_number("2026-12")
+    text = change("", Months(december - 1), 500)
+    text = change(text, Months(december, december + 1), 600)
+    text = change(text, Months(december + 1), 600)
+
+    from_december = change(text, Months(december), 600)
+    later = change(from_december, Months(december - 1), 700)
+    assert set(plan_in(later).values()) == {(700, False)}
+
+    only_december = change(from_december, Months(december, december + 1), 600)
+    later = plan_in(change(only_december, Months(december - 1), 700))
+    assert later.pop(december) == (600, True)
+    assert set(later.values()) == {(700, False)}
 
 
 @pytest.mark.parametrize("seed", range(200))

@@ -1,5 +1,6 @@
 import { reasonFor } from '$lib/api/client';
 import { withBook, type Book, type Failed, type Fetch, type Ready } from '$lib/books/book';
+import { accountSearch } from '$lib/navigation';
 import { isCategory, loadBudget } from '../budgets/data';
 import {
 	isZero,
@@ -32,6 +33,8 @@ export interface EditData {
 export interface AccountData {
 	book: Book;
 	account: Account;
+	/** What finds everything in it. */
+	search: string;
 	/** Of one holding, or null if the account has none. */
 	history: HoldingHistory | null;
 }
@@ -85,9 +88,11 @@ export function loadAccountPage(
 	fetch?: Fetch
 ): Promise<AccountPage> {
 	return withBook<AccountPage>(fetch, async (loading) => {
-		const [book, account] = await Promise.all([loading, loadAccount(id, fetch)]);
+		// All of them take no longer than one, and the search depends on what the others are called.
+		const [book, { accounts }] = await Promise.all([loading, loadAccounts(fetch)]);
 		const { problem } = book;
-		if (account === null) {
+		const account = accounts.find((account) => account.id === id);
+		if (!account) {
 			return { state: 'not-found', problem };
 		}
 		const shown =
@@ -95,7 +100,11 @@ export function loadAccountPage(
 			account.holdings.find((holding) => !isZero(holding.quantity)) ??
 			account.holdings[0];
 		const history = shown ? await loadHistory(account.id, shown.asset, fetch) : null;
-		return { state: 'ready', problem, book, account, history };
+		const search = accountSearch(
+			id,
+			accounts.map((account) => account.id)
+		);
+		return { state: 'ready', problem, book, account, search, history };
 	});
 }
 

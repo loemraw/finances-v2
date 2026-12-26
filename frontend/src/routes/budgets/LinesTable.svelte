@@ -27,8 +27,8 @@
 		/** The line whose form is open. */
 		openId: string | null;
 		disabled: boolean;
-		onopen: (id: string) => void;
-		form: Snippet<[Line]>;
+		onopen: (line: Line) => void;
+		form: Snippet;
 	}
 
 	let { label, lines, isOver, main, assets, accounts, openId, disabled, onopen, form }: Props =
@@ -96,7 +96,10 @@
 	<tbody>
 		{#each lines as line (line.id)}
 			{@const name = placeName(line.id, accounts)}
-			<tr data-has-parts={line.parts.length > 0 || openId === line.id ? '' : undefined}>
+			<tr
+				data-line={line.id}
+				data-has-parts={line.parts.length > 0 || openId === line.id ? '' : undefined}
+			>
 				<th scope="row" data-fold="main"
 					><a href={searchAddress(line.query)} data-short={name.length <= 10 ? 'true' : undefined}
 						>{name}</a
@@ -128,7 +131,7 @@
 							aria-expanded={openId === line.id ? 'true' : undefined}
 							data-target={line.id}
 							{disabled}
-							onclick={() => onopen(line.id)}
+							onclick={() => onopen(line)}
 						>
 							{line.target ? 'Change' : 'Set a target'}
 						</Button>
@@ -143,8 +146,8 @@
 				</tr>
 			{/each}
 			{#if openId === line.id}
-				<tr>
-					<td colspan={hasTargets ? 5 : 3} data-fold="all">{@render form(line)}</td>
+				<tr data-line={line.id}>
+					<td colspan={hasTargets ? 5 : 3} data-fold="all">{@render form()}</td>
 				</tr>
 			{/if}
 		{/each}

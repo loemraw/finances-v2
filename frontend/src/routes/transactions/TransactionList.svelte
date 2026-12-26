@@ -4,7 +4,9 @@
 	import { searchAddress } from '$lib/navigation';
 	import { Button, Notice, Table } from '$lib/ui';
 	import {
+		amountSearch,
 		groupCategories,
+		HELP_ADDRESS,
 		loadCategories,
 		loadList,
 		loadRows,
@@ -13,7 +15,8 @@
 		type ListPage,
 		type Names
 	} from './data';
-	import { refreshAfter, show } from './shown';
+	import SaveOutcome from './SaveOutcome.svelte';
+	import { refreshAfter, show, takeAdded, type Outcome } from './shown';
 	import TransactionRow from './TransactionRow.svelte';
 	import { tellFailure } from './unsaved.svelte';
 
@@ -22,19 +25,23 @@
 		initial: Extract<ListPage, { state: 'ready' }>;
 		/** What own accounts are called. */
 		accounts: Names['accounts'];
+		/** The list says so itself, and what to do about it. */
+		isNothingFound: boolean;
 	}
 
-	let { initial, accounts }: Props = $props();
+	let { initial, accounts, isNothingFound = $bindable() }: Props = $props();
+
+	const NOTHING: Outcome = { text: '', isSaved: false };
 
 	const { q } = untrack(() => initial);
 	let categories = $state.raw(untrack(() => initial.categories));
 	const names = $derived<Names>({ accounts, categories });
 	const groups = $derived(groupCategories(names));
 	let list = $state.raw(untrack(() => initial.list));
-	/** What was saved, if the rows don't show it themselves. */
-	let done = $state<string | null>(null);
+	/** What was saved last. */
+	let done = $state.raw<Outcome | null>(null);
 	/** What was saved before a load failed, so the page still shows the books from before it. */
-	let stale = $state<string | null>(null);
+	let stale = $state.raw<Outcome | null>(null);
 	/** How many rows are saving. They don't wait for each other. */
 	let rowsSaving = $state(0);
 	let marking = $state(false);
@@ -42,22 +49,30 @@
 	let loadingOlder = $state(false);
 	let olderError = $state<string | null>(null);
 	let body: HTMLElement | undefined = $state();
+	let result: HTMLElement | undefined = $state();
+	let lastFocused: HTMLElement | null = null;
 	let started = 0;
 	let shown = 0;
 	let isGone = false;
 
 	const isStale = $derived(stale !== null);
+	const isEmpty = $derived(list.transactions.length === 0);
+	const amount = $derived(amountSearch(q));
+
+	$effect(() => {
+		isNothingFound = isEmpty && q !== '' && q !== TO_REVIEW;
+	});
 
 	/** Load the rows that are shown again, keeping them if that fails. */
-	async function refresh(saved: string, isNewCategory: boolean) {
+	async function refresh(outcome: Outcome) {
 		const refreshing = ++started;
-		const focused = document.activeElement?.closest<HTMLElement>('[data-transaction]')?.dataset;
-		const place = list.transactions.findIndex(({ id }) => id === focused?.transaction);
-		done = null;
+		const focused = findFocus();
+		const id = focused?.closest<HTMLElement>('[data-transaction]')?.dataset.transaction;
+		const place = list.transactions.findIndex((transaction) => transaction.id === id);
 		try {
 			const [next, nextCategories] = await Promise.all([
 				loadRows(q, list.transactions.length),
-				isNewCategory ? loadCategories() : categories
+				outcome.isNewCategory ? loadCategories() : categories
 			]);
 			// Each load has every change from before it started, so an older one adds nothing.
 			if (refreshing > shown) {
@@ -66,15 +81,25 @@
 				list = next;
 				categories = nextCategories;
 			}
+			done = outcome.isSaved ? outcome : null;
 		} catch {
 			if (refreshing > shown) {
-				stale = saved;
+				stale = outcome;
 			}
 		}
 		await tick();
-		if (place >= 0) {
-			focusRow(focused?.transaction, place);
+		// A button that is only waiting for its save gets the focus back from its row.
+		if (place >= 0 && !(focused?.isConnected && stale === null)) {
+			focusRow(id, place);
 		}
+	}
+
+	/** What has the focus, or had it until a save made that something that can't be pressed. */
+	function findFocus(): Element | null {
+		const { activeElement } = document;
+		return activeElement === document.body && lastFocused?.matches(':disabled')
+			? lastFocused
+			: activeElement;
 	}
 
 	/** Keep the focus where it was. What had it may be gone, or its row, once it's reviewed. */
@@ -82,37 +107,40 @@
 		if (isGone || document.activeElement !== document.body) {
 			return;
 		}
-		const isThere = list.transactions.some((transaction) => transaction.id === id);
-		const next = isThere
-			? id
-			: list.transactions[Math.min(place, list.transactions.length - 1)]?.id;
-		if (next) {
-			body
-				?.querySelector<HTMLElement>(
-					`[data-transaction="${CSS.escape(next)}"] ${isThere ? '[data-details]' : ':is(select, button)'}`
-				)
-				?.focus();
+		if (list.transactions.length === 0) {
+			focusResult();
+		} else if (list.transactions.some((transaction) => transaction.id === id)) {
+			findIn(id, '[data-details]')?.focus();
+		} else {
+			focusControl(Math.min(place, list.transactions.length - 1));
 		}
 	}
 
-	async function finish(saved: string) {
-		await refreshAfter(saved);
-		done = saved;
-		await focusResult();
+	/** The picker of a row, or its first button if it has none. */
+	function focusControl(place: number) {
+		findIn(list.transactions[place]?.id, ':is(select, button)')?.focus();
+	}
+
+	function findIn(id: string | undefined, selector: string) {
+		return id
+			? body?.querySelector<HTMLElement>(`[data-transaction="${CSS.escape(id)}"] ${selector}`)
+			: null;
 	}
 
 	async function refreshAgain() {
-		await refresh(stale ?? '', true);
+		await refresh({ ...(stale ?? NOTHING), isNewCategory: true });
 		if (stale === null) {
 			markError = null;
 		}
-		await focusResult();
+		await tick();
+		focusResult();
 	}
 
-	async function focusResult() {
-		await tick();
+	/** What the list says about a save, or the heading if it says nothing. Nothing scrolls. */
+	function focusResult() {
 		if (!isGone) {
-			(body?.querySelector<HTMLElement>('[data-result]') ?? document.querySelector('h1'))?.focus();
+			const target = stale || done ? result : document.querySelector('h1');
+			target?.focus({ preventScroll: true });
 		}
 	}
 
@@ -122,19 +150,25 @@
 		}
 		const { to_review_found: count, to_review_version: version } = list;
 		marking = true;
-		markError = done = null;
+		markError = null;
 		try {
 			await unwrap(api.POST('/api/transactions/review', { body: { q, version } }));
-			await finish(`Marked ${count} as reviewed.`);
+			await refreshAfter({ text: `Marked ${count} as reviewed`, isSaved: true, canUndo: true });
+			await tick();
+			// The button is gone, unless someone went on while it was saved.
+			if (document.activeElement === document.body || !document.activeElement?.isConnected) {
+				focusResult();
+			}
 		} catch (err) {
 			// Not `readFailure`'s own words: the backend says here that others are to review.
 			const failure = { ...readFailure(err), reason: reasonFor(err) };
 			const attempt = { title: `What “${q}” finds`, done: 'marked as reviewed' };
-			tellFailure(isGone, attempt, failure, (reason) => (markError = reason));
+			tellFailure(isGone, attempt, failure, (told) => (markError = told.reason));
 			// There may be others now, and the number on the button should be right.
-			await refreshAfter(
-				failure.isUnclear ? "It isn't clear whether they were marked." : 'Nothing was marked.'
-			);
+			await refreshAfter({
+				text: failure.isUnclear ? "It isn't clear whether they were marked" : 'Nothing was marked',
+				isSaved: false
+			});
 		}
 		marking = false;
 	}
@@ -152,6 +186,10 @@
 				// What's to review stays as it was when these rows were loaded, for "Mark all".
 				const transactions = [...from.transactions, ...older.transactions];
 				list = { ...from, next: older.next, transactions };
+				await tick();
+				if (isAtOlder()) {
+					focusControl(from.transactions.length);
+				}
 			}
 		} catch (err) {
 			olderError = reasonFor(err);
@@ -159,20 +197,35 @@
 		loadingOlder = false;
 	}
 
-	onMount(() => show(refresh, initial.askedAt));
+	/** Whether the focus is still where "Show older" was pressed. */
+	function isAtOlder(): boolean {
+		const { activeElement } = document;
+		return activeElement === document.body || !!activeElement?.closest('[data-older]');
+	}
+
+	onMount(() => {
+		done = takeAdded();
+		if (done) {
+			void tick().then(focusResult);
+		}
+		return show(refresh, initial.askedAt);
+	});
 
 	onDestroy(() => {
 		isGone = true;
 	});
 </script>
 
-<div bind:this={body}>
+<div
+	onfocusin={({ target }) => (lastFocused = target instanceof HTMLElement ? target : null)}
+	bind:this={body}
+>
 	{#if list.to_review > 0}
 		<div class="ui-toolbar">
 			<a class="ui-inline-link" href="/transactions?q={TO_REVIEW}">{list.to_review} to review</a>
 			{#if q && list.to_review_found > 0}
 				<Button disabled={isStale || rowsSaving > 0} onclick={markAll}>
-					Mark all {list.to_review_found} as reviewed
+					Mark {list.to_review_found > 1 ? 'all ' : ''}{list.to_review_found} as reviewed
 				</Button>
 			{/if}
 		</div>
@@ -182,31 +235,26 @@
 		<div class="ui-section"><Notice tone="error">{markError}</Notice></div>
 	{/if}
 
-	{#if stale !== null}
-		<div class="ui-section" tabindex="-1" data-result>
-			<Notice tone="status">
-				<div class="ui-stack ui-stack--sm">
-					<p>
-						{stale} But the page couldn't refresh. What's shown is from before.
-					</p>
-					<div><Button onclick={refreshAgain}>Try again</Button></div>
-				</div>
-			</Notice>
-		</div>
-	{:else if done !== null}
-		<div class="ui-section" tabindex="-1" data-result>
-			<Notice tone="status"
-				>{done} You can undo it on the <a href="/history">History</a> page.</Notice
-			>
-		</div>
-	{/if}
-
-	{#if list.transactions.length === 0}
-		{#if q}
-			<p>Nothing found</p>
-			<p><a class="ui-inline-link" href={searchAddress('')}>All transactions</a></p>
-		{:else}
+	{#if isEmpty}
+		{#if q === ''}
 			<p>No transactions yet</p>
+		{:else}
+			<div class="ui-stack ui-stack--sm">
+				<p>{q === TO_REVIEW ? 'Nothing left to review' : 'Nothing found'}</p>
+				{#if amount !== null}
+					<p>
+						<a class="ui-inline-link" href={searchAddress(amount)}>Search for the amount {q}</a>
+					</p>
+				{/if}
+				{#if isNothingFound}
+					<p>
+						<a class="ui-inline-link" href={HELP_ADDRESS} target="_blank" rel="noreferrer"
+							>Search help</a
+						>
+					</p>
+				{/if}
+				<p><a class="ui-inline-link" href={searchAddress('')}>All transactions</a></p>
+			</div>
 		{/if}
 	{:else}
 		<Table label="Transactions" class="ui-table--transactions">
@@ -230,7 +278,6 @@
 						disabled={isStale || marking}
 						bind:rowsSaving
 						onsaved={refreshAfter}
-						ondeleted={finish}
 					/>
 				{/each}
 			</tbody>
@@ -239,11 +286,13 @@
 			<Notice tone="error">{olderError}</Notice>
 		{/if}
 		{#if list.next !== null}
-			<div class="ui-table-footer">
+			<div class="ui-table-footer" data-older>
 				<Button disabled={loadingOlder || isStale || marking || rowsSaving > 0} onclick={showOlder}>
 					Show older
 				</Button>
 			</div>
 		{/if}
 	{/if}
+
+	<SaveOutcome {stale} {done} onretry={refreshAgain} bind:element={result} />
 </div>
