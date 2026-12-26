@@ -5,6 +5,7 @@ import {
 	field,
 	findAlert,
 	noField,
+	open,
 	optionsOf,
 	pick,
 	press,
@@ -209,9 +210,9 @@ describe('adding a transaction', () => {
 	});
 });
 
-describe('after adding a transaction', () => {
-	const LUNCH_PLACE = 'Lunch place, Dec 21';
+const LUNCH_PLACE = 'Lunch place, Dec 21';
 
+describe('after adding a transaction', () => {
 	it('the list is back with its search, and says what was added', async () => {
 		addBooks();
 		await openAdding(LUNCH, '/transactions?q=whole');
@@ -287,6 +288,12 @@ describe('adding when no answer comes', () => {
 		}
 		expect(backend.sent, 'nothing is sent again').toHaveLength(1);
 		expect(transactions.all).toHaveLength(isSaved ? 5 : 4);
+
+		const link = screen.getByRole('link', { name: 'Look for it' });
+		expect(link, 'or what was typed would be gone').toHaveAttribute('target', '_blank');
+		await open(link.getAttribute('href')!);
+		if (isSaved) await waitFor(() => expect(listed()).toEqual([LUNCH_PLACE]));
+		else await screen.findByText('Nothing found');
 	});
 
 	it('is not what a refusal says', async () => {

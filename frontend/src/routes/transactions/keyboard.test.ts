@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
@@ -123,6 +123,24 @@ describe('choosing a category with the keyboard', () => {
 		expect(backend.sent).toEqual([]);
 	});
 
+	it('saves at once what is chosen in a list that a key has opened, as on a Mac', async () => {
+		addBooks();
+		await openList();
+		picker(WHOLE_FOODS).focus();
+		// The list gets the other keys, so the page doesn't even hear this one let go.
+		await fireEvent.keyDown(picker(WHOLE_FOODS), { key: 'ArrowDown' });
+		await new Promise((resolve) => setTimeout(resolve, 600)); // someone looks for it
+		within(picker(WHOLE_FOODS)).getByRole<HTMLOptionElement>('option', { name: 'Rent' }).selected =
+			true;
+		await fireEvent.input(picker(WHOLE_FOODS));
+		await fireEvent.change(picker(WHOLE_FOODS));
+
+		await waitFor(() => expect(categoriesSent()).toEqual(['Expenses:Rent']));
+		await tabTo(searchBox());
+		await settle();
+		expect(backend.sent).toHaveLength(1);
+	});
+
 	it('does not keep a choice with the mouse waiting, not even after some keys', async () => {
 		await start();
 		await choose(picker(WHOLE_FOODS), 'Household');
@@ -196,7 +214,7 @@ describe('where the focus goes', () => {
 		await waitFor(() => expect(picker(MARKET)).toHaveFocus());
 	});
 
-	it('passes over a split, which has no picker', async () => {
+	it('does not get lost when the next one is a split, which has no picker', async () => {
 		addBooks();
 		transactions.add(
 			[
@@ -210,7 +228,9 @@ describe('where the focus goes', () => {
 		await save(() => choose(picker(WHOLE_FOODS), 'Household'));
 
 		await waitFor(() => expect(listed()).toEqual([HARDWARE, 'Big Store, Nov 20', MARKET]));
-		await waitFor(() => expect(picker(MARKET)).toHaveFocus());
+		// The split has something to press, and the one after it has the next picker.
+		const next = [row('Big Store, Nov 20'), row(MARKET)];
+		await waitFor(() => expect(next.some(hasFocus)).toBe(true));
 	});
 
 	it('does not get lost after the last one in "To review"', async () => {
