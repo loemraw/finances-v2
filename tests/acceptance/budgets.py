@@ -152,6 +152,22 @@ def _is_above(place: str, others: Iterable[str]) -> bool:
     return any(other.startswith(f"{place}:") for other in others)
 
 
+def counted(app: App, query: str, *, limit: int = 3) -> Decimal:
+    """What counted toward the figure with this link, after going through all its pages."""
+    parts: list[Decimal] = []
+    totals: set[Decimal] = set()
+    page = app.transactions(q=query, counted=True, limit=limit)
+    while True:
+        parts += [number(found["counted"]) for found in page["transactions"]]
+        totals.add(number(page["counted_total"]))
+        if page["next"] is None:
+            break
+        page = app.transactions(q=query, counted=True, limit=limit, before=page["next"])
+    [total] = totals  # the same on every page
+    assert sum(parts, Decimal(0)) == total, f"{query}: {parts}"
+    return total
+
+
 def found_by(books: Folder, query: str) -> list[str]:
     """The descriptions of what the Transactions search finds, asking hledger as it does.
 

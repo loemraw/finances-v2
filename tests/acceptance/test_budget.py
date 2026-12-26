@@ -7,6 +7,7 @@ from decimal import Decimal
 from .budgets import (
     actuals,
     check_left,
+    counted,
     found_by,
     goals,
     lines_of,
@@ -330,6 +331,57 @@ def test_each_query_finds_what_is_behind_its_figure(app: App, books: Folder) -> 
         FOOD: sorted([*groceries, "Dinner"]),
         MORTGAGE: ["Mortgage payment", "Paid extra"],
     }
+
+
+def test_the_transactions_say_which_part_of_them_counted(
+    app: App, books: Folder
+) -> None:
+    def check(budget: dict[str, object]) -> None:
+        for name, line in lines_of(budget).items():
+            assert counted(app, line["query"]) == number(line["actual"]["value"]), name
+
+    books.fill(accounts=ACCOUNTS, entries=NOVEMBER, prices=PRICES)
+    budget = read(app, "2024-11")
+    check(budget)
+    assert counted(app, budget["unexplained_query"]) == Decimal("-10.34")
+
+    # Of the paycheck, 5,000.25 are the salary and 400 went to the 401k.
+    def parts_of(place: str) -> dict[str, Decimal]:
+        query = lines_of(budget)[place]["query"]
+        page = app.transactions(q=query, counted=True)["transactions"]
+        return {found["payee"]: number(found["counted"]) for found in page}
+
+    assert parts_of(SALARY) == {"Paycheck": Decimal("5000.25")}
+    assert parts_of(RETIREMENT) == {"Paycheck": -400}
+    # 100 euros as paid, and 20 euros at the price of that day.
+    assert parts_of(TRAVEL) == {"Hotel": -112, "Museum": -24}
+    # Money that came back counts the other way.
+    returned = {"Coats": -120, "One coat returned": Decimal("45.50"), "Costco": -25}
+    assert parts_of(SHOPPING) == returned
+
+    # An ordinary search has none of it.
+    page = app.transactions(q="Costco")
+    assert page["counted_total"] is None
+    assert page["transactions"][0]["counted"] is None
+
+    # With the mortgage as one line, and a target that joins several.
+    books.fill(
+        accounts=ACCOUNTS.replace("kind:loan", f"kind:loan, budget:{MORTGAGE}"),
+        entries=NOVEMBER,
+        prices=PRICES,
+        budget=f"~ monthly from 2024-09\n    ({FOOD})  200 USD\n",
+    )
+    budget = read(app, "2024-11")
+    check(budget)
+    assert parts_of(MORTGAGE) == {"Mortgage payment": -1500}
+
+    # Euros without a price count as nothing, and without a main asset there's no figure at all.
+    books.fill(accounts=ACCOUNTS, entries=NOVEMBER)
+    budget = read(app, "2024-11")
+    assert parts_of(TRAVEL) == {"Hotel": -112, "Museum": 0}
+    books.fill(accounts=ACCOUNTS.replace("  ; main:", ""), entries=NOVEMBER)
+    params = {"q": lines_of(budget)[TRAVEL]["query"], "counted": True}
+    assert app.client.get("/api/transactions", params=params).status_code == 409
 
 
 def test_what_no_line_shows_is_said(app: App, books: Folder) -> None:
