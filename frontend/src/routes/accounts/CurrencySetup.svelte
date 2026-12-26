@@ -7,8 +7,8 @@
 
 	let { onsaved }: { onsaved: () => Promise<void> } = $props();
 
-	let name = $state('US Dollar');
-	let code = $state('USD');
+	let name = $state('');
+	let code = $state('');
 	let errors = $state<{ name?: string; code?: string }>({});
 	let error = $state<string | null>(null);
 	let saving = $state(false);
@@ -74,6 +74,7 @@
 			maxlength={MAX_LENGTH.name}
 			bind:value={name}
 			error={errors.name}
+			hint="For example, US Dollar"
 		/>
 		<TextField
 			label="Currency code"
@@ -82,6 +83,7 @@
 			maxlength={MAX_LENGTH.ticker}
 			bind:value={code}
 			error={errors.code}
+			hint="For example, USD"
 		/>
 	</div>
 	{#if error}

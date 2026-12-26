@@ -180,7 +180,8 @@ describe('going somewhere else while a save is running', () => {
 		addAccounts();
 		backend.mainId = null;
 		await open('/accounts');
-		await findField('Currency name');
+		await type(await findField('Currency name'), 'US Dollar');
+		await type(await findField('Currency code'), 'USD');
 		const answer = await start({
 			button: 'Save currency',
 			method: 'PUT',

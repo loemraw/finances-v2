@@ -26,18 +26,22 @@ describe('the first run', () => {
 		await open(path);
 
 		await heading();
-		expect(await findField('Currency name')).toHaveValue('US Dollar');
-		expect(field('Currency code')).toHaveValue('USD');
+		expect(await findField('Currency name')).toHaveValue('');
+		expect(field('Currency name')).toHaveAccessibleDescription('For example, US Dollar');
+		expect(field('Currency code')).toHaveValue('');
+		expect(field('Currency code')).toHaveAccessibleDescription('For example, USD');
 		expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
 		await settle();
 		expect(linksAbove()).toEqual([]);
 		expect(backend.reads.filter((read) => read.includes('valuation'))).toEqual([]);
 
+		await type(field('Currency name'), 'Euro');
+		await type(field('Currency code'), 'EUR');
 		await press('Save currency');
 
 		expect(await content()).toBeVisible();
 		expect(screen.queryByRole('heading', { name: 'Choose your main currency' })).toBeNull();
-		expect(backend.assets).toEqual([expect.objectContaining({ name: 'US Dollar', symbol: 'USD' })]);
+		expect(backend.assets).toEqual([expect.objectContaining({ name: 'Euro', symbol: 'EUR' })]);
 		expect(backend.mainId).toBe(backend.assets[0]!.id);
 	});
 
@@ -46,7 +50,8 @@ describe('the first run', () => {
 		const dollar = backend.addAsset('Dollar', 'USD');
 
 		await open('/accounts');
-		await type(await findField('Currency code'), 'usd');
+		await type(await findField('Currency name'), 'US Dollar');
+		await type(field('Currency code'), 'usd');
 		await press('Save currency');
 
 		await waitFor(() => expect(backend.mainId).toBe(dollar.id));
@@ -73,11 +78,12 @@ describe('the first run', () => {
 		expect(backend.assets).toEqual([expect.objectContaining({ name: 'Euro', symbol: 'EUR' })]);
 	});
 
-	it('needs a code', async () => {
+	it('chooses nothing by itself', async () => {
 		await open('/accounts');
-		await type(await findField('Currency code'), ' ');
+		await findField('Currency name');
 		await press('Save currency');
 
+		await expectFieldError('Currency name', 'Enter a name');
 		await expectFieldError('Currency code', 'Enter a currency code');
 		expect(backend.sent).toEqual([]);
 	});
