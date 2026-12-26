@@ -155,6 +155,79 @@ def test_plain_words(app: App, books: Folder) -> None:
     assert found(app, "amazon (us)") == ["amazon"]
 
 
+def test_words_left_out(app: App, books: Folder) -> None:
+    order = start(books)
+
+    for q in (
+        *("müller", "weekly", "savings", "salary", "gifts", "food", "mcdonald's"),
+        *('"whole foods"', "amazon", "(us)", "nowhere"),
+    ):
+        having = found(app, q)
+        without = [i for i in order if i not in having]
+        assert found(app, f"not:{q}") == without, q
+    assert found(app, "not:nowhere") == order
+    assert "amazon" not in found(app, "not:amazon")
+
+    # With other terms, each of which has to match.
+    assert found(app, "whole not:foods") == ["milk"]
+    assert found(app, "status:! not:whole") == ["sorted", "mcdonalds"]
+    assert found(app, "not:whole not:food") == ["move", "salary", "opening"]
+
+
+def test_special_characters_are_taken_literally(app: App, books: Folder) -> None:
+    payees = {
+        "deal": "Deal for $5.00",
+        "flat": "Flat 5900",
+        "cpp": "C++ course",
+        "cinema": "Cinema",
+        "us": "Shop (US)",
+        "bus": "Bus (USA)",
+        "star": "Sta*r",
+        "staar": "Staar",
+        "sale": "[Sale] A.B",
+        "apb": "Apb",
+        "path": "AC\\DC",
+        "xacxdc": "ACxDC",
+        "hat": "^Hat?",
+    }
+    books.fill(
+        accounts=f"{ASSETS}account {CARD}\naccount {FOOD}\naccount Expenses:C++ books\n",
+        entries="\n\n".join(
+            f"{books.day(-n)} {payee}  ; id:{entry_id}\n    {FOOD}  1 USD\n    {CARD}"
+            for n, (entry_id, payee) in enumerate(payees.items())
+        )
+        + f"\n\n{books.day(-20)} Stroustrup  ; id:book\n"
+        f"    Expenses:C++ books  1 USD\n    {CARD}",
+    )
+    order = [*payees, "book"]
+
+    for q, expected in (
+        ("$5.00", ["deal"]),
+        ("5.00", ["deal"]),
+        ("c++", ["cpp", "book"]),
+        ("(us)", ["us"]),
+        ("(us", ["us", "bus"]),
+        ("a*r", ["star"]),
+        ("[sale]", ["sale"]),
+        ("a.b", ["sale"]),
+        ("c\\d", ["path"]),
+        ("^hat?", ["hat"]),
+        ('"shop (us)"', ["us"]),
+        ("$5.00 c++", []),
+    ):
+        page = app.transactions(q=q)
+        assert [t["id"] for t in page["transactions"]] == expected, q
+        if " " not in q:
+            page = app.transactions(q=f"not:{q}")
+            without = [i for i in order if i not in expected]
+            assert [t["id"] for t in page["transactions"]] == without, q
+
+    # A pattern can still be asked for.
+    assert set(books.ids("desc:5.00")) == {"deal", "flat"}
+    page = app.transactions(q="desc:5.00")
+    assert [t["id"] for t in page["transactions"]] == ["deal", "flat"]
+
+
 def test_hledgers_own_terms(app: App, books: Folder) -> None:
     order = start(books)
     everything = set(order)
@@ -227,7 +300,6 @@ def test_what_hledger_does_not_understand(
     options.write_text("desc:dairy\n", encoding="utf-8")
     report = tmp_path / "report"
     for q, expected in (
-        ("(us", {"amazon"}),
         ("@home", {"cafe"}),
         ("-5", {"cafe"}),
         (f"@{options}", set[str]()),
