@@ -1,8 +1,11 @@
-"""Black-box acceptance test harness booting the real isolated stack on ephemeral ports."""
+"""Starts the real app on books in a temporary folder, with local fakes for the banks."""
 
 from __future__ import annotations
 
+import base64
 import os
+import secrets
+import shutil
 import socket
 import subprocess
 import threading
@@ -10,17 +13,23 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import pytest
-from cryptography.fernet import Fernet
 
 from dev.fakes import plaid, simplefin
+
+from .driver import App, Folder
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_BUILD = ROOT / "frontend" / "build"
+LOG_DIR = ROOT / ".local" / "ci-artifacts"
+
+# Another address that may use the API, through CORS_ORIGINS.
+TRUSTED_ORIGIN = "http://trusted.example:5180"
 
 
 @dataclass(frozen=True)
@@ -29,6 +38,32 @@ class LiveStack:
     simplefin_url: str
     plaid_url: str
     log_path: Path
+    books: Folder
+
+    def client(self) -> httpx.Client:
+        return httpx.Client(base_url=self.app_url, timeout=30.0)
+
+
+def hledger_program() -> str:
+    """HLEDGER_BIN, else the one that scripts/install-hledger installs."""
+    named = os.environ.get("HLEDGER_BIN")
+    program = shutil.which(named or ROOT / ".local" / "bin" / "hledger")
+    if program is None:
+        pytest.fail(
+            f"hledger isn't at {named or '.local/bin/hledger'}. Run scripts/install-hledger, "
+            "or set HLEDGER_BIN to an hledger 2 you already have."
+        )
+    return program
+
+
+def _time_zone() -> str:
+    """One where today is another day than in UTC, and midnight is at least two hours away.
+
+    So the tests can't run into midnight, and they notice when the app uses the wrong day.
+    """
+    behind = datetime.now(UTC).hour < 10
+    # These names have the sign the other way round: the first is UTC-12, the second UTC+14.
+    return "Etc/GMT+12" if behind else "Etc/GMT-14"
 
 
 def _free_port() -> int:
@@ -37,168 +72,122 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_ready(url: str, timeout: float = 15.0) -> None:
+def _wait_ready(
+    url: str, process: subprocess.Popen[bytes], log_path: Path, timeout: float = 20.0
+) -> None:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and process.poll() is None:
         try:
-            resp = httpx.get(url, timeout=1.0)
-            if resp.status_code < 500:
+            if httpx.get(url, timeout=1.0).status_code < 500:
                 return
         except httpx.HTTPError:
             pass
-        time.sleep(0.15)
-    raise RuntimeError(f"Service did not become ready at {url}")
+        time.sleep(0.1)
+    log = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+    raise RuntimeError(
+        f"The app did not become ready at {url}. Its log ends with:\n{log}"
+    )
+
+
+def _secret_file(path: Path, content: str) -> str:
+    path.write_text(content + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    return str(path)
 
 
 @contextmanager
 def run_live_stack(
-    tmp_path_factory: pytest.TempPathFactory,
-    *,
-    seed_profile: str = "realistic",
-    log_filename: str = "acceptance-backend.log",
-    plaid_configured: bool = True,
-    workdir: Path | None = None,
+    workdir: Path, *, books: Path, log_filename: str
 ) -> Iterator[LiveStack]:
-    is_reused = workdir is not None
-    if workdir is None:
-        workdir = tmp_path_factory.mktemp(f"acceptance_stack_{seed_profile}")
-    db_path = workdir / "app.db"
-    db_existed = is_reused and db_path.exists()
-    key_path = workdir / "fernet.key"
-    if not key_path.exists():
-        key_path.write_text(
-            Fernet.generate_key().decode("utf-8") + "\n", encoding="utf-8"
-        )
+    """The app on the folder `books`, which may be missing, empty, or hold books."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    program = hledger_program()
+    time_zone = _time_zone()
 
-    # Save backend logs in a predictable path so CI can upload them on failure.
-    log_dir = ROOT / ".local" / "ci-artifacts"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / log_filename
+    # In a fixed place, so that CI can upload the logs of a failed run.
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = LOG_DIR / log_filename
 
-    sfin_srv = simplefin.make_server("127.0.0.1", 0, workdir / "simplefin.json")
-    plaid_srv = plaid.make_server("127.0.0.1", 0, workdir / "plaid.json")
-    sfin_port = int(sfin_srv.server_address[1])
-    plaid_port = int(plaid_srv.server_address[1])
+    simplefin_server = simplefin.make_server("127.0.0.1", 0, workdir / "simplefin.json")
+    plaid_server = plaid.make_server("127.0.0.1", 0, workdir / "plaid.json")
+    servers = (simplefin_server, plaid_server)
+    for server in servers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    simplefin_url, plaid_url = (
+        f"http://127.0.0.1:{int(server.server_address[1])}" for server in servers
+    )
 
-    sfin_thread = threading.Thread(target=sfin_srv.serve_forever, daemon=True)
-    plaid_thread = threading.Thread(target=plaid_srv.serve_forever, daemon=True)
-    sfin_thread.start()
-    plaid_thread.start()
-
-    app_port = _free_port()
-    env = os.environ.copy()
-    env.pop("PLAID_CLIENT_ID_FILE", None)
-    env.pop("PLAID_SECRET_FILE", None)
+    port = _free_port()
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT),
+        "BOOKS_DIR": str(books),
+        "HLEDGER_BIN": program,
+        "TZ": time_zone,
+        "CORS_ORIGINS": TRUSTED_ORIGIN,
+        "WEB_DIR": str(FRONTEND_BUILD),
+        "SIMPLEFIN_BASE_URL": simplefin_url,
+        "PLAID_BASE_URL": plaid_url,
+        "PLAID_CLIENT_ID_FILE": _secret_file(
+            workdir / "plaid_client_id", "test-client-id"
+        ),
+        "PLAID_SECRET_FILE": _secret_file(workdir / "plaid_secret", "test-secret"),
+        "FERNET_KEY_FILE": _secret_file(
+            workdir / "fernet.key",
+            base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+        ),
+    }
     env.pop("PLAID_REDIRECT_URI", None)
-    env.update(
-        {
-            "PYTHONPATH": str(ROOT),
-            "DATABASE_URL": f"sqlite:///{db_path}",
-            "FERNET_KEY_FILE": str(key_path),
-            "SIMPLEFIN_BASE_URL": f"http://127.0.0.1:{sfin_port}",
-            "PLAID_BASE_URL": f"http://127.0.0.1:{plaid_port}",
-            "WEB_DIR": str(FRONTEND_BUILD),
-        }
-    )
-    if plaid_configured:
-        plaid_client_id_path = workdir / "plaid_client_id"
-        plaid_secret_path = workdir / "plaid_secret"
-        if not plaid_client_id_path.exists():
-            plaid_client_id_path.write_text(
-                "acceptance-plaid-client-id\n", encoding="utf-8"
-            )
-            plaid_client_id_path.chmod(0o600)
-        if not plaid_secret_path.exists():
-            plaid_secret_path.write_text(
-                "acceptance-plaid-secret-key\n", encoding="utf-8"
-            )
-            plaid_secret_path.chmod(0o600)
-        env["PLAID_CLIENT_ID_FILE"] = str(plaid_client_id_path)
-        env["PLAID_SECRET_FILE"] = str(plaid_secret_path)
+    env.pop("DATABASE_URL", None)
 
-    subprocess.run(
-        ["uv", "run", "--project", str(BACKEND_DIR), "alembic", "upgrade", "head"],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        check=True,
-    )
-    if not db_existed:
-        subprocess.run(
-            [
-                "uv",
-                "run",
-                "--project",
-                str(BACKEND_DIR),
-                "python",
-                "-m",
-                "app.services.seed",
-                "--profile",
-                seed_profile,
-                "--as-of",
-                "2026-12-16T12:00:00Z",
-            ],
-            cwd=str(BACKEND_DIR),
+    with log_path.open("wb") as log:
+        process = subprocess.Popen(
+            ["uv", "run", "--project", str(BACKEND_DIR), "uvicorn", "app.main:app"]
+            + ["--host", "127.0.0.1", "--port", str(port)],
+            cwd=BACKEND_DIR,
             env=env,
-            check=True,
+            stdout=log,
+            stderr=subprocess.STDOUT,
         )
-
-    log_fh = log_path.open("wb")
-    proc = subprocess.Popen(
-        [
-            "uv",
-            "run",
-            "--project",
-            str(BACKEND_DIR),
-            "uvicorn",
-            "app.main:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(app_port),
-        ],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        stdout=log_fh,
-        stderr=subprocess.STDOUT,
-    )
-    log_fh.close()
-
-    app_url = f"http://127.0.0.1:{app_port}"
     try:
-        _wait_ready(f"{app_url}/api/health")
+        app_url = f"http://127.0.0.1:{port}"
+        _wait_ready(f"{app_url}/api/health", process, log_path)
         yield LiveStack(
             app_url=app_url,
-            simplefin_url=f"http://127.0.0.1:{sfin_port}",
-            plaid_url=f"http://127.0.0.1:{plaid_port}",
+            simplefin_url=simplefin_url,
+            plaid_url=plaid_url,
             log_path=log_path,
+            books=Folder(books, program, time_zone),
         )
     finally:
-        proc.terminate()
+        process.terminate()
         try:
-            proc.wait(timeout=5)
+            process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
-        sfin_srv.shutdown()
-        sfin_srv.server_close()
-        plaid_srv.shutdown()
-        plaid_srv.server_close()
+            process.kill()
+        for server in servers:
+            server.shutdown()
+            server.server_close()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
+    """One running app for almost every test, started on a folder that didn't exist."""
+    workdir = tmp_path_factory.mktemp("stack")
     with run_live_stack(
-        tmp_path_factory,
-        seed_profile="realistic",
-        log_filename="acceptance-backend.log",
+        workdir, books=workdir / "books", log_filename="acceptance-backend.log"
     ) as stack:
         yield stack
 
 
-@pytest.fixture(scope="module")
-def empty_live_stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveStack]:
-    with run_live_stack(
-        tmp_path_factory,
-        seed_profile="empty",
-        log_filename="acceptance-backend-empty.log",
-    ) as stack:
-        yield stack
+@pytest.fixture
+def books(live_stack: LiveStack) -> Folder:
+    """The folder of the running app. A test calls `books.fill` first, which replaces what
+    the test before it left there, the way someone would by hand."""
+    return live_stack.books
+
+
+@pytest.fixture
+def app(live_stack: LiveStack) -> Iterator[App]:
+    with live_stack.client() as client:
+        yield App(client, live_stack.books)

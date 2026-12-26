@@ -1,0 +1,300 @@
+"""Recording what an account holds on a date, and what something is worth."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from .driver import ASSETS, App, Folder, held, holding, number, optional, total
+
+SAVINGS = "Assets:Ally Bank:Savings"
+BROKERAGE = "Assets:Vanguard:Brokerage"
+RETIREMENT = "Assets:Vanguard:Retirement"
+CARD = "Liabilities:Chase:Card"
+UNEXPLAINED = "Equity:Unexplained changes"
+
+
+def start(books: Folder) -> None:
+    books.fill(
+        accounts=f"""\
+{ASSETS}
+account {SAVINGS}  ; kind:savings, bank:Ally Bank, everyday:
+account {CARD}  ; kind:credit_card, bank:Chase, everyday:
+account {BROKERAGE}  ; kind:investments, bank:Vanguard
+account {RETIREMENT}  ; kind:investments, bank:Vanguard
+account Equity:Start
+account Expenses:Food
+""",
+        prices=f"P {books.day(-40)} VTI 200 USD\n",
+        entries=f"""\
+{books.day(-90)} Start
+    {SAVINGS}  100 USD
+    {BROKERAGE}  50.25 USD
+    {BROKERAGE}  40 VTI
+    {RETIREMENT}  10 VTI
+    Equity:Start
+
+{books.day(-30)} Groceries
+    Expenses:Food  10 USD
+    {SAVINGS}
+""",
+    )
+
+
+def test_a_quantity(app: App, books: Folder) -> None:
+    start(books)
+    before = app.changes()
+
+    answer = app.update(SAVINGS, asset="USD", quantity="250.75", note="From the app")
+
+    assert answer["newer"] is False
+    assert held(answer["account"]) == {"USD": Decimal("250.75")}
+    assert answer["account"] == app.account(SAVINGS)
+    assert answer["account"]["updated"] == books.day()
+    assert app.gained(before) == 1
+
+    # hledger holds it too, and books the 160.75 it didn't know about.
+    assert books.balance(SAVINGS) == {"USD": Decimal("250.75")}
+    assert books.balance(UNEXPLAINED) == {"USD": Decimal("-160.75")}
+
+    entry = app.register(SAVINGS, "USD")["entries"][0]
+    assert (entry["date"], entry["is_update"]) == (books.day(), True)
+    assert number(entry["change"]) == Decimal("160.75")
+    assert number(entry["balance"]) == Decimal("250.75")
+    assert "From the app" in app.get(f"/api/entries/{entry['id']}")["text"]
+
+
+def test_a_price_counts_in_every_account_and_changes_no_quantity(
+    app: App, books: Folder
+) -> None:
+    start(books)
+    before, register = app.changes(), app.register(BROKERAGE, "VTI")
+    quantities = books.balances()
+
+    answer = app.update(BROKERAGE, asset="VTI", price="295.10", date=books.day(-1))
+
+    assert answer["newer"] is False
+    vti = holding(answer["account"], "VTI")
+    assert (optional(vti["price"]), vti["price_date"]) == (
+        *(Decimal("295.10"), books.day(-1)),
+    )
+    assert answer["account"]["updated"] == books.day(-1)
+    # 50.25 + 40 * 295.10, and 10 * 295.10
+    assert total(answer["account"]) == (Decimal("11854.25"), [])
+    assert total(app.account(RETIREMENT)) == (Decimal(2951), [])
+    assert (books.day(-1), "VTI", Decimal("295.10"), "USD") in books.prices()
+    assert books.balances() == quantities
+    assert app.register(BROKERAGE, "VTI") == register
+    assert app.gained(before) == 1
+
+
+def test_a_quantity_with_a_price_is_one_change(app: App, books: Folder) -> None:
+    start(books)
+    before, files = app.changes(), books.files()
+
+    answer = app.update(BROKERAGE, asset="VTI", quantity="45.5", price="300")
+
+    # The dollars in the same account stay.
+    amounts = {"USD": Decimal("50.25"), "VTI": Decimal("45.5")}
+    assert held(answer["account"]) == books.balance(BROKERAGE) == amounts
+    assert total(answer["account"]) == (Decimal("13700.25"), [])  # 50.25 + 45.5 * 300
+    assert (books.day(), "VTI", Decimal(300), "USD") in books.prices()
+    assert app.gained(before) == 1
+
+    app.undo(app.changes()[0]["id"])
+    assert books.files() == files
+
+
+def test_a_debt_keeps_the_sign_that_was_typed(app: App, books: Folder) -> None:
+    start(books)
+    worth = number(app.get("/api/accounts")["total"]["value"])
+
+    for typed in ("-450.25", "-1200", "20", "-0.01"):
+        account = app.update(CARD, asset="USD", quantity=typed)["account"]
+        assert held(account) == {"USD": Decimal(typed)} == books.balance(CARD)
+        assert total(account) == (Decimal(typed), [])
+        assert number(app.get("/api/accounts")["total"]["value"]) == (
+            worth + Decimal(typed)
+        )
+
+    # The same sign for an account that usually holds something.
+    account = app.update(SAVINGS, asset="USD", quantity="-5")["account"]
+    assert held(account) == {"USD": Decimal(-5)} == books.balance(SAVINGS)
+
+    # Paid off: nothing is held or owed.
+    account = app.update(CARD, asset="USD", quantity="0")["account"]
+    assert held(account) == {} == books.balance(CARD)
+
+
+def test_the_latest_of_one_day_counts(app: App, books: Folder) -> None:
+    start(books)
+
+    for quantity, price in (("1", "100"), ("3", "120"), ("2", "110")):
+        answer = app.update(BROKERAGE, asset="VTI", quantity=quantity, price=price)
+        assert answer["newer"] is False
+        found = holding(answer["account"], "VTI")
+        assert number(found["quantity"]) == Decimal(quantity)
+        assert optional(found["price"]) == Decimal(price)
+
+    assert books.balance(BROKERAGE)["VTI"] == Decimal(2)
+    value = books.balances(f"^{RETIREMENT}$", value_in="USD")
+    assert value == {RETIREMENT: {"USD": Decimal(1100)}}
+
+
+def test_confirming_the_same_quantity_records_the_date(app: App, books: Folder) -> None:
+    start(books)
+    before = app.changes()
+    assert app.account(SAVINGS)["updated"] == books.day(-30)
+
+    account = app.update(SAVINGS, asset="USD", quantity="90")["account"]
+
+    assert held(account) == {"USD": Decimal(90)}
+    assert account["updated"] == books.day()
+    assert app.gained(before) == 1
+
+
+def test_an_earlier_date_stays_behind_what_came_later(app: App, books: Folder) -> None:
+    start(books)
+    newest = app.update(SAVINGS, asset="USD", quantity="500", date=books.day(-10))
+    assert newest["newer"] is False
+
+    # Between the start and the groceries, both before the figure of ten days ago.
+    answer = app.update(SAVINGS, asset="USD", quantity="70", date=books.day(-60))
+
+    assert answer["newer"] is True
+    assert held(answer["account"]) == books.balance(SAVINGS) == {"USD": Decimal(500)}
+    entries = app.register(SAVINGS, "USD")["entries"]
+    figures = [(e["date"], number(e["change"]), number(e["balance"])) for e in entries]
+    assert figures == [
+        (books.day(-10), Decimal(440), Decimal(500)),
+        (books.day(-30), Decimal(-10), Decimal(60)),
+        (books.day(-60), Decimal(-30), Decimal(70)),
+        (books.day(-90), Decimal(100), Decimal(100)),
+    ]
+
+
+def test_something_later_that_is_not_an_update_also_counts_as_newer(
+    app: App, books: Folder
+) -> None:
+    start(books)
+
+    # The groceries of thirty days ago still come off.
+    answer = app.update(SAVINGS, asset="USD", quantity="70", date=books.day(-60))
+    assert answer["newer"] is True
+    assert held(answer["account"]) == {"USD": Decimal(60)} == books.balance(SAVINGS)
+
+    # Later dollars in the same account say nothing about its shares.
+    app.update(BROKERAGE, asset="USD", quantity="1", date=books.day(-5))
+    answer = app.update(BROKERAGE, asset="VTI", quantity="33", date=books.day(-20))
+    assert answer["newer"] is False
+    assert held(answer["account"])["VTI"] == Decimal(33)
+
+
+def test_an_earlier_price_does_not_replace_the_current_one(
+    app: App, books: Folder
+) -> None:
+    start(books)
+
+    account = app.update(BROKERAGE, asset="VTI", price="1", date=books.day(-41))[
+        "account"
+    ]
+
+    vti = holding(account, "VTI")
+    assert (optional(vti["price"]), vti["price_date"]) == (Decimal(200), books.day(-40))
+    assert (books.day(-41), "VTI", Decimal(1), "USD") in books.prices()
+
+
+def test_something_new(app: App, books: Folder) -> None:
+    start(books)
+    before = app.changes()
+
+    # Digits and spaces in a symbol need quotes in the files, and nowhere else.
+    answer = app.update(
+        BROKERAGE,
+        asset="VTI 2050",
+        asset_name="Vanguard Target 2050",
+        quantity="12.5",
+        price="40.02",
+    )
+
+    assert app.gained(before) == 1
+    found = holding(answer["account"], "VTI 2050")
+    assert number(found["quantity"]) == Decimal("12.5")
+    assert optional(found["price"]) == Decimal("40.02")
+    assert optional(found["value"]) == Decimal("500.25")
+    [asset] = [a for a in app.get("/api/book")["assets"] if a["symbol"] == "VTI 2050"]
+    assert (asset["name"], asset["held"]) == ("Vanguard Target 2050", True)
+    assert books.balance(BROKERAGE)["VTI 2050"] == Decimal("12.5")
+
+    # A thing without a ticker is called what it was named.
+    account = app.update(RETIREMENT, asset="Grandma's ring", quantity="1")["account"]
+    assert held(account)["Grandma's ring"] == 1
+    assert books.balance(RETIREMENT)["Grandma's ring"] == 1
+
+    # Without a price, it says so instead of counting as nothing.
+    account = app.update(BROKERAGE, asset="BRK.B", quantity="2")["account"]
+    assert holding(account, "BRK.B")["price"] is None
+    assert total(account) == (Decimal("8550.50"), ["BRK.B"])  # 50.25 + 8000 + 500.25
+
+
+def test_every_digit_is_kept(app: App, books: Folder) -> None:
+    start(books)
+
+    for asset, quantity in (
+        ("BTC", "0.00000001"),
+        ("USD", "1234567890.12"),
+        ("ETH", "1.123456789012345678"),
+        ("SHIB", "-0.000000000000000001"),
+    ):
+        account = app.update(BROKERAGE, asset=asset, quantity=quantity)["account"]
+        assert number(holding(account, asset)["quantity"]) == Decimal(quantity)
+        listed = app.accounts()[BROKERAGE]
+        assert number(holding(listed, asset)["quantity"]) == Decimal(quantity)
+        entry = app.register(BROKERAGE, asset)["entries"][0]
+        assert number(entry["balance"]) == Decimal(quantity)
+
+    # A price can have more digits than money is shown with, and the value keeps them.
+    account = app.update(RETIREMENT, asset="VTI", quantity="1.5", price="0.12345")
+    assert optional(holding(account["account"], "VTI")["value"]) == Decimal("0.185175")
+
+
+def test_what_is_not_an_amount_or_a_date_is_refused(app: App, books: Folder) -> None:
+    start(books)
+    valid = {"asset": "VTI", "quantity": "1", "price": "2", "date": books.day()}
+
+    for text in ("", "abc", "1,5", "NaN", "Infinity", "1 USD", "1; x", "1\n2", "--1"):
+        for field in ("quantity", "price"):
+            body = {**valid, field: text}
+            app.refused("POST", "/api/account/updates", body, id=BROKERAGE)
+    for text in ("", "yesterday", "2026-02-30", "2026-01-01 x"):
+        body = {**valid, "date": text}
+        app.refused("POST", "/api/account/updates", body, id=BROKERAGE)
+
+    # Nothing to record.
+    body = {"asset": "VTI", "date": books.day()}
+    app.refused("POST", "/api/account/updates", body, id=BROKERAGE)
+
+
+def test_a_note_cannot_add_anything_to_the_books(app: App, books: Folder) -> None:
+    start(books)
+
+    for note in (
+        f"hi\n    {CARD}  -100 USD",
+        f"hi\n\n{books.day()} Sneaked in\n    {CARD}  -100 USD\n    Equity:Start",
+        "id:mine, everyday:",
+        "; | * (x) = 5 USD",
+    ):
+        response = app.client.post(
+            "/api/account/updates",
+            params={"id": SAVINGS},
+            json={"asset": "USD", "quantity": "7", "date": books.day(), "note": note},
+        )
+        assert response.status_code < 500
+        books.check()
+        assert books.balance(CARD) == {}
+        if response.is_success:
+            entry = app.register(SAVINGS, "USD")["entries"][0]
+            assert (number(entry["balance"]), entry["is_update"]) == (Decimal(7), True)
+            assert app.get(f"/api/entries/{entry['id']}")["id"] == entry["id"]
+
+    app.update(SAVINGS, asset="USD", quantity="8", note="Counted it, twice")
+    assert books.balance(SAVINGS) == {"USD": Decimal(8)}
