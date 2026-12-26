@@ -228,7 +228,8 @@ class Plaid:
         try:
             self._ask("/item/remove", {"access_token": access()})
         except PlaidError as exc:
-            if exc.code != "ITEM_NOT_FOUND":  # it has ended already
+            # It has ended already, or it belongs to other keys, so that these can't end it.
+            if exc.code not in ("ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"):
                 raise _failure(exc) from None
 
     def fetch(self, access: str, asked: Asked) -> Answer:
