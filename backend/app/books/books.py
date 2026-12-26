@@ -158,14 +158,15 @@ class Books:
             self._answer((*map(tuple, commands), also), lambda: self._run_some(commands, also))
         )
 
-    def read_text(self, text: str) -> ReadText:
+    def read_text(self, text: str, entry_id: str | None = None) -> ReadText:
         """What the transaction in a text would be if it were saved, without saving it.
 
-        Raises `UnreadableError` if hledger refuses it. This doesn't wait for a write that's going
+        `entry_id` is the transaction it's for, if there is one already. Raises `UnreadableError` if
+        hledger refuses it. This doesn't wait for a write that's going
         on, apart from the moment in which that one replaces the files.
         """
         documents, assets = self._documents(), self.names().assets
-        return read_text(text, documents=documents, assets=assets, hledger=self._hledger)
+        return read_text(text, entry_id, documents=documents, assets=assets, hledger=self._hledger)
 
     def names(self) -> Names:
         """The names of the accounts and assets. The last check has listed them already."""

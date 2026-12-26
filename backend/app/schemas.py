@@ -295,12 +295,18 @@ class ReviewAllIn(_Input):
 
 
 class EntryUpdateIn(_Input):
+    """`new_categories` are those in the text that aren't in the books yet, to be added to them."""
+
     expected: str
     text: str
+    new_categories: list[Annotated[str, StringConstraints(max_length=240)]] | None = None
 
 
 class EntryReadIn(_Input):
+    """`id` is the transaction that the text is for, if it's in the books already."""
+
     text: str
+    id: str | None = None
 
 
 class ReadPartOut(BaseModel):
@@ -341,6 +347,17 @@ class CategoryOut(BaseModel):
 
 class CategoriesOut(BaseModel):
     categories: list[CategoryOut]
+
+
+class PayeeOut(BaseModel):
+    """`used` counts the transactions with it."""
+
+    name: str
+    used: int
+
+
+class PayeesOut(BaseModel):
+    payees: list[PayeeOut]
 
 
 # History

@@ -22,6 +22,7 @@ from ..schemas import (
     HoldingUpdateIn,
     HoldingUpdateOut,
     MainAssetIn,
+    PayeesOut,
     ReadingOut,
     RegisterOut,
     ReviewAllIn,
@@ -126,10 +127,15 @@ def list_categories(books: OpenBooks) -> CategoriesOut:
     return transactions.read_categories(books)
 
 
+@router.get("/payees", tags=["transactions"])
+def list_payees(books: OpenBooks) -> PayeesOut:
+    return transactions.read_payees(books)
+
+
 @router.post("/entries/read", tags=["entries"])
 def read_unsaved_entry(books: OpenBooks, body: EntryReadIn) -> ReadingOut:
     """How hledger reads a text that isn't saved. This changes nothing."""
-    return transactions.read_unsaved(books, body.text)
+    return transactions.read_unsaved(books, body.text, body.id)
 
 
 @router.get("/entries/{entry_id}", tags=["entries"])
@@ -139,7 +145,13 @@ def get_entry(books: OpenBooks, entry_id: str) -> EntryOut:
 
 @router.put("/entries/{entry_id}", tags=["entries"])
 def replace_entry(books: OpenBooks, entry_id: str, body: EntryUpdateIn) -> EntryOut:
-    return transaction_edits.replace_entry(books, entry_id, expected=body.expected, text=body.text)
+    return transaction_edits.replace_entry(
+        books,
+        entry_id,
+        expected=body.expected,
+        text=body.text,
+        new_categories=body.new_categories or [],
+    )
 
 
 @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["entries"])

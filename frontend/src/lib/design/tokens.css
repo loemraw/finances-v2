@@ -161,6 +161,11 @@
 		--editor-account-ink: var(--color-accent);
 		--editor-amount-ink: var(--color-code-purple);
 		--editor-comment-ink: var(--color-ink-muted);
+		--editor-list-bg: var(--field-bg);
+		--editor-list-max-height: 15rem;
+		--editor-option-padding: var(--space-1) var(--space-2);
+		--editor-option-active-bg: var(--color-ink);
+		--editor-option-active-ink: var(--color-bg);
 
 		/* Table */
 		--table-bg: var(--color-surface);

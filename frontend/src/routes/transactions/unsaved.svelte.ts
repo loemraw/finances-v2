@@ -1,5 +1,7 @@
 import { navigating } from '$app/state';
 import type { Failure } from './data';
+import { forgetTexts } from './kept';
+import { clearForm } from './new/form.svelte';
 
 /**
  * What wasn't saved, and wasn't told where it was asked for: someone had moved on by then. It stays
@@ -24,8 +26,15 @@ export function listUnsaved(): Told[] {
 	return unsaved;
 }
 
-export function clearUnsaved(): void {
+export function dismissUnsaved(): void {
 	unsaved = [];
+}
+
+/** Forget this and everything that's typed and kept, as a new tab does. */
+export function clearUnsaved(): void {
+	dismissUnsaved();
+	forgetTexts();
+	clearForm();
 }
 
 /**

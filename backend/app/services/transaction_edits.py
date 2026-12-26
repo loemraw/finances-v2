@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 
-from ..books import Books, Draft, Names, posted_accounts, without_lot
+from ..books import Books, Draft, Names, posted_accounts, table, without_lot
 from ..money import plain
 from ..schemas import (
     EntryOut,
@@ -134,13 +134,36 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
     return changed[0]
 
 
-def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> EntryOut:
+def replace_entry(
+    books: Books, entry_id: str, *, expected: str, text: str, new_categories: Sequence[str]
+) -> EntryOut:
     with books.write("Edit a transaction") as draft:
         draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
+        names = draft.names()
         draft.replace(entry_id, text, expected=expected)
+        if new_categories:
+            _declare_categories(draft, names, entry_id, new_categories)
         # Read before the save counts, because nothing may fail after that.
         entry = draft.entry(entry_id)
     return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
+
+
+def _declare_categories(
+    draft: Draft, names: Names, entry_id: str, categories: Sequence[str]
+) -> None:
+    """Add the categories that the new text of a transaction brings along."""
+    for category in categories:
+        known = _new_category(names, category)
+        if known != category:
+            raise DomainValidationError(f"There's already a category called {known}.")
+        draft.declare_account(category)
+
+    def judge(answers: list[str]) -> None:
+        used = {without_lot(row["account"].strip("()[]")) for row in table(answers[0])}
+        if unused := [name for name in categories if name not in used]:
+            raise DomainValidationError(f"{unused[0]} isn't in the text, so it can't be added.")
+
+    draft.confirm(transaction_commands(names.assets, entry_id)[0], judge=judge)
 
 
 def review_all(books: Books, *, q: str, version: str) -> None:

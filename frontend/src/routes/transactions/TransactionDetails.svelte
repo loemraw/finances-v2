@@ -11,15 +11,19 @@
 		SavingNote
 	} from '$lib/ui';
 	import Composer from './composer/Composer.svelte';
+	import { accountsIn } from './composer/lines';
 	import {
 		loadEntry,
 		outcomeOf,
 		readFailure,
 		titleOf,
+		withPlainLines,
 		type Entry,
 		type Names,
 		type Transaction
 	} from './data';
+	import { keepText, keptText, settleText } from './kept';
+	import KeptNotice from './KeptNotice.svelte';
 	import type { Outcome } from './shown';
 	import { tellFailure } from './unsaved.svelte';
 
@@ -45,9 +49,14 @@
 		onclose
 	}: Props = $props();
 
+	const before = untrack(() => keptText(transaction.id));
 	/** What's in the books. A save only replaces this. */
-	let entry = $state.raw<Entry | null>(null);
-	let text = $state('');
+	let entry = $state.raw<Entry | null>(before?.entry ?? null);
+	let text = $state(before?.text ?? '');
+	/** The categories that were chosen as new ones, to add with the text. */
+	let added = $state.raw<string[]>(before?.added ?? []);
+	/** The text is from before the row was closed. */
+	let isRestored = $state(before !== undefined);
 	let loadError = $state<string | null>(null);
 	/** It has changed since it was opened, so what's in the books is shown next to what's typed. */
 	let isBehind = $state(false);
@@ -56,6 +65,7 @@
 	let isConfirming = $state(false);
 	let busy = $state<'saving' | 'deleting' | null>(null);
 	let section: HTMLElement | undefined = $state();
+	let composer: Composer | undefined = $state();
 	let isGone = false;
 
 	const title = $derived(titleOf(transaction));
@@ -70,7 +80,7 @@
 		try {
 			const next = await loadEntry(transaction.id);
 			// What has been typed stays, and so does what it was typed over.
-			if (entry === null || text === entry.text) {
+			if (entry === null || text === entry.text || tidy(text) === next.text) {
 				takeOver(next);
 			}
 			loadError = null;
@@ -83,7 +93,27 @@
 	function takeOver(next: Entry) {
 		entry = next;
 		text = next.text;
+		added = [];
+		isRestored = false;
 		isBehind = false;
+	}
+
+	/** Without spaces at the ends of the lines, such as those after an account without an amount. */
+	const tidy = (typed: string) => typed.replace(/[ \t]+$/gm, '');
+
+	/** Go back to what's in the books. */
+	function startOver() {
+		if (entry) {
+			takeOver(entry);
+			problem = null;
+			composer?.focus();
+			void load();
+		}
+	}
+
+	async function cancel() {
+		keepText(transaction.id, null);
+		await onclose();
 	}
 
 	/** Save or delete, going by the text that was shown. */
@@ -141,29 +171,53 @@
 		if (disabled) {
 			return;
 		}
+		const { id } = transaction;
 		const typed = text;
+		const used = accountsIn(typed);
+		const newCategories = added.filter(
+			(name) => used.includes(name) && !names.categories.includes(name)
+		);
 		await run('saving', 'saved', async (expected) => {
-			await unwrap(
+			const saved = await unwrap(
 				api.PUT('/api/entries/{entry_id}', {
-					params: { path: { entry_id: transaction.id } },
-					body: { expected, text: typed }
+					params: { path: { entry_id: id } },
+					body: {
+						expected,
+						text: tidy(typed),
+						...(newCategories.length > 0 ? { new_categories: newCategories } : {})
+					}
 				})
 			);
-			await onsaved({ text: `${title} is saved`, isSaved: true });
-			if (!isGone) {
+			const isDone = text === typed;
+			settleText(id, typed, withPlainLines(saved));
+			if (isDone) {
+				takeOver(withPlainLines(saved));
+			} else {
+				// Someone went on typing, so the row stays open for that.
+				entry = withPlainLines(saved);
+				isBehind = false;
+			}
+			await onsaved({
+				text: `${title} is saved`,
+				isSaved: true,
+				isNewCategory: newCategories.length > 0
+			});
+			if (isDone && !isGone) {
 				await onclose();
 			}
 		});
 	}
 
 	async function remove() {
+		const { id } = transaction;
 		await run('deleting', 'deleted', async (expected) => {
 			await unwrap(
 				api.DELETE('/api/entries/{entry_id}', {
-					params: { path: { entry_id: transaction.id } },
+					params: { path: { entry_id: id } },
 					body: { expected }
 				})
 			);
+			keepText(id, null);
 			await onsaved({ text: `Deleted ${title}`, isSaved: true, canUndo: true });
 		});
 	}
@@ -180,6 +234,12 @@
 
 	onMount(() => {
 		problem = null;
+	});
+
+	$effect(() => {
+		if (entry) {
+			keepText(transaction.id, text === entry.text ? null : { entry, text, added });
+		}
 	});
 
 	onDestroy(() => {
@@ -207,8 +267,19 @@
 				void save();
 			}}
 		>
+			{#if isRestored && text !== entry.text}
+				<KeptNotice disabled={busy !== null} onstartover={startOver} />
+			{/if}
 			<div class={isBehind ? 'ui-compare' : undefined}>
-				<Composer bind:text {names} quiet={problem !== null && text === refused} onsubmit={save} />
+				<Composer
+					id={transaction.id}
+					bind:text
+					bind:added
+					{names}
+					quiet={problem !== null && text === refused}
+					onsubmit={save}
+					bind:this={composer}
+				/>
 				{#if isBehind}
 					<div class="ui-field">
 						<p class="ui-field__label">In the books now</p>
@@ -242,7 +313,7 @@
 			{:else}
 				<div class="ui-form__actions">
 					<Button type="submit" variant="primary" {disabled}>Save</Button>
-					<Button disabled={busy !== null} onclick={onclose}>Cancel</Button>
+					<Button disabled={busy !== null} onclick={cancel}>Cancel</Button>
 					<SavingNote saving={busy === 'saving'} />
 					<Button
 						class="ui-form__last"

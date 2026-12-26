@@ -215,6 +215,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/payees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Payees */
+        get: operations["list_payees_api_payees_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/transactions": {
         parameters: {
             query?: never;
@@ -438,15 +455,25 @@ export interface components {
             /** Text */
             text: string;
         };
-        /** EntryReadIn */
+        /**
+         * EntryReadIn
+         * @description `id` is the transaction that the text is for, if it's in the books already.
+         */
         EntryReadIn: {
+            /** Id */
+            id?: string | null;
             /** Text */
             text: string;
         };
-        /** EntryUpdateIn */
+        /**
+         * EntryUpdateIn
+         * @description `new_categories` are those in the text that aren't in the books yet, to be added to them.
+         */
         EntryUpdateIn: {
             /** Expected */
             expected: string;
+            /** New Categories */
+            new_categories?: string[] | null;
             /** Text */
             text: string;
         };
@@ -523,6 +550,21 @@ export interface components {
             name?: string | null;
             /** Symbol */
             symbol: string;
+        };
+        /**
+         * PayeeOut
+         * @description `used` counts the transactions with it.
+         */
+        PayeeOut: {
+            /** Name */
+            name: string;
+            /** Used */
+            used: number;
+        };
+        /** PayeesOut */
+        PayeesOut: {
+            /** Payees */
+            payees: components["schemas"]["PayeeOut"][];
         };
         /**
          * PostingOut
@@ -1201,6 +1243,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_payees_api_payees_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayeesOut"];
                 };
             };
         };

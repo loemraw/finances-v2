@@ -26,6 +26,7 @@ _BEFORE_COMMENT_RE = re.compile(r"[^\s;]+[^\S\n]*[*!]?[^\S\n]*(?:\([^)\n]*\))?")
 # Its date, and the mark after that.
 _MARK_RE = re.compile(r"([^\s;*!]+)([^\S\n]*)(?:([*!])([^\S\n]?))?")
 _EMPTY_COMMENT_RE = re.compile(r"\s*;\s*?(?=\r?$)")
+OTHER_ID = "The id of a transaction can't be changed."
 _GIVEN_ID_RE = re.compile(r"(?:  ; |, | )id:[0-9a-f]{12}$")
 
 _PRICE_RE = re.compile(r'P\s+(\S+)(?:\s+\d{1,2}:\S+)?\s+(?:"([^"]*)"|([^\s\d.,;+-]+))')

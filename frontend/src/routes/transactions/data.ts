@@ -1,5 +1,5 @@
 import { api, ApiError, isUnanswered, reasonFor, unwrap, type Schemas } from '$lib/api/client';
-import { loadProblem, type Book, type Fetch } from '$lib/books/book';
+import { loadBook, loadProblem, type Asset, type Book, type Fetch } from '$lib/books/book';
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import { parseQuantity } from '$lib/input';
 import type { SelectGroup } from '$lib/ui';
@@ -26,6 +26,7 @@ const MOST = 1000;
 export interface OwnAccount extends Pick<Account, 'name' | 'bank' | 'kind'> {
 	/** Its name, with the bank if another account has the same name. */
 	title: string;
+	isClosed: boolean;
 }
 
 /** What the rows, the pickers and the labels need to say what things are called. */
@@ -33,6 +34,14 @@ export interface Names {
 	/** By id. */
 	accounts: Map<string, OwnAccount>;
 	categories: string[];
+}
+
+/** What else can be typed in a text. */
+export interface Words {
+	/** The most used first. */
+	payees: string[];
+	/** The main one first. */
+	assets: Pick<Asset, 'symbol' | 'name'>[];
 }
 
 export type ListPage = { q: string } & (
@@ -125,13 +134,45 @@ export function loadNewPage(fetch?: Fetch): Promise<NewPage> {
 }
 
 export async function loadEntry(id: string): Promise<Entry> {
-	return unwrap(api.GET('/api/entries/{entry_id}', { params: { path: { entry_id: id } } }));
+	const entry = await unwrap(
+		api.GET('/api/entries/{entry_id}', { params: { path: { entry_id: id } } })
+	);
+	return withPlainLines(entry);
 }
 
-/** How hledger reads a text that isn't saved. */
-export async function readUnsaved(text: string, signal: AbortSignal): Promise<Reading> {
+/** With one kind of line ends, whatever the file has. The backend sees no difference. */
+export const withPlainLines = (entry: Entry): Entry => ({
+	...entry,
+	text: entry.text.replaceAll('\r\n', '\n')
+});
+
+/** From the last time, for the moment until they're loaded again. */
+let knownWords: Words = { payees: [], assets: [] };
+
+export function lastWords(): Words {
+	return knownWords;
+}
+
+export async function loadWords(): Promise<Words> {
 	try {
-		return await unwrap(api.POST('/api/entries/read', { body: { text }, signal }));
+		const [{ payees }, { main, assets }] = await Promise.all([
+			unwrap(api.GET('/api/payees')),
+			loadBook()
+		]);
+		knownWords = {
+			payees: payees.map(({ name }) => name),
+			assets: assets.toSorted((a, b) => Number(b.symbol === main) - Number(a.symbol === main))
+		};
+	} catch {
+		// They can still be typed in full.
+	}
+	return knownWords;
+}
+
+/** How hledger reads a text for a transaction, before it's saved. */
+export async function readUnsaved(id: string, text: string, signal: AbortSignal): Promise<Reading> {
+	try {
+		return await unwrap(api.POST('/api/entries/read', { body: { id, text }, signal }));
 	} catch (err) {
 		if (err instanceof ApiError && err.status === 422) {
 			// It isn't a single transaction, so hledger isn't even asked.
@@ -148,9 +189,10 @@ function nameAccounts(accounts: Account[]): Names['accounts'] {
 		seen.set(name.toLowerCase(), (seen.get(name.toLowerCase()) ?? 0) + 1);
 	}
 	return new Map(
-		accounts.map(({ id, name, bank, kind }) => {
+		accounts.map(({ id, name, bank, kind, closed }) => {
 			const isShared = (seen.get(name.toLowerCase()) ?? 0) > 1;
-			return [id, { name, bank, kind, title: isShared && bank ? `${bank} ${name}` : name }];
+			const title = isShared && bank ? `${bank} ${name}` : name;
+			return [id, { name, bank, kind, title, isClosed: closed !== null }];
 		})
 	);
 }

@@ -23,6 +23,7 @@ from ..services.errors import DomainValidationError
 from .accept import Workspace
 from .hledger import MAIN, Hledger, exact_name, exactly, nameless, table, without_lot
 from .journal import (
+    OTHER_ID,
     Document,
     encode,
     new_id,
@@ -70,13 +71,30 @@ class ReadText:
 
 
 def read_text(
-    text: str, *, documents: Mapping[str, Document], assets: Collection[str], hledger: Hledger
+    text: str,
+    entry_id: str | None,
+    *,
+    documents: Mapping[str, Document],
+    assets: Collection[str],
+    hledger: Hledger,
 ) -> ReadText:
-    """What the transaction in the text would be if it were saved. Raises if hledger refuses it."""
+    """What the transaction in the text would be if it were saved. Raises if hledger refuses it.
+
+    `entry_id` is the transaction that the text is for, which it may not say itself any more.
+    """
     cleaned, year = single_transaction(text)
+    given = transaction_id(cleaned)
+    if given and entry_id and given != entry_id:
+        raise DomainValidationError(OTHER_ID)
     above = text.replace("\r\n", "\n").partition(cleaned)[0]
     reader = _Reader(
-        above=above, text=cleaned, year=year, documents=documents, assets=assets, hledger=hledger
+        above=above,
+        text=cleaned,
+        entry_id=given or entry_id,
+        year=year,
+        documents=documents,
+        assets=assets,
+        hledger=hledger,
     )
     try:
         found = reader.ask(_ALONE)
@@ -96,13 +114,14 @@ class _Reader:
         *,
         above: str,
         text: str,
+        entry_id: str | None,
         year: str,
         documents: Mapping[str, Document],
         assets: Collection[str],
         hledger: Hledger,
     ) -> None:
         self._above = above
-        self._id = transaction_id(text)
+        self._id = entry_id
         self._text = text
         self._file, self._index = self._place(documents, f"transactions/{year}.journal")
         self._documents = documents
@@ -121,7 +140,7 @@ class _Reader:
         text, query = self._text, []
         if with_others:
             entry_id = self._id or new_id()
-            text = text if self._id else with_id(text, entry_id)
+            text = text if transaction_id(text) else with_id(text, entry_id)
             query = [f"tag:^id$={exact_name(entry_id)}"]
         listed = ["print", *query, *options]
         commands = [

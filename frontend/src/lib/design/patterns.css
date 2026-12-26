@@ -1570,6 +1570,54 @@
 		}
 	}
 
+	/* The id that the app keeps a transaction by. It says nothing to a person. */
+	.ui-editor__id {
+		padding: 0 var(--space-1);
+		border: var(--border-thin) solid var(--color-border);
+		border-radius: var(--field-radius);
+		color: var(--editor-label-ink);
+		font-family: var(--font-sans);
+		font-size: var(--text-sm);
+	}
+
+	.ui-editor .cm-tooltip-autocomplete li {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ui-editor .cm-completionDetail {
+		overflow: hidden;
+		color: var(--editor-label-ink);
+		font-size: var(--text-sm);
+		text-overflow: ellipsis;
+	}
+
+	.ui-editor [aria-selected] .cm-completionDetail {
+		color: inherit;
+	}
+
+	.ui-editor__actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+	}
+
+	/* As high as a finger needs. */
+	@media (max-width: 767.98px) {
+		.ui-editor .cm-tooltip-autocomplete li {
+			min-height: var(--layout-touch-min);
+		}
+	}
+
+	.ui-kept {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+
 	/* For screen readers only. */
 	.ui-editor__labels {
 		position: absolute;

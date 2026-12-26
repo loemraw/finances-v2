@@ -5,7 +5,7 @@ All of it comes from hledger: which ones a search finds, their order, and every 
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
@@ -26,6 +26,8 @@ from ..schemas import (
     AmountOut,
     CategoriesOut,
     CategoryOut,
+    PayeeOut,
+    PayeesOut,
     PostingOut,
     ReadingOut,
     ReadPartOut,
@@ -202,13 +204,13 @@ def _transactions(
         own = [name for name in names if is_owned(name)]
         categories = [name for name in names if not is_owned(name)]
         change = _change(postings)
-        payee, _, note = first["description"].partition("|")
+        payee, note = _payee_and_note(first["description"])
         found.append(
             TransactionOut(
                 id=printed.id,
                 date=first["date"],
-                payee=payee.strip(),
-                note=note.strip() or None,
+                payee=payee,
+                note=note or None,
                 review=printed.review,
                 upcoming=first["date"] > today,
                 kind=_kind(change, own, categories),
@@ -220,6 +222,11 @@ def _transactions(
             )
         )
     return found
+
+
+def _payee_and_note(description: str) -> tuple[str, str]:
+    payee, _, note = description.partition("|")
+    return payee.strip(), note.strip()
 
 
 def _change(postings: Iterable[PostingOut]) -> list[AmountOut]:
@@ -270,10 +277,10 @@ def _amount(asset: str, number: str) -> AmountOut:
     return AmountOut(asset=asset, quantity=plain(Decimal(number)))
 
 
-def read_unsaved(books: Books, text: str) -> ReadingOut:
+def read_unsaved(books: Books, text: str, entry_id: str | None) -> ReadingOut:
     """How hledger reads the text of a transaction that someone is still writing."""
     try:
-        read = books.read_text(text)
+        read = books.read_text(text, entry_id)
     except UnreadableError as exc:
         problem = ReadProblemOut(message=str(exc), line=exc.line)
         return ReadingOut(review=None, parts=[], problem=problem)
@@ -301,6 +308,17 @@ def read_categories(books: Books) -> CategoriesOut:
             for name in categories_among(books.names().declared_accounts)
         ]
     )
+
+
+def read_payees(books: Books) -> PayeesOut:
+    """Everyone that transactions are with, the most used first."""
+    [listed] = books.outputs(["print", "-O", "csv"])
+    # A transaction has several rows, and all of them say the same.
+    described = {row["txnidx"]: row["description"] for row in table(listed)}
+    used = Counter(_payee_and_note(description)[0] for description in described.values())
+    del used[""]
+    found = sorted(used.items(), key=lambda item: (-item[1], item[0].casefold(), item[0]))
+    return PayeesOut(payees=[PayeeOut(name=name, used=count) for name, count in found])
 
 
 def categories_among(names: Iterable[str]) -> list[str]:

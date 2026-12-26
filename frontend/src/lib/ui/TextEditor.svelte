@@ -1,9 +1,12 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import type { Editor, EditorOptions, Label } from './editor';
+	import { onMount, tick } from 'svelte';
+	import type { Edit, Editor, EditorOptions, Label } from './editor';
 	import TextField from './TextField.svelte';
 
-	interface Props extends Pick<EditorOptions, 'paint' | 'indent' | 'onsubmit'> {
+	interface Props extends Pick<
+		EditorOptions,
+		'paint' | 'indent' | 'suggest' | 'onclosed' | 'onsubmit'
+	> {
 		label: string;
 		value: string;
 		/** What's said at the ends of the lines. With null, what was said doesn't hold any more. */
@@ -12,18 +15,29 @@
 		wrongLine: number | null;
 	}
 
-	let { label, value = $bindable(), labels, wrongLine, paint, indent, onsubmit }: Props = $props();
+	let {
+		label,
+		value = $bindable(),
+		labels,
+		wrongLine,
+		paint,
+		indent,
+		suggest,
+		onclosed,
+		onsubmit
+	}: Props = $props();
 
 	const id = $props.id();
 	/** Undefined while it loads. With null it can't, and there's a plain field instead. */
 	let editor = $state.raw<Editor | null>();
 	let frame: HTMLElement | undefined = $state();
+	let plain: HTMLElement | undefined = $state();
+	/** The labels that can be seen, where they are now. */
+	let seen = $state.raw<Label[]>([]);
 	/** The text in the editor. */
 	let shown = '';
 
-	const description = $derived(
-		(labels ?? []).map(({ line, text }) => `Line ${line}: ${text}.`).join(' ')
-	);
+	const description = $derived(seen.map(({ line, text }) => `Line ${line}: ${text}.`).join(' '));
 	const rows = $derived(Math.min(Math.max(value.split('\n').length + 1, 4), 16));
 
 	onMount(() => {
@@ -44,6 +58,11 @@
 					},
 					paint,
 					indent,
+					suggest,
+					onclosed,
+					onlabels: (labels) => {
+						seen = labels;
+					},
 					onchange: (text) => {
 						shown = text;
 						value = text;
@@ -61,10 +80,42 @@
 		};
 	});
 
+	/** Change the text. With a place for the cursor, someone goes on typing there. */
+	export async function edit(change: Edit): Promise<void> {
+		if (editor) {
+			editor.edit(change);
+			if (change.cursor) {
+				editor.focus();
+			}
+			return;
+		}
+		const pieces = [...change.changes].sort((a, b) => b.from - a.from);
+		for (const { from, to = from, insert = '' } of pieces) {
+			value = value.slice(0, from) + insert + value.slice(to);
+		}
+		await tick();
+		const field = plain?.querySelector('textarea');
+		if (field && change.cursor) {
+			const { from, to } =
+				change.cursor === 'end' ? { from: value.length, to: value.length } : change.cursor;
+			field.focus();
+			field.setSelectionRange(from, to);
+		}
+	}
+
+	export function openList(): void {
+		editor?.openList();
+	}
+
+	export function focus(): void {
+		(editor ?? plain?.querySelector('textarea'))?.focus();
+	}
+
 	$effect(() => {
 		if (editor && value !== shown) {
 			shown = value;
 			editor.replace(value);
+			seen = [];
 		}
 	});
 
@@ -78,7 +129,7 @@
 </script>
 
 {#if editor === null}
-	<TextField {label} mono multiline {rows} bind:value />
+	<div bind:this={plain}><TextField {label} mono multiline {rows} bind:value /></div>
 {:else}
 	<!-- For text whose lines are to stay as they are, with colors and with labels at their ends. -->
 	<div class="ui-field" data-ui="field">

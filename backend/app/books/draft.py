@@ -14,6 +14,7 @@ from .accept import Accepted, Workspace, accept
 from .hledger import Names, parse_report, table
 from .journal import (
     ACCOUNTS,
+    OTHER_ID,
     Document,
     declared,
     new_id,
@@ -156,7 +157,7 @@ class Draft:
         if given is None:
             text = with_id(text, entry_id)
         elif given != entry_id:
-            raise DomainValidationError("The id of a transaction can't be changed.")
+            raise DomainValidationError(OTHER_ID)
         document, index = self._expected_entry(entry_id, expected)
         document.replace(index, document.in_own_newlines(text))
 
