@@ -304,6 +304,92 @@ describe('going to another month', () => {
 		expect(targets(GROCERIES)).toEqual([null, '-600', null, null]);
 	});
 
+	/**
+	 * Saves a target in November, and types another one in December before that is answered.
+	 * Afterwards, what is booked on the category isn't a line without a target any more.
+	 */
+	async function startBoth(): Promise<{ finishNovember: () => void }> {
+		addMonth();
+		budget.spend('2026-11', { [GROCERIES]: '-450' });
+		await openBudget('/budgets?month=2026-11', 'November 2026');
+		const november = await openForm('Set a target for Groceries', FORM);
+		await fillIn(november, '500', 'From November on');
+		const finishNovember = backend.hold('PUT', /./);
+		await press('Save', november);
+		await waitFor(() => expect(backend.sent).toHaveLength(1));
+		backend.holdNoMore();
+
+		await openBudget();
+		const december = await openForm('Set a target for Groceries', FORM);
+		await fillIn(december, '700', 'Only December');
+		return { finishNovember };
+	}
+
+	/** That December's form is still as it was typed, once November is saved and shown. */
+	async function expectUntouched(): Promise<void> {
+		await waitFor(() => expect(budget.target(GROCERIES, '2026-11')?.amount).toBe('-500'));
+		await settle();
+		expect(field('Target', formCalled(FORM))).toHaveValue('700');
+		expect(isChosen(formCalled(FORM), 'Only December')).toBe(true);
+	}
+
+	it('leaves the form there alone when the save is answered later', async () => {
+		const { finishNovember } = await startBoth();
+		finishNovember();
+		await expectUntouched();
+		expect(targets(GROCERIES)).toEqual(['-500', '-500', '-500', '-500']);
+
+		await press('Save', formCalled(FORM));
+		await formIsClosed();
+		expect(targets(GROCERIES)).toEqual(['-500', '-700', '-500', '-500']);
+		await waitFor(() => expect(words('Groceries')).toMatch(/220\.00 left/));
+		expect(listed('Targets', ['Groceries'])).toEqual(['Groceries']);
+	});
+
+	it('leaves the form there alone also while that is being saved', async () => {
+		const { finishNovember } = await startBoth();
+		const finishDecember = backend.hold('PUT', /./);
+		await press('Save', formCalled(FORM));
+		await waitFor(() => expect(backend.sent).toHaveLength(2));
+		finishNovember();
+		await expectUntouched();
+		expect(backend.saved, 'only that of November').toHaveLength(1);
+		finishDecember();
+
+		await formIsClosed();
+		await settle();
+		expect(targets(GROCERIES)).toEqual(['-500', '-700', '-500', '-500']);
+		await waitFor(() => expect(words('Groceries')).toMatch(/220\.00 left/));
+		for (const button of screen.getAllByRole('button')) expect(button).toBeEnabled();
+		expect(backend.sent).toHaveLength(2);
+	});
+
+	it('keeps the focus in the month after "Try again"', async () => {
+		addMonth();
+		await openBudget('/budgets', 'December 2026', true);
+		const form = await openForm('Set a target for Groceries', FORM);
+		await fillIn(form, '600', 'Only December');
+		const release = backend.hold('PUT', /./);
+		await press('Save', form);
+		await waitFor(() => expect(backend.sent).toHaveLength(1));
+		await openBudget('/budgets?month=2026-11', 'November 2026', true);
+		backend.offlineAfterSave = true;
+		release();
+		const again = await screen.findByRole('button', { name: 'Try again' });
+		await settle();
+
+		backend.offline = backend.offlineAfterSave = false;
+		again.focus(); // as pressing it does in a browser
+		await press('Try again');
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull());
+		await settle();
+		const heading = screen.getByRole('heading', { level: 2, name: 'November 2026' });
+		const { activeElement } = document;
+		expect(activeElement).not.toBe(document.body);
+		expect(heading.closest('main')).toContainElement(activeElement as HTMLElement);
+		expect(activeElement, 'not just the whole page').not.toBe(heading.closest('main'));
+	});
+
 	const REASON = 'The disk is full';
 
 	/** That it is said once why the target wasn't saved, and which one. */
