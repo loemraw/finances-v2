@@ -168,7 +168,9 @@ def _change_command(symbols: Iterable[str], entry_id: str) -> list[str]:
 
 def _change(output: str) -> list[AmountOut]:
     """What a transaction changes in own accounts, all of them together."""
-    return [_amount(row["commodity"], row["balance"]) for row in table(output)]
+    # hledger says 0 for a move between them.
+    rows = (row for row in table(output) if Decimal(row["balance"]))
+    return [_amount(row["commodity"], row["balance"]) for row in rows]
 
 
 def transaction_commands(symbols: Iterable[str], entry_id: str) -> list[list[str]]:
