@@ -18,7 +18,7 @@ from ..services.errors import (
     NotFoundError,
 )
 from .accept import Accepted, Workspace, accept
-from .draft import Draft, find_entry
+from .draft import Draft, days_of, find_entry
 from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode
@@ -161,6 +161,15 @@ class Books:
 
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents(), entry_id)[2]
+
+    def days(self) -> dict[str, str | None]:
+        """The day of each transaction by its id, or None if its year isn't written with it."""
+        return days_of(self._documents())
+
+    def read(self, file: str) -> str:
+        """The text of a file of the books, or nothing if there's no such file."""
+        document = self._documents().get(file)
+        return document.text() if document else ""
 
     def accounts(self) -> dict[str, dict[str, str]]:
         """The accounts declared in accounts.journal, with their tags."""

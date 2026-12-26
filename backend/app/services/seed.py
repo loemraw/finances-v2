@@ -1,5 +1,7 @@
 """Made-up books for development: about a year that ends today, or none at all.
 
+One transaction is still to come.
+
 The same day always gives the same files.
 
     python -m app.services.seed --profile realistic
@@ -154,6 +156,8 @@ def _write_year(today: date) -> dict[str, str]:
                 (OLD_CHECKING, "-1240.55 USD"),
             )
     _update(year)
+    _refund(year)
+    _plan(year)
 
     files: defaultdict[str, list[str]] = defaultdict(list)
     for day, text in sorted(year.transactions, key=lambda added: added[0]):
@@ -264,6 +268,18 @@ def _update(year: _Year) -> None:
         (ago[61], ": After the trip to Lisbon", CASH, "85.00 EUR"),
     ):
         year.add(day, f"Update{note}", (account, f"= {holds}"), (UNEXPLAINED, ""), mark="")
+
+
+def _refund(year: _Year) -> None:
+    day = year.today - timedelta(days=4)
+    payee = "Uniqlo | Sent the jacket back"
+    year.add(day, payee, (CARD, "59.90 USD"), ("Expenses:Shopping:Clothing", ""))
+
+
+def _plan(year: _Year) -> None:
+    day = year.today + timedelta(days=9)
+    payee = "United Airlines | Flight to Portland"
+    year.add(day, payee, (CARD, "-218.40 USD"), ("Expenses:Fun:Travel", ""))
 
 
 def seed_books(settings: Settings, *, profile: str, today: date) -> bool:

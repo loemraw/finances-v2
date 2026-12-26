@@ -7,6 +7,7 @@
 	import { navigating, page } from '$app/state';
 	import { initTheme } from '$lib/design/theme.svelte';
 	import { AppShell } from '$lib/ui';
+	import UnsavedNotice from './transactions/UnsavedNotice.svelte';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -30,6 +31,10 @@
 </script>
 
 <AppShell currentPath={page.url.pathname}>
+	<!-- The list of transactions shows it itself, above the rows. -->
+	{#if page.url.pathname !== '/transactions'}
+		<UnsavedNotice />
+	{/if}
 	{@render children()}
 	{#if isSlow}
 		<p class="ui-loading" role="status">Loading…</p>

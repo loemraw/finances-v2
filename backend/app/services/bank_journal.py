@@ -122,7 +122,9 @@ class BankJournal:
         assert found is not None  # it was just written
         return found
 
-    def became(self, sent: Sent, entry: str, written: str, *, apart: bool = False) -> None:
+    def became(
+        self, sent: Sent, entry: str | None, written: str | None, *, apart: bool = False
+    ) -> None:
         """Remember which transaction in the books it is, and the `fingerprint` of that."""
         line = dict(self._lines[sent.number] or {})
         line |= {"entry": entry, "written": written}
@@ -134,6 +136,15 @@ class BankJournal:
         for number, line in enumerate(self._lines):
             if line and "id" in line and (sent := _sent(number, line)):
                 yield sent
+
+    def halves_of(self, entry_id: str) -> list[Sent]:
+        """The two transactions that a sync made one move of. Nothing if it isn't such a move."""
+        found = [
+            sent
+            for number, line in enumerate(self._lines)
+            if line and line.get("entry") == entry_id and (sent := _sent(number, line))
+        ]
+        return found if len(found) == 2 else []
 
     def _put(self, number: int, line: _Line) -> None:
         text = json.dumps(line, ensure_ascii=False)

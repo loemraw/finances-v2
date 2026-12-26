@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { FakeTransactions } from '../../transactions/testing/fake-transactions';
 import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
 import Host from './Host.svelte';
@@ -36,6 +37,9 @@ class BrowserRequest extends NodeRequest {
 }
 
 export let backend = new FakeBackend();
+
+/** The transactions in the backend's books. */
+export let transactions = new FakeTransactions(backend);
 
 /** Where the pages asked to go. */
 export const destinations = kit.destinations;
@@ -95,6 +99,7 @@ beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
 	expect(new Date().getDate(), 'the tests run in New York time').toBe(24);
 	backend = new FakeBackend();
+	transactions = new FakeTransactions(backend);
 	destinations.length = 0;
 	kit.navigating.reset();
 	shown = null;
