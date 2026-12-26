@@ -1,5 +1,7 @@
 """Made-up books for development: about a year that ends today, or none at all.
 
+One transaction is still to come.
+
 The same day always gives the same files.
 
     python -m app.services.seed --profile realistic
@@ -154,18 +156,20 @@ def _write_year(today: date) -> dict[str, str]:
                 (OLD_CHECKING, "-1240.55 USD"),
             )
     _update(year)
+    _refund(year)
+    _plan(year)
 
     files: defaultdict[str, list[str]] = defaultdict(list)
     for day, text in sorted(year.transactions, key=lambda added: added[0]):
         files[f"transactions/{day.year}.journal"].append(f"{text}\n")
     written = {file: "\n".join(texts) for file, texts in files.items()}
     written["prices.journal"] = "\n".join([*sorted(year.prices, key=lambda line: line[:12]), ""])
-    written["budget.journal"] = _plan(today)
+    written["budget.journal"] = _targets(today)
     written["accounts.journal"] = _ACCOUNTS.format(closed=closed)
     return written
 
 
-def _plan(today: date) -> str:
+def _targets(today: date) -> str:
     """The monthly targets, as the app writes them. Clothing has one in this month only."""
     start = today - timedelta(days=270)
     following = today.replace(day=1) + timedelta(days=31)
@@ -288,6 +292,18 @@ def _update(year: _Year) -> None:
         (ago[61], ": After the trip to Lisbon", CASH, "85.00 EUR"),
     ):
         year.add(day, f"Update{note}", (account, f"= {holds}"), (UNEXPLAINED, ""), mark="")
+
+
+def _refund(year: _Year) -> None:
+    day = year.today - timedelta(days=4)
+    payee = "Uniqlo | Sent the jacket back"
+    year.add(day, payee, (CARD, "59.90 USD"), ("Expenses:Shopping:Clothing", ""))
+
+
+def _plan(year: _Year) -> None:
+    day = year.today + timedelta(days=9)
+    payee = "United Airlines | Flight to Portland"
+    year.add(day, payee, (CARD, "-218.40 USD"), ("Expenses:Fun:Travel", ""))
 
 
 def seed_books(settings: Settings, *, profile: str, today: date) -> bool:

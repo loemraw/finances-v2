@@ -140,9 +140,15 @@ class Folder:
         """Accounts found by a query, such as tag:everyday."""
         return self.hledger("accounts", "--declared", *query).splitlines()
 
-    def entries(self) -> list[dict[str, Any]]:
-        found: list[dict[str, Any]] = json.loads(self.hledger("print", "-O", "json"))
+    def entries(self, *query: str) -> list[dict[str, Any]]:
+        # Terms such as date:lastmonth go by the server's day.
+        report = self.hledger("print", "-O", "json", f"--today={self.day()}", *query)
+        found: list[dict[str, Any]] = json.loads(report)
         return found
+
+    def ids(self, *query: str) -> list[str]:
+        """The transactions that hledger itself finds. They all need an id."""
+        return [dict(entry["ttags"])["id"] for entry in self.entries(*query)]
 
 
 @dataclass(frozen=True)
@@ -155,11 +161,19 @@ class App:
     def get(self, path: str, **params: Any) -> Any:
         return self._answer(self.client.get(path, params=params))
 
-    def send(self, method: str, path: str, body: Any, **params: Any) -> Any:
+    def send(
+        self,
+        method: str,
+        path: str,
+        body: Any,
+        *,
+        status: int | None = None,
+        **params: Any,
+    ) -> Any:
         """A write that must work. It must also leave books that hledger accepts."""
-        answer = self._answer(
-            self.client.request(method, path, json=body, params=params)
-        )
+        response = self.client.request(method, path, json=body, params=params)
+        answer = self._answer(response)
+        assert status in (None, response.status_code), response.text
         self.books.check()
         return answer
 
@@ -215,6 +229,21 @@ class App:
         )
         return page
 
+    def transactions(self, **params: Any) -> dict[str, Any]:
+        page: dict[str, Any] = self.get("/api/transactions", **params)
+        return page
+
+    def transaction(self, entry_id: str) -> dict[str, Any]:
+        listed = self.transactions()["transactions"]
+        [found] = [t for t in listed if t["id"] == entry_id]
+        result: dict[str, Any] = found
+        return result
+
+    def text(self, entry_id: str) -> str:
+        """What a page has before it changes or deletes the entry."""
+        text: str = self.get(f"/api/entries/{entry_id}")["text"]
+        return text
+
     def changes(self) -> list[dict[str, Any]]:
         """The newest 50 changes."""
         found: list[dict[str, Any]] = self.get("/api/history")["changes"]
@@ -233,6 +262,10 @@ class App:
     def delete(self, entry_id: str, *, expected: str) -> None:
         body = {"expected": expected}
         self._without_content("DELETE", f"/api/entries/{entry_id}", body)
+
+    def review_all(self, q: str, count: int) -> None:
+        body = {"q": q, "count": count}
+        self._without_content("POST", "/api/transactions/review", body)
 
     def _without_content(self, method: str, path: str, body: Any) -> None:
         response = self.client.request(method, path, json=body)

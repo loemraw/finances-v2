@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from ..books import parse_report
+from ..books import parse_report, without_lot
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ def read_unmoved(output: str) -> Iterator[Unmoved]:
         for posting in entry["tpostings"]:
             if posting["pamount"] or not posting["pbalanceassertion"]:
                 continue
-            account = posting["paccount"]
+            account = without_lot(posting["paccount"])
             yield Unmoved(
                 account=account,
                 asset=posting["pbalanceassertion"]["baamount"]["acommodity"],

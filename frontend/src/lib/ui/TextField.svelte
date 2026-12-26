@@ -6,11 +6,13 @@
 		/** Shown in brackets after the label, such as "optional". */
 		qualifier?: string;
 		value: string;
-		type?: 'text' | 'date';
+		type?: 'text' | 'date' | 'search';
 		error?: string;
 		hint?: string;
 		mono?: boolean;
 		multiline?: boolean;
+		/** How many lines of a multiline field show without scrolling. */
+		rows?: number;
 		inputmode?: HTMLInputAttributes['inputmode'];
 		max?: string;
 		maxlength?: number;
@@ -26,6 +28,7 @@
 		hint,
 		mono = false,
 		multiline = false,
+		rows = 4,
 		inputmode,
 		max,
 		maxlength,
@@ -49,11 +52,11 @@
 		{label}{#if qualifier}<span class="ui-field__qualifier">{` (${qualifier})`}</span>{/if}
 	</label>
 	{#if multiline}
-		<textarea {...control} rows="4" {maxlength} bind:value></textarea>
+		<textarea {...control} {rows} {maxlength} bind:value></textarea>
 	{:else if type === 'date'}
 		<input {...control} type="date" {max} bind:value />
 	{:else}
-		<input {...control} type="text" {inputmode} {maxlength} bind:value />
+		<input {...control} {type} {inputmode} {maxlength} bind:value />
 	{/if}
 	{#if error}
 		<p id="{id}-error" class="ui-field__error" data-ui="field-error">{error}</p>

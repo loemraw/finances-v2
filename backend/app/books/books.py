@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 from sys import getsizeof
 from threading import Lock
@@ -16,17 +16,19 @@ from ..services.errors import (
     ConflictError,
     DomainValidationError,
     NotFoundError,
+    ServiceUnavailableError,
 )
 from .accept import Accepted, Workspace, accept
-from .draft import Draft, find_entry
+from .draft import Draft, find_entry, texts_of
 from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
-from .journal import ACCOUNTS, Document, declared, decode
+from .journal import ACCOUNTS, Document, declared, decode, shown_decimals
 from .names import account_name
 from .records import Change, Entry, Snapshot
 from .rules import Rule, read_rules
+from .state import State
 from .store import Store
-from .undo import added_declarations, undo
+from .undo import added_declarations, has_newer_account_under, standings, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -41,6 +43,19 @@ _PROCESSES = 4
 _MOST_KEPT = 16 * 2**20
 _MOST_KEPT_OF_ONE = 2 * 2**20
 
+# The old name would come back for what was there before, and the rest would stay behind.
+_SPLIT = (
+    "The account was used again under its new name, so this can't be undone any more. "
+    "Change the name or the bank back on the account's page instead."
+)
+# An account passes its tags on to those below it, so the newer one would get those of the old one.
+_IN_THE_WAY = (
+    "There's a newer account under the old name now, so this can't be undone any more. Give that "
+    "one another name or bank first."
+)
+
+# How the rest of the app looks at an undo, see `Books.undo`.
+type Judge = Callable[[State, State, State], None]
 type _Question = tuple[str | tuple[str, ...], ...]
 
 
@@ -163,6 +178,15 @@ class Books:
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents(), entry_id)[2]
 
+    def days(self) -> dict[str, str | None]:
+        """The day of each transaction by its id, or None if its year isn't written with it."""
+        blocks = (block for document in self._documents().values() for block in document.blocks)
+        return {block.id: block.date for block in blocks if block.id}
+
+    def texts(self) -> dict[str, str]:
+        """The text of each transaction by its id."""
+        return texts_of(self._documents())
+
     def accounts(self) -> dict[str, dict[str, str]]:
         """The accounts declared in accounts.journal, with their tags."""
         return declared(self._documents(), "account")
@@ -171,6 +195,10 @@ class Books:
         """The assets declared in accounts.journal, with their tags."""
         return declared(self._documents(), "commodity")
 
+    def decimals(self) -> dict[str, int]:
+        """How many decimals accounts.journal shows of each asset."""
+        return shown_decimals(self._documents())
+
     def rules(self) -> list[Rule]:
         """The `~` rules, which say what a month should come to."""
         return read_rules(self._documents())
@@ -178,9 +206,12 @@ class Books:
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""
         self._notice_changes(also_commits=True)
-        ids = self._store.git.history()
+        history = self._store.git.history()
+        ids = list(history)
         start = 0 if before is None else self._position(ids, before) + 1
-        return self._changes(ids[start : start + max(limit, 0)])
+        standing = standings(history)
+        changes = self._changes(ids[start : start + max(limit, 0)])
+        return [replace(change, undone=standing[change.id].undone) for change in changes]
 
     # Writing
 
@@ -199,36 +230,65 @@ class Books:
                     self._store.apply(start.files, result.files, draft.message)
                     self._remember(_Seen(result.files, result, ""))
 
-    def undo(self, change_id: str) -> Change:
-        """Put back what one change touched, as a new change."""
+    def undo(self, change_id: str, judge: Judge | None = None) -> Change:
+        """Put back what one change touched, as a new change. Undoing that one redoes it.
+
+        `judge` gets the books as they would be, as they are, and as they were before the change.
+        It raises if the undo must not happen. Later changes can be about the same thing in a way
+        that only the rest of the app knows of.
+        """
         with self._store.writing():
             start = self._accepted()
             git = self._store.git
-            ids = git.history()
-            [commit] = git.commits([ids[self._position(ids, change_id)]])
+            history = git.history()
+            self._position(list(history), change_id)
+            standing = standings(history)[change_id]
+            [commit, original] = git.commits([change_id, standing.original])
             if commit.parent is None:
                 raise ConflictError(
                     "The first change is where the books begin. It can't be undone."
                 )
+            if standing.undone:
+                raise ConflictError("This change is undone already.")
             before, after = git.files(commit.parent), git.files(commit.id)
             files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
                 workspace = Workspace(scratch, self._hledger)
                 try:
                     added = added_declarations(before, after)
+                    # Where accounts lost their declaration, those that got one have a new name.
+                    renamed = _accounts(added_declarations(after, before))
+                    names = _accounts(added) if renamed else set()
+                    if names and has_newer_account_under(names, after, start.files):
+                        raise ConflictError(_SPLIT)
+                    if has_newer_account_under(renamed, after, start.files):
+                        raise ConflictError(_IN_THE_WAY)
                     if added and start.files != after:
                         # What a later change uses as well has to stay declared.
                         workspace.show(files)
                         if keep := added & workspace.undeclared():
+                            if names and _accounts(keep):
+                                raise ConflictError(_SPLIT)
                             files = undo(before, after, start.files, start.documents, keep)
                     result = accept(files, workspace, start)
+                    if judge:
+                        judge(
+                            State(lambda: result.documents),
+                            State(lambda: start.documents),
+                            State(lambda: _parsed(before, start)),
+                        )
                 except DomainValidationError as exc:
                     raise ConflictError(
-                        f"The books wouldn't be right any more without this change: {exc}"
+                        f"The books wouldn't be right any more without this change:\n{exc}"
                     ) from exc
-            undone = self._store.apply(start.files, result.files, f"Undo: {commit.message}")
+            message = f"{'Redo' if standing.takes_back else 'Undo'}: {original.message}"
+            undone = self._store.apply(start.files, result.files, message, undoes=commit.id)
             self._remember(_Seen(result.files, result, ""))
-            return self._changes([undone])[0]
+            try:
+                return self._changes([undone])[0]
+            except ServiceUnavailableError:
+                # It's undone all the same, so this mustn't look as if it weren't.
+                return Change(undone, datetime.now(UTC), message, "")
 
     # Changes made by hand
 
@@ -267,7 +327,7 @@ class Books:
         recorded = store.git.files(store.head) if store.head else files
         seen = self._seen
         if seen is None or seen.files != files:
-            seen = self._look_at(files)
+            seen = self._look_at(files, recorded)
         if seen.accepted and seen.accepted.files != recorded:
             by_hand = files != recorded
             message = "Changed by hand" if by_hand else "Added missing ids"
@@ -280,10 +340,11 @@ class Books:
         self._seen = seen
         self._last_accepted = seen.accepted or self._last_accepted
 
-    def _look_at(self, files: Snapshot) -> _Seen:
+    def _look_at(self, files: Snapshot, recorded: Snapshot) -> _Seen:
         with self._store.scratch() as scratch:
             try:
-                accepted = accept(files, Workspace(scratch, self._hledger), self._last_accepted)
+                workspace = Workspace(scratch, self._hledger)
+                accepted = accept(files, workspace, self._last_accepted, recorded)
                 return _Seen(files, accepted, "")
             except DomainValidationError as exc:
                 return _Seen(files, None, str(exc))
@@ -346,3 +407,16 @@ class Books:
         commits: list[Commit] = self._store.git.commits(ids)
         diffs = self._store.git.diffs(commits)
         return [Change(c.id, c.at, c.message, diffs[c.id]) for c in commits]
+
+
+def _parsed(files: Snapshot, known: Accepted) -> dict[str, Document]:
+    return {
+        name: known.documents[name]
+        if name in known.documents and known.files.get(name) == content
+        else Document(decode(content))
+        for name, content in files.items()
+    }
+
+
+def _accounts(declarations: Set[tuple[str, ...]]) -> set[str]:
+    return {name for kind, name in declarations if kind == "account"}

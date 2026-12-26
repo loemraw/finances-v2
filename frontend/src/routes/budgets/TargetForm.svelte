@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { reasonFor } from '$lib/api/client';
+	import { isUnanswered, reasonFor } from '$lib/api/client';
 	import { formatMoney, formatMonthName } from '$lib/format';
 	import { NUMBER_MESSAGE } from '$lib/input';
 	import {
@@ -14,6 +14,8 @@
 		TextField
 	} from '$lib/ui';
 	import type { Account } from '../accounts/data';
+	import { refreshAfter } from '../transactions/shown';
+	import { tellFailure } from '../transactions/unsaved.svelte';
 	import {
 		groupPlaces,
 		placeName,
@@ -80,26 +82,36 @@
 		const chosen = place;
 		const name = placeName(chosen, accounts);
 		const months = only_month ? `only in ${monthName}` : `from ${monthName} on`;
+		const shown = amount === null ? '' : formatMoney(amount, asset);
 		busy = true;
 		running = kind;
 		error = null;
 		try {
 			await saveTarget({ id: chosen, month, amount, only_month });
 		} catch (err) {
+			const failure = { reason: reasonFor(err), isUnclear: isUnanswered(err) };
+			const attempt = {
+				title: `The target for ${name}`,
+				done: `${amount === null ? 'removed' : `set to ${shown}`} ${months}`
+			};
+			tellFailure(isGone, attempt, failure, (reason) => (error = reason));
 			if (!isGone) {
-				error = reasonFor(err);
 				busy = false;
 				running = null;
+			} else if (failure.isUnclear) {
+				void refreshAfter("It isn't clear whether the target was saved.");
 			}
 			return;
 		}
-		if (!isGone) {
-			onsaved(
-				chosen,
-				amount === null
-					? `Removed the target for ${name} ${months}`
-					: `The target for ${name} is ${formatMoney(amount, asset)} ${months}`
-			);
+		const message =
+			amount === null
+				? `Removed the target for ${name} ${months}`
+				: `The target for ${name} is ${shown} ${months}`;
+		if (isGone) {
+			// For someone who has gone to another month.
+			void refreshAfter(`Saved. ${message}.`);
+		} else {
+			onsaved(chosen, message);
 		}
 	}
 
@@ -137,8 +149,7 @@
 		{#if !line}
 			<SelectField
 				label="What for"
-				options={[{ value: '', label: 'Choose…' }]}
-				groups={groupPlaces(targetable, accounts)}
+				options={[{ value: '', label: 'Choose…' }, ...groupPlaces(targetable, accounts)]}
 				bind:value={place}
 				error={errors.place}
 			/>
