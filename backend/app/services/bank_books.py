@@ -791,15 +791,16 @@ def days_to_write(draft: Draft, groups: Sequence[Sequence[tuple[Sent, str]]]) ->
 def compose(
     sent: Sent, account_id: str, day: date, draft: Draft, categories: Mapping[str, str]
 ) -> str:
-    """The transaction for something that happened in one account, to review."""
+    """The transaction for something that happened in one account, to review if it changed it."""
     payee, description = for_a_line(sent.payee), for_a_line(sent.description)
     payee = payee or description or "No description"
     unknown = _UNKNOWN_IN if sent.amount > 0 else _UNKNOWN_OUT
     category = categories.get(payee.casefold(), unknown)
     draft.declare_account(category)
     text = f"{payee} | {description}" if description and description != payee else payee
+    mark = "!" if sent.amount else "*"
     return (
-        f"{day} ! {_described(text)}\n"
+        f"{day} {mark} {_described(text)}\n"
         f"    {account_id}    {draft.amount(sent.amount, sent.asset)}\n"
         f"    {category}"
     )
