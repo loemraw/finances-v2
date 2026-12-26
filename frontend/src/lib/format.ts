@@ -44,9 +44,14 @@ export function formatQuantity(amount: string): string {
 	return `${negative ? MINUS : ''}${group(whole)}${fraction ? `.${fraction}` : ''}`;
 }
 
+/** A moment in the browser's time zone. A day without a time is the same day everywhere. */
+function readDate(text: string): Date {
+	return new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);
+}
+
 /** "Dec 24, 2026", in the browser's time zone. */
 export function formatDate(moment: string): string {
-	return new Date(moment).toLocaleDateString(LOCALE, {
+	return readDate(moment).toLocaleDateString(LOCALE, {
 		month: 'short',
 		day: 'numeric',
 		year: 'numeric'
@@ -55,10 +60,15 @@ export function formatDate(moment: string): string {
 
 /** "Dec 24" this year and "Dec 24, 2025" otherwise. */
 export function formatRecentDate(moment: string): string {
-	const date = new Date(moment);
+	const date = readDate(moment);
 	return date.getFullYear() === new Date().getFullYear()
 		? date.toLocaleDateString(LOCALE, { month: 'short', day: 'numeric' })
 		: formatDate(moment);
+}
+
+/** "Dec 24, 2026, 3:05 PM", in the browser's time zone. */
+export function formatMoment(moment: string): string {
+	return new Date(moment).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 /** "A", "A and B", or "A, B, and C". */

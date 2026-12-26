@@ -411,25 +411,6 @@
 		border-color: var(--button-primary-bg-hover);
 	}
 
-	.ui-button--text,
-	.ui-button[data-variant='text'] {
-		padding-inline: 0;
-		border-inline-width: 0;
-		background-color: transparent;
-		color: var(--color-accent);
-		border-color: transparent;
-		font-weight: var(--font-weight-regular);
-		text-decoration: underline;
-		text-underline-offset: 0.15em;
-	}
-
-	.ui-button--text:hover:not(:disabled):not(:focus-visible),
-	.ui-button[data-variant='text']:hover:not(:disabled):not(:focus-visible) {
-		background-color: transparent;
-		color: var(--color-accent-hover);
-		text-decoration-thickness: 2px;
-	}
-
 	.ui-button[aria-expanded='true'],
 	.ui-button[aria-expanded='true']:hover:not(:disabled):not(:focus-visible) {
 		background-color: var(--color-ink);
@@ -444,11 +425,6 @@
 		color: var(--button-disabled-ink);
 		border-color: var(--button-disabled-border-color);
 		cursor: not-allowed;
-	}
-
-	.ui-button[data-variant='text']:disabled {
-		background-color: transparent;
-		border-color: transparent;
 	}
 
 	/* =========================================================================
@@ -643,6 +619,38 @@
 		font-size: var(--text-sm);
 		font-weight: var(--font-weight-semibold);
 		color: var(--field-error-ink);
+	}
+
+	/* =========================================================================
+	 * Checkbox
+	 * ========================================================================= */
+
+	.ui-checkbox {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		column-gap: var(--space-2);
+	}
+
+	.ui-checkbox__control {
+		align-self: center;
+		width: 1.25rem;
+		height: 1.25rem;
+		margin: 0;
+		accent-color: var(--color-ink);
+	}
+
+	.ui-checkbox__label {
+		display: flex;
+		align-items: center;
+		min-height: var(--layout-touch-min);
+		font-size: var(--text-sm);
+		font-weight: var(--font-weight-semibold);
+	}
+
+	.ui-checkbox__hint {
+		grid-column: 2;
+		font-size: var(--text-sm);
+		color: var(--field-hint-ink);
 	}
 
 	/* =========================================================================
@@ -876,11 +884,6 @@
 			content: ' ' attr(data-unit);
 		}
 
-		.ui-table__action .ui-button--text {
-			justify-content: flex-end;
-			min-width: var(--layout-touch-min);
-		}
-
 		.ui-table__note {
 			max-width: 9rem;
 			margin-left: auto;
@@ -894,11 +897,7 @@
 			content: '× ';
 		}
 
-		.ui-table__entry-note {
-			margin-left: calc(-1 * var(--space-1));
-		}
-
-		.ui-table__entry-note:not(:empty)::before {
+		.ui-table__change::before {
 			content: '· ';
 		}
 
@@ -1094,11 +1093,13 @@
 			width: 18%;
 		}
 
-		.ui-table--holdings thead th:nth-child(1) {
+		.ui-table--holdings thead th:nth-child(1),
+		.ui-table--assets thead th:nth-child(1) {
 			width: 31%;
 		}
 
-		.ui-table--holdings thead th:nth-child(2) {
+		.ui-table--holdings thead th:nth-child(2),
+		.ui-table--assets thead th:nth-child(2) {
 			width: 22%;
 		}
 
@@ -1107,24 +1108,18 @@
 			width: 8rem;
 		}
 
-		.ui-table--history thead th:nth-child(1),
-		.ui-table--history thead th:nth-child(3) {
+		.ui-table--history thead th:nth-child(1) {
 			width: 16%;
 		}
 
-		.ui-table--history thead th:nth-child(2) {
-			width: 22%;
+		.ui-table--history thead th:nth-child(n + 3) {
+			width: 20%;
 		}
 
 		.ui-figure {
 			flex-flow: row wrap;
 			align-items: baseline;
 			column-gap: var(--space-3);
-		}
-
-		.ui-button--text {
-			min-height: auto;
-			padding-block: var(--space-1);
 		}
 	}
 
@@ -1149,7 +1144,6 @@
 	.ui-button--primary:hover:not(:disabled):focus-visible,
 	.ui-button[data-variant='primary']:focus-visible,
 	.ui-button[data-variant='primary']:hover:not(:disabled):focus-visible,
-	.ui-button[data-variant='text']:focus-visible,
 	.ui-button[aria-expanded='true']:focus-visible,
 	.ui-field__control:focus-visible,
 	.ui-field[data-invalid='true'] .ui-field__control:focus-visible {
@@ -1267,11 +1261,111 @@
 		font-size: var(--text-sm);
 	}
 
-	.ui-prose {
-		max-width: 45rem;
-		margin-bottom: var(--space-5);
+	/* Links to the same thing shown in other ways. */
+	.ui-views {
+		display: flex;
+		gap: var(--space-4);
+		margin-bottom: var(--space-3);
+	}
+
+	.ui-views a {
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--layout-touch-min);
+	}
+
+	.ui-views a[aria-current='page'] {
+		color: var(--color-ink);
+		font-weight: var(--font-weight-bold);
+		text-decoration: none;
+	}
+
+	/* Text from a file, with its own line breaks. */
+	.ui-code {
+		margin: 0;
+		font-size: var(--text-sm);
 		overflow-wrap: anywhere;
-		white-space: pre-line;
+		white-space: pre-wrap;
+	}
+
+	.ui-changes {
+		padding: 0;
+		list-style: none;
+	}
+
+	.ui-changes__item {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		padding-block: var(--space-4);
+		border-top: var(--border-thin) solid var(--table-border-color);
+	}
+
+	.ui-changes__item:first-child {
+		padding-top: 0;
+		border-top: 0;
+	}
+
+	.ui-changes__header {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+
+	.ui-changes__what {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.ui-changes__title {
+		font-size: var(--text-base);
+		line-height: var(--leading-base);
+	}
+
+	.ui-changes__time {
+		font-size: var(--text-sm);
+		color: var(--table-aside-ink);
+	}
+
+	.ui-diff {
+		background-color: var(--table-bg);
+		border: var(--border-thin) solid var(--table-border-color);
+		font-size: var(--text-sm);
+	}
+
+	.ui-diff__file {
+		padding: var(--space-1) var(--space-3);
+		background-color: var(--table-group-bg);
+		border-bottom: var(--border-thin) solid var(--table-border-color);
+		font-family: var(--font-mono);
+		overflow-wrap: anywhere;
+	}
+
+	.ui-diff__lines {
+		margin: 0;
+		padding-block: var(--space-2);
+	}
+
+	/* A line that goes on starts under its text, not under its sign. */
+	.ui-diff__line {
+		display: block;
+		padding-inline: calc(var(--space-3) + 2ch) var(--space-3);
+		text-indent: -2ch;
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
+	}
+
+	.ui-diff__line[data-kind='added'] {
+		background-color: var(--diff-added-bg);
+	}
+
+	.ui-diff__line[data-kind='removed'] {
+		background-color: var(--diff-removed-bg);
+	}
+
+	.ui-diff__line[data-kind='gap'] {
+		color: var(--table-aside-ink);
 	}
 
 	/* Over the page that is still open, wherever it is scrolled to, without moving it. */
@@ -1295,7 +1389,8 @@
 	}
 
 	@media (min-width: 768px) {
-		.ui-inline-link {
+		.ui-inline-link,
+		.ui-views a {
 			min-height: auto;
 		}
 

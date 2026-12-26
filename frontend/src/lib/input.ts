@@ -1,4 +1,4 @@
-/** Reading what people type: amounts as exact decimal strings, and dates as moments. */
+/** Reading what people type: amounts as exact decimal strings, and days. */
 
 export const NUMBER_MESSAGE = 'Enter a number, like 1,850.75';
 
@@ -41,23 +41,12 @@ export function dayOf(moment: Date | string): string {
 	return `${year}-${month}-${day}`;
 }
 
-/** Whether a date field holds a real day that is not in the future. */
-export function isPastOrToday(day: string): boolean {
-	return /^\d{4}-\d{2}-\d{2}$/.test(day) && day <= dayOf(new Date());
+/** Today, in the browser's time zone. */
+export function today(): string {
+	return dayOf(new Date());
 }
 
-/**
- * The moment to record a figure at. Today leaves it to the backend, which uses now. An earlier
- * day is noon, or the moment of the current figure if that is later the same day, so that the
- * new figure replaces it.
- */
-export function momentFor(day: string, currentAsOf: string | null): string | undefined {
-	if (day === dayOf(new Date())) {
-		return undefined;
-	}
-	const noon = new Date(`${day}T12:00:00`);
-	if (currentAsOf && dayOf(currentAsOf) === day && Date.parse(currentAsOf) > noon.getTime()) {
-		return currentAsOf;
-	}
-	return noon.toISOString().replace('.000Z', 'Z');
+/** Whether a date field holds a real day that is not in the future. */
+export function isPastOrToday(day: string): boolean {
+	return /^\d{4}-\d{2}-\d{2}$/.test(day) && day <= today();
 }

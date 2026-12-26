@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from ..books import Books, Draft, amount_of, exactly, quantity, table
@@ -41,7 +41,7 @@ def choose_main_asset(books: Books, body: MainAssetIn) -> BookOut:
     with books.write("Choose the main asset") as draft:
         if main_asset(draft.assets()) is not None:
             raise ConflictError("There's already a main asset.")
-        symbol = _known_asset(draft, body.symbol) or _checked(body.symbol, "The main asset")
+        symbol = _known_asset(draft, body.symbol) or _checked(body.symbol.upper(), "The main asset")
         draft.message = f"Make {symbol} the main asset"
         draft.declare_asset(symbol, decimals=_MONEY_DECIMALS)
         name = {"name": _checked(body.name, "The name", in_tag=True)} if body.name else {}
@@ -123,7 +123,8 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
     """Record what an account holds of an asset on a day, what one is worth, or both."""
     if body.quantity is None and body.price is None:
         raise DomainValidationError("Say how much there is, what one is worth, or both.")
-    if body.date > date.today():
+    # Tomorrow has begun in some browsers before it does on the server. It counts from then on.
+    if body.date > date.today() + timedelta(days=1):
         raise DomainValidationError("Choose a date that isn't in the future.")
     note = _checked(re.sub(" +", " ", body.note), "The note") if body.note else None
     held = None if body.quantity is None else Decimal(body.quantity)
@@ -155,7 +156,7 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
             if asset == main:
                 raise DomainValidationError(f"{asset} is the main asset, so it has no price.")
             if held is None:
-                draft.message = f"Update the price of {asset}"
+                draft.message = f"Update the price of {asset}{f': {note}' if note else ''}"
             draft.set_price(body.date, asset, price, unit=main)
             _confirm_price(draft, body.date, price, asset, main)
 

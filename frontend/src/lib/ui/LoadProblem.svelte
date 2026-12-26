@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { Button, Notice } from '$lib/ui';
+	import Button from './Button.svelte';
+	import Notice from './Notice.svelte';
 
 	interface Props {
 		reason: string;

@@ -4,7 +4,8 @@
 export const MAIN_SECTIONS = [
 	{ label: 'Accounts', href: '/accounts' },
 	{ label: 'Transactions', href: '/transactions' },
-	{ label: 'Budgets', href: '/budgets' }
+	{ label: 'Budgets', href: '/budgets' },
+	{ label: 'History', href: '/history' }
 ];
 
 /** What a link that goes up to each route says, unless its page knows a better name. */
@@ -12,6 +13,11 @@ const PLACE_NAMES: Record<string, string> = {
 	'/accounts': 'All accounts',
 	'/accounts/[id]': 'Account'
 };
+
+/** The page of an account. Its id is a name, which may hold any character. */
+export function accountAddress(id: string): string {
+	return `/accounts/${encodeURIComponent(id)}`;
+}
 
 /** The address one level up, or null for a main section. */
 export function upFrom(pathname: string): string | null {

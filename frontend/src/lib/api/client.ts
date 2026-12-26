@@ -4,9 +4,6 @@ import type { components, paths } from './schema';
 export const api = createClient<paths>({ baseUrl: '' });
 
 export type Schemas = components['schemas'];
-export type Health = Schemas['HealthOut'];
-export type Setting = Schemas['SettingOut'];
-export type LedgerCommit = Schemas['LedgerCommitOut'];
 
 /** A response from the backend that refused the request, with its reason as the message. */
 export class ApiError extends Error {

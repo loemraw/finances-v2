@@ -157,6 +157,10 @@
 		--table-padding-y: 0.5625rem;
 		--table-padding-x: var(--space-4);
 
+		/* Diff */
+		--diff-added-bg: color-mix(in srgb, var(--color-positive) 14%, transparent);
+		--diff-removed-bg: color-mix(in srgb, var(--color-danger) 14%, transparent);
+
 		/* Panel */
 		--panel-bg: var(--color-surface);
 		--panel-border-color: var(--color-border);

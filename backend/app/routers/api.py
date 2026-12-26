@@ -12,7 +12,6 @@ from ..schemas import (
     AccountsOut,
     AccountUpdateIn,
     BookOut,
-    ChangeOut,
     EntryDeleteIn,
     EntryOut,
     HealthOut,
@@ -103,6 +102,7 @@ def get_history(
     return history.read_history(books, before=before, limit=limit)
 
 
-@router.post("/history/{change_id}/undo", tags=["history"])
-def undo_change(books: OpenBooks, change_id: str) -> ChangeOut:
-    return history.undo_change(books, change_id)
+@router.post("/history/{change_id}/undo", status_code=status.HTTP_204_NO_CONTENT, tags=["history"])
+def undo_change(books: OpenBooks, change_id: str) -> Response:
+    history.undo_change(books, change_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

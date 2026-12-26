@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { SelectField, TextField } from '$lib/ui';
+	import { CheckboxField, SelectField, TextField } from '$lib/ui';
 	import { NEW_BANK, NO_BANK, type AccountDraft } from './account-draft.svelte';
-	import { MAX_LENGTH } from './data';
+	import { KINDS, MAX_LENGTH } from './data';
 
 	let { draft }: { draft: AccountDraft } = $props();
 
@@ -18,6 +18,14 @@
 	bind:value={draft.name}
 	error={draft.errors.name}
 />
+{#if !draft.account}
+	<SelectField
+		label="What is it?"
+		options={[{ value: '', label: 'Choose…' }, ...KINDS]}
+		bind:value={draft.kind}
+		error={draft.errors.kind}
+	/>
+{/if}
 <div class="ui-form__row">
 	{#if draft.banks.length === 0}
 		<TextField
@@ -51,15 +59,15 @@
 		class="ui-field--short"
 		mono
 		inputmode="numeric"
-		maxlength={MAX_LENGTH.mask}
-		bind:value={draft.mask}
-		error={draft.errors.mask}
+		maxlength={MAX_LENGTH.last4}
+		bind:value={draft.last4}
+		error={draft.errors.last4}
 	/>
 </div>
-<TextField
-	label="Notes"
-	qualifier="optional"
-	multiline
-	maxlength={MAX_LENGTH.notes}
-	bind:value={draft.notes}
-/>
+{#if draft.account}
+	<CheckboxField
+		label="Everyday account"
+		hint="Money moving between everyday accounts doesn't count in your budget."
+		bind:checked={draft.isEveryday}
+	/>
+{/if}

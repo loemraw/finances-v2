@@ -1,151 +1,115 @@
 import { reasonFor } from '$lib/api/client';
+import { loadBook, type Book, type Fetch } from '$lib/books/book';
 import {
-	banksOf,
 	isZero,
 	loadAccount,
 	loadAccounts,
-	loadAssets,
-	loadPrices,
-	loadSnapshots,
-	loadValuation,
+	loadRegister,
 	type Account,
-	type AccountValuation,
-	type Asset,
-	type Fetch,
-	type Holding,
-	type Snapshot,
-	type Valuation
+	type Accounts,
+	type RegisterEntry
 } from './data';
 
 /**
  * What each page shows. Its `load` gets this before the page appears, and the page gets it again
  * to refresh. A failure is part of the result, so that the page can show it.
  */
-type Ready<T> = { state: 'ready' } & T;
-type Failed = { state: 'failed'; reason: string };
-type NeedsCurrency = { state: 'needs-currency' };
-type NotFound = { state: 'not-found' };
+type Ready<T> = { state: 'ready'; problem: string | null } & T;
+type Failed = { state: 'failed'; problem: string | null; reason: string };
+type NotFound = { state: 'not-found'; problem: string | null };
 
-export type ListPage =
-	Ready<{ currency: Asset; accounts: Account[]; valuation: Valuation }> | NeedsCurrency | Failed;
-export type NewPage = Ready<{ banks: string[] }> | NeedsCurrency | Failed;
+export type ListPage = Ready<{ book: Book; list: Accounts }> | Failed;
+export type NewPage = Ready<{ banks: string[] }> | Failed;
 export type EditPage = Ready<{ account: Account; banks: string[] }> | NotFound | Failed;
-export type AccountPage = Ready<AccountData> | NeedsCurrency | NotFound | Failed;
+export type AccountPage = Ready<AccountData> | NotFound | Failed;
 
 export interface AccountData {
+	book: Book;
 	account: Account;
-	valuation: AccountValuation | undefined;
-	currency: Asset;
-	assets: Asset[];
-	prices: Map<number, string>;
 	/** Of one holding, or null if the account has none. */
 	history: HoldingHistory | null;
 }
 
+/** What happened to one holding. */
 export interface HoldingHistory {
-	holdingId: number;
-	/** Null if they couldn't be loaded. */
-	snapshots: Snapshot[] | null;
+	asset: string;
+	/** Newest first, or null if they couldn't be loaded. */
+	entries: RegisterEntry[] | null;
+	/** Where the older entries go on, if there are any. */
+	next: string | null;
 	problem: string | null;
 }
 
-async function orFailure<T>(read: () => Promise<T | Failed>): Promise<T | Failed> {
+/** Read what a page needs along with the book, which every page needs to say what's wrong. */
+async function withBook<T>(
+	fetch: Fetch | undefined,
+	read: (book: Promise<Book>) => Promise<T>
+): Promise<T | Failed> {
+	const book = loadBook(fetch);
 	try {
-		return await read();
+		return await read(book);
 	} catch (err) {
-		return { state: 'failed', reason: reasonFor(err) };
+		const problem = await book.then(
+			({ problem }) => problem,
+			() => null
+		);
+		return { state: 'failed', problem, reason: reasonFor(err) };
 	}
 }
 
 export function loadListPage(fetch?: Fetch): Promise<ListPage> {
-	return orFailure<ListPage>(async () => {
-		const [{ currency }, accounts] = await Promise.all([loadAssets(fetch), loadAccounts(fetch)]);
-		return currency === null
-			? { state: 'needs-currency' }
-			: { state: 'ready', currency, accounts, valuation: await loadValuation(fetch) };
+	return withBook<ListPage>(fetch, async (loading) => {
+		const [book, list] = await Promise.all([loading, loadAccounts(fetch)]);
+		return { state: 'ready', problem: book.problem, book, list };
 	});
 }
 
 export function loadNewPage(fetch?: Fetch): Promise<NewPage> {
-	return orFailure<NewPage>(async () => {
-		const [{ currency }, accounts] = await Promise.all([loadAssets(fetch), loadAccounts(fetch)]);
-		return currency === null
-			? { state: 'needs-currency' }
-			: { state: 'ready', banks: banksOf(accounts) };
+	return withBook<NewPage>(fetch, async (loading) => {
+		const { banks, problem } = await loading;
+		return { state: 'ready', problem, banks };
 	});
 }
 
-export function loadEditPage(id: number | null, fetch?: Fetch): Promise<EditPage> {
-	return orFailure<EditPage>(async () => {
-		if (id === null) {
-			return { state: 'not-found' };
-		}
-		const [account, accounts] = await Promise.all([loadAccount(id, fetch), loadAccounts(fetch)]);
+export function loadEditPage(id: string, fetch?: Fetch): Promise<EditPage> {
+	return withBook<EditPage>(fetch, async (loading) => {
+		const [{ banks, problem }, account] = await Promise.all([loading, loadAccount(id, fetch)]);
 		return account === null
-			? { state: 'not-found' }
-			: { state: 'ready', account, banks: banksOf([...accounts, account]) };
+			? { state: 'not-found', problem }
+			: { state: 'ready', problem, account, banks };
 	});
 }
 
-/** With the history of the given holding, or of the last updated one if that can't be changed. */
+/** With the history of the given asset, or of the first one there is any of. */
 export function loadAccountPage(
-	id: number | null,
-	holdingId: number | null,
+	id: string,
+	asset: string | null,
 	fetch?: Fetch
 ): Promise<AccountPage> {
-	return orFailure<AccountPage>(async () => {
-		const [{ assets, currency }, account] = await Promise.all([
-			loadAssets(fetch),
-			id === null ? null : loadAccount(id, fetch)
-		]);
-		if (currency === null) {
-			return { state: 'needs-currency' };
-		}
+	return withBook<AccountPage>(fetch, async (loading) => {
+		const [book, account] = await Promise.all([loading, loadAccount(id, fetch)]);
+		const { problem } = book;
 		if (account === null) {
-			return { state: 'not-found' };
+			return { state: 'not-found', problem };
 		}
-		const asked =
-			account.status === 'active' ? account.holdings.find((h) => h.id === holdingId) : undefined;
-		const shown = asked ?? lastUpdated(account.holdings);
-		const [valuation, prices, history] = await Promise.all([
-			loadValuation(fetch),
-			loadPrices(fetch),
-			shown ? loadHistory(account.id, shown.id, fetch) : null
-		]);
-		return {
-			state: 'ready',
-			account,
-			valuation: valuation.accounts.find((v) => v.account_id === account.id),
-			currency,
-			assets,
-			prices,
-			history
-		};
+		const shown =
+			account.holdings.find((holding) => holding.asset === asset) ??
+			account.holdings.find((holding) => !isZero(holding.quantity)) ??
+			account.holdings[0];
+		const history = shown ? await loadHistory(account.id, shown.asset, fetch) : null;
+		return { state: 'ready', problem, book, account, history };
 	});
 }
 
 /** A failure is part of the result, because the rest of the page can be shown without it. */
 export async function loadHistory(
-	accountId: number,
-	holdingId: number,
+	id: string,
+	asset: string,
 	fetch?: Fetch
 ): Promise<HoldingHistory> {
 	try {
-		const snapshots = await loadSnapshots(accountId, holdingId, fetch);
-		return { holdingId, snapshots, problem: null };
+		return { asset, ...(await loadRegister(id, asset, undefined, fetch)), problem: null };
 	} catch (err) {
-		return { holdingId, snapshots: null, problem: reasonFor(err) };
+		return { asset, entries: null, next: null, problem: reasonFor(err) };
 	}
-}
-
-/** The holding with the newest quantity, and one that isn't empty if several are as new. */
-function lastUpdated(holdings: Holding[]): Holding | undefined {
-	const emptyLast = [...holdings].sort(
-		(a, b) => Number(isZero(a.quantity)) - Number(isZero(b.quantity))
-	);
-	return emptyLast.reduce<Holding | undefined>(
-		(latest, holding) =>
-			!latest || (holding.as_of ?? '') > (latest.as_of ?? '') ? holding : latest,
-		undefined
-	);
 }

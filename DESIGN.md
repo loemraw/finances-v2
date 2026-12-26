@@ -10,13 +10,14 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 - **Zero drop shadows:** Flat surfaces separated by `1px` hairlines and `2px`–`3px` structural/active rules.
 - **Sharp utilitarian corners:** Square panels/notices (`0px`) and barely softened controls (`2px`).
 - **GOV.UK-style focus indicator:** High-contrast black-on-yellow fill with a solid `2px` outline on keyboard `:focus-visible`, clearly visible in both light and dark modes.
-- **System typography only:** Native sans-serif for UI/prose and native monospace with `tabular-nums` for figures, dates, and ledger commit IDs. Zero external webfonts or icon packs.
+- **System typography only:** Native sans-serif for UI/prose and native monospace with `tabular-nums` for figures and for text from the books' files. Zero external webfonts or icon packs.
 - **WCAG AA contrast everywhere:** Every text/surface pair meets `>= 4.5:1` (`>= 3:1` large text) in both light ("Warm Paper") and dark ("Warm Charcoal") palettes.
 
 ## Layout & Navigation
 
 - **Desktop (`>= 768px`):** Compact single-row monochrome top bar (brand + primary nav left, quiet theme toggle + utility links right) over a centered max-width content container with flush outer gridlines. Active routes use bold ink and a solid bottom bar anchored to the topbar hairline.
 - **Mobile (`< 768px`):** Top bar collapses to brand + bordered `Menu` button opening a flat stacked drawer. All interactive touch targets stay `>= 44×44px` with zero horizontal overflow.
+- **Buttons and links:** Buttons are always boxed, and underlined text is always a link. There are no exceptions, not even for small actions such as "Delete".
 - **Tables:** Full columns on desktop. On mobile each row folds into two lines, with secondary columns under the name, instead of scrolling sideways (`data-fold` in `Table.svelte`).
 - **Skip link:** First focusable control jumps to `<main id="main-content">`, rendering as a full-width top focus bar above the header when focused. Programmatic `tabindex="-1"` landmark targets suppress click outlines.
 

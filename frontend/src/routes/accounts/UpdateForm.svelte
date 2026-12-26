@@ -1,84 +1,60 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { api, reasonFor, unwrap } from '$lib/api/client';
+	import { reasonFor } from '$lib/api/client';
 	import { formatRecentDate } from '$lib/format';
 	import {
-		dayOf,
 		isPastOrToday,
-		momentFor,
 		NUMBER_MESSAGE,
 		parseAmount,
 		parseQuantity,
-		quantityProblem
+		quantityProblem,
+		today
 	} from '$lib/input';
-	import { Button, focusFirstInvalid, Notice, startOn, TextField } from '$lib/ui';
-	import {
-		MAX_LENGTH,
-		shortName,
-		SIGN_HINT,
-		type Asset,
-		type AssetRate,
-		type Holding,
-		type HoldingValuation,
-		type Snapshot
-	} from './data';
-	import SavingNote from './SavingNote.svelte';
+	import { Button, focusFirstInvalid, Notice, SavingNote, startOn, TextField } from '$lib/ui';
+	import { MAX_LENGTH, saveUpdate, SIGN_HINT, type Holding } from './data';
 
 	interface Props {
+		accountId: string;
 		holding: Holding;
-		price: HoldingValuation | undefined;
-		currency: Asset;
+		main: string | null;
 		/** Start on the price, for someone who came here to add one. */
 		startOnPrice?: boolean;
 		/** Whether anything on the page is being saved. The page clears it after `onsaved`. */
 		busy: boolean;
-		/** The quantity was saved and the price was not, so the form stays open. */
-		onpartlysaved: () => Promise<void>;
-		onsaved: (saved: { snapshot: Snapshot | null; rate: AssetRate | null }) => void;
+		/** With the day it was saved for, and whether something newer stays current. */
+		onsaved: (saved: { day: string; newer: boolean }) => void;
 		oncancel: () => void;
 	}
 
 	let {
+		accountId,
 		holding,
-		price,
-		currency,
+		main,
 		startOnPrice = false,
 		busy = $bindable(),
-		onpartlysaved,
 		onsaved,
 		oncancel
 	}: Props = $props();
 
 	// The figures the form opened with. The page may reload the current ones while it is open.
-	const opened = untrack(() => ({
-		quantity: holding.quantity,
-		price: price?.rate ?? ''
-	}));
+	const opened = untrack(() => ({ quantity: holding.quantity, price: holding.price ?? '' }));
 
 	let quantity = $state(opened.quantity);
 	let newPrice = $state(opened.price);
-	let day = $state(dayOf(new Date()));
+	let day = $state(today());
 	let note = $state('');
 	let errors = $state<{ quantity?: string; price?: string; day?: string }>({});
 	let error = $state<string | null>(null);
 	let form: HTMLFormElement | undefined = $state();
 	let saving = $state(false);
 	let isGone = false;
-	let saved: { quantity: string; day: string; snapshot: Snapshot } | null = null;
 
 	const id = $props.id();
-	const name = $derived(shortName(holding.asset));
-	const isPriced = $derived(holding.asset.id !== currency.id && !holding.asset.is_unknown);
-	const quantityHint = $derived(
-		[
-			holding.as_of && `Last set ${formatRecentDate(holding.as_of)}.`,
-			holding.asset.id === currency.id && SIGN_HINT
-		]
-			.filter(Boolean)
-			.join(' ') || undefined
-	);
+	const name = $derived(holding.asset);
+	/** Prices are given in the main asset, so without one there are none. */
+	const isPriced = $derived(main !== null && holding.asset !== main);
 	const priceHint = $derived(
-		`${price?.rate_as_of ? `Last set ${formatRecentDate(price.rate_as_of)}. ` : ''}Used in every account that holds ${name}.`
+		`${holding.price_date ? `Last set ${formatRecentDate(holding.price_date)}. ` : ''}Used in every account that holds ${name}.`
 	);
 
 	function priceProblem(): string | undefined {
@@ -106,62 +82,30 @@
 			return;
 		}
 
-		// Read everything first, so that typing while this runs changes nothing.
-		const signed = parseQuantity(quantity) ?? '';
-		const rate = isPriced ? parseAmount(newPrice) : null;
-		const priceEdited = rate !== null && rate !== opened.price;
-		const quantityEdited = signed !== opened.quantity;
-		const typed = { day, note: note.trim() || null };
-		const quantityMoment = momentFor(typed.day, holding.as_of);
-		const priceMoment = momentFor(typed.day, price?.rate_as_of ?? null);
+		const typedQuantity = parseQuantity(quantity);
+		const typedPrice = isPriced ? parseAmount(newPrice) : null;
+		const price = typedPrice === opened.price ? null : typedPrice;
+		const typedNote = note.trim() || null;
+		// A note is kept with a quantity. Saving without a change says that it's still right.
+		const isOnlyPrice = price !== null && typedQuantity === opened.quantity && !typedNote;
+		const savedDay = day;
 
 		busy = saving = true;
 		error = null;
-		let failure = '';
 		try {
-			// Once this form has saved a quantity, send it again only if it or its date has changed.
-			const sendsQuantity = saved
-				? saved.quantity !== signed || saved.day !== typed.day
-				: quantityEdited || !priceEdited;
-			if (sendsQuantity) {
-				const snapshot = await unwrap(
-					api.POST('/api/accounts/{account_id}/holdings/{holding_id}/snapshots', {
-						params: { path: { account_id: holding.account_id, holding_id: holding.id } },
-						body: {
-							quantity: signed,
-							as_of: quantityMoment,
-							note: typed.note,
-							reason: 'Record holding snapshot'
-						}
-					})
-				);
-				saved = { quantity: signed, day: typed.day, snapshot };
-			}
-			let savedRate: AssetRate | null = null;
-			if (priceEdited) {
-				failure = saved ? "The quantity was saved, but the price wasn't: " : '';
-				savedRate = await unwrap(
-					api.POST('/api/assets/{asset_id}/rates', {
-						params: { path: { asset_id: holding.asset.id } },
-						body: {
-							rate,
-							quote_asset_id: currency.id,
-							as_of: priceMoment,
-							note: typed.note,
-							reason: 'Record asset rate'
-						}
-					})
-				);
-			}
+			const { newer } = await saveUpdate(accountId, {
+				asset: holding.asset,
+				quantity: isOnlyPrice ? null : typedQuantity,
+				price,
+				date: savedDay,
+				note: typedNote
+			});
 			if (!isGone) {
-				onsaved({ snapshot: saved?.snapshot ?? null, rate: savedRate });
+				onsaved({ day: savedDay, newer });
 			}
 		} catch (err) {
-			if (!isGone && failure) {
-				await onpartlysaved();
-			}
 			if (!isGone) {
-				error = failure + reasonFor(err);
+				error = reasonFor(err);
 				busy = saving = false;
 			}
 		}
@@ -189,13 +133,13 @@
 		<TextField
 			label="Quantity"
 			mono
-			hint={quantityHint}
+			hint={isPriced ? undefined : SIGN_HINT}
 			bind:value={quantity}
 			error={errors.quantity}
 		/>
 		{#if isPriced}
 			<TextField
-				label={currency.symbol ? `Price of one (${currency.symbol})` : 'Price of one'}
+				label="Price of one ({main})"
 				mono
 				inputmode="decimal"
 				hint={priceHint}
@@ -203,13 +147,7 @@
 				error={errors.price}
 			/>
 		{/if}
-		<TextField
-			label="As of"
-			type="date"
-			max={dayOf(new Date())}
-			bind:value={day}
-			error={errors.day}
-		/>
+		<TextField label="As of" type="date" max={today()} bind:value={day} error={errors.day} />
 		<TextField
 			label="Note"
 			qualifier="optional"
