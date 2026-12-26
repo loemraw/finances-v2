@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterable
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft
+from ..books import Books, Draft, month_number
 from ..money import grouped
 from ..schemas import (
     AccountCreateIn,
@@ -19,6 +19,7 @@ from ..schemas import (
     Kind,
     MainAssetIn,
 )
+from .budget import Places, has_target
 from .errors import ConflictError, DomainValidationError, NotFoundError
 from .figures import Question, confirm, read_prices, read_quantity, renamed
 from .overview import (
@@ -127,10 +128,14 @@ def change_account(
             tags["last4"] = _last4(body.last4)
         if "everyday" in given:
             tags["everyday"] = "" if body.everyday else None
+        if "budget_under" in given:
+            tags["budget"] = _budget_under(draft, account, new_id, body)
         if "closed" in given:
             tags["closed"] = str(body.closed) if body.closed else None
         if tags:
             draft.tag_account(new_id, tags)
+        if body.everyday and "budget" in draft.accounts().get(new_id, {}):
+            draft.tag_account(new_id, {"budget": None})
 
         changed = identities([new_id], draft.accounts())[new_id]
         if any(changed.tags.get(tag) != value for tag, value in tags.items()):
@@ -140,6 +145,34 @@ def change_account(
         draft.message = _describe_change(account, changed)
         answer = foresee(draft, lambda overview: overview.account(new_id), said)
     return answer()
+
+
+def _budget_under(
+    draft: Draft, account: Identity, new_id: str, body: AccountUpdateIn
+) -> str | None:
+    """The category to show an account under in the budget, once it's known to be fine."""
+    category = body.budget_under
+    if category is None:
+        return None
+    title = account.title
+    if account.is_everyday if body.everyday is None else body.everyday:
+        raise DomainValidationError(
+            f"{title} is an everyday account, so the budget doesn't show it anywhere."
+        )
+    if category not in Places(draft.names().accounts, draft.accounts()).categories:
+        raise DomainValidationError("There's no category of that name.")
+    if "," in category:
+        raise DomainValidationError(
+            f"Nothing can be shown under {category.partition(':')[2].replace(':', ': ')}, because "
+            "its name has a comma. The books keep the category in a tag, which ends at one."
+        )
+    today = date.today()
+    if has_target(draft.rules(), new_id, month_number(f"{today:%Y-%m}")):
+        raise ConflictError(
+            f"{title} has a target of its own. Remove it before showing the account under a "
+            "category."
+        )
+    return category
 
 
 def record_update(

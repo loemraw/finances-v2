@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { formatMoment } from '$lib/format';
-	import { Button, Notice, Reason } from '$lib/ui';
+	import { Button, Notice, Reason, Words } from '$lib/ui';
 	import { readDiff, type Change } from './changes';
 
 	interface Props {
@@ -30,7 +30,7 @@
 <li class="ui-changes__item" tabindex="-1" data-change>
 	<div class="ui-changes__header">
 		<div class="ui-changes__what">
-			<h2 id="{id}-title" class="ui-changes__title">{change.message}</h2>
+			<h2 id="{id}-title" class="ui-changes__title"><Words text={change.message} /></h2>
 			<time class="ui-changes__time" datetime={change.at}>{formatMoment(change.at)}</time>
 		</div>
 		{#if change.undone}

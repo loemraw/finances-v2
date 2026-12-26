@@ -126,6 +126,7 @@ export class FakeBanks {
 
 	constructor(private readonly backend: FakeBackend) {
 		backend.bankSays = (account) => this.says(account);
+		backend.bankProblem = (account) => this.problemOf(account);
 		backend.serve([
 			[
 				'GET',
@@ -233,12 +234,21 @@ export class FakeBanks {
 	}
 
 	/** Does what the next sync finds, and answers with it. */
-	private found(connection: StoredConnection): Answer {
+	private found(connection: StoredConnection, isFirst = false): Answer {
 		const { change, ended, ...counts } = this.next;
 		this.next = { added: 0, moves: 0, balances: 0 };
 		if (ended) connection.problem = ended;
 		else connection.synced = utc(Date.now());
 		change?.(connection);
+		if (!ended && (isFirst || counts.added + counts.moves + counts.balances > 0)) {
+			for (const listed of connection.accounts) {
+				const { account, asset, problem, isUnreadable } = listed;
+				const isWhole = !problem && !isUnreadable && !this.asksOwed(listed);
+				if (account?.everyday && isWhole && listed.differs === undefined) {
+					this.backend.settle(account, asset, this.balanceOf(listed));
+				}
+			}
+		}
 		return { status: 200, body: { ...counts, connection: this.out(connection) } };
 	}
 
@@ -275,7 +285,7 @@ export class FakeBanks {
 				Object.assign(listed, { account, owed });
 				if (!this.backend.accounts.includes(account)) this.backend.accounts.push(account);
 			}
-			return this.found(connection);
+			return this.found(connection, true);
 		});
 	}
 
@@ -341,6 +351,13 @@ export class FakeBanks {
 				...{ owed: account.owed, asks_owed: this.asksOwed(account) }
 			}))
 		};
+	}
+
+	private problemOf(account: StoredAccount): Problem | null {
+		const listed = this.connections
+			.flatMap(({ accounts }) => accounts)
+			.find((one) => one.account === account);
+		return (listed && (listed.problem ?? (this.asksOwed(listed) ? ASKS_OWED : null))) ?? null;
 	}
 
 	/** With the sign the books use, so what is owed is negative. */

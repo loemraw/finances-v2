@@ -5,8 +5,8 @@ All of it comes from hledger: which ones a search finds, their order, and every 
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections import Counter, defaultdict, deque
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from hashlib import sha256
@@ -185,7 +185,7 @@ def _transactions(
     found = []
     for printed in shown:
         first = printed.rows[0]
-        rows = zip(printed.rows, costs_of[printed.place], strict=True)
+        rows = _with_costs(printed.rows, costs_of[printed.place])
         postings = [_posting(row, cost) for row, cost in rows]
         names = dict.fromkeys(posting.account for posting in postings)
         own = [name for name in names if is_owned(name)]
@@ -209,6 +209,24 @@ def _transactions(
             )
         )
     return found
+
+
+def _with_costs(rows: Sequence[_Row], costs: Sequence[_Row]) -> Iterator[tuple[_Row, _Row]]:
+    """Each part, and the same part at its cost.
+
+    With `--cost`, hledger leaves out the parts that only say what was exchanged for what, such as
+    those in `Equity:Conversion`. They have no cost.
+    """
+    if len(rows) == len(costs):
+        return zip(rows, costs, strict=True)
+    left: defaultdict[str, deque[_Row]] = defaultdict(deque)
+    for cost in costs:
+        left[cost["account"]].append(cost)
+    count = Counter(row["account"] for row in rows)
+    whole = {account for account, found in left.items() if len(found) == count[account]}
+    return (
+        (row, left[row["account"]].popleft() if row["account"] in whole else row) for row in rows
+    )
 
 
 def _change(postings: Iterable[PostingOut]) -> list[AmountOut]:

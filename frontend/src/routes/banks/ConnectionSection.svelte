@@ -324,14 +324,7 @@
 	{/if}
 	{#if left.length > 0}
 		{#key left.map((at) => at.id).join(' ')}
-			<BringInForm
-				{left}
-				{free}
-				{banks}
-				saysOwed={isPlaid}
-				busy={busy || isStale}
-				onbring={bring}
-			/>
+			<BringInForm {left} {connection} {free} {banks} busy={busy || isStale} onbring={bring} />
 		{/key}
 	{/if}
 </section>

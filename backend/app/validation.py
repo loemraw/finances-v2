@@ -6,6 +6,8 @@ import re
 from datetime import date
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# Years that leave room for the months around one.
+MONTH_RE = re.compile(r"[1-8][0-9]{3}-(?:0[1-9]|1[0-2])")
 
 
 def normalize_iso_date(raw: object, *, field: str = "date") -> str:

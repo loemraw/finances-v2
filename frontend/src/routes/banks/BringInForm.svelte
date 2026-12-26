@@ -7,28 +7,29 @@
 	import type { Account } from '../accounts/data';
 	import { AccountChoice } from './account-choice.svelte';
 	import BankBalance from './BankBalance.svelte';
-	import { canBeHere, tellApart, type BankAccount } from './data';
+	import { canBeHere, tellApart, type BankAccount, type Connection } from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 
 	interface Props {
 		/** The accounts at the bank that are left out. */
 		left: BankAccount[];
+		connection: Connection;
 		/** The accounts in the books that no bank lists. */
 		free: Account[];
 		banks: string[];
-		/** The bank says itself what's owed. */
-		saysOwed: boolean;
 		busy: boolean;
 		/** Raises if it's refused, and then everything stays as it was chosen. */
 		onbring: (body: Schemas['BankAccountsIn']) => Promise<void>;
 	}
 
-	let { left, free, banks, saysOwed, busy, onbring }: Props = $props();
+	let { left, connection, free, banks, busy, onbring }: Props = $props();
 
 	const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
 
 	// The page makes a new form when other accounts are left out.
-	const choices = untrack(() => left.map((account) => new AccountChoice(account, banks, saysOwed)));
+	const choices = untrack(() =>
+		left.map((account) => new AccountChoice(account, banks, connection))
+	);
 	let since = $state(dayOf(new Date(Date.now() - NINETY_DAYS)));
 	let sinceError = $state<string | undefined>();
 	let error = $state<string | null>(null);

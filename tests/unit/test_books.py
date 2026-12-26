@@ -1388,6 +1388,8 @@ def other(tmp_path: Path, hledger: str) -> Home:
     other.path.mkdir()
     (other.path / "notes.txt").write_text("someone's notes\n")
     other.git("init", "--quiet")
+    # Otherwise git goes on in the background after the commit, and what's there still changes.
+    other.git("config", "maintenance.auto", "false")
     other.git("add", "notes.txt")
     other.git("commit", "--quiet", "--message", "Notes")
     return other

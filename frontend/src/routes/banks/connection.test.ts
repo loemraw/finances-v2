@@ -378,7 +378,8 @@ describe('a card that is in, with a positive balance', () => {
 		expect(backend.sent[0]).toMatchObject({ method: 'PUT', body: { owed } });
 		expect(sapphire.owed, 'the right one of the accounts').toBe(owed);
 		expect(chosen(field(OWED, place(all)))).toBe(answer);
-		expect(amountsIn(textOf(place(all)))).toEqual([shown]);
+		// Its balance comes with the next sync, so until then the books have something else.
+		expect(amountsIn(textOf(place(all)))).toEqual([shown, '0.00']);
 	});
 
 	it('can get another answer later', async () => {
@@ -388,7 +389,7 @@ describe('a card that is in, with a positive balance', () => {
 		await choose(field(OWED, place(all)), 'No');
 
 		await waitFor(() => expect(all.listed.sapphire.owed).toBe(false));
-		await waitFor(() => expect(amountsIn(textOf(place(all)))).toEqual(['450.25']));
+		await waitFor(() => expect(amountsIn(textOf(place(all)))[0]).toBe('450.25'));
 		expect(chosen(field(OWED, place(all)))).toBe('No');
 	});
 
@@ -420,6 +421,23 @@ describe('a card that is in, with a positive balance', () => {
 
 		linkTo(pathTo(all.books.visa));
 		expect(screen.queryByRole('combobox', { name: OWED })).toBeNull();
+	});
+});
+
+describe('an account that is in', () => {
+	const place = (all: ReturnType<typeof addBanks>) => placeOf(linkTo(pathTo(all.books.everyday)));
+
+	it('says what the books have if the bank has something else, until a sync settles it', async () => {
+		const all = addBanks();
+		all.listed.checking.balance = '-99.95';
+		await openBanks();
+		expect(textOf(place(all))).toMatch(/Your books have \$?1,234\.56/);
+		expect(textOf(placeOf(linkTo(pathTo(all.books.rainyDay))))).not.toContain('Your books');
+
+		banks.next = { added: 1, moves: 0, balances: 0 };
+		await press('Sync', section(TWO_BANKS));
+		await waitFor(() => expect(textOf(place(all))).not.toContain('Your books'));
+		expect(amountsIn(textOf(place(all)))).toEqual(['-99.95']);
 	});
 });
 

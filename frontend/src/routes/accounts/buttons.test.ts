@@ -1,9 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fireEvent, screen } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
+import { addMonth, openBudget, openForm } from '../budgets/testing/helpers';
 import {
 	backend,
 	banks,
+	budget,
 	choose,
 	field,
 	findAlert,
@@ -122,6 +124,15 @@ describe('every button has a box', () => {
 			await settle();
 			expectBoxes();
 		}
+	});
+
+	it('in the budget and the form for a target', async () => {
+		addMonth();
+		budget.addTarget('Expenses:Groceries', '-600', '2026-12');
+		await openBudget();
+		expectBoxes();
+		await openForm('Change target for Groceries', 'Target for Groceries');
+		expectBoxes();
 	});
 
 	it('in the history', async () => {

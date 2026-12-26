@@ -37,9 +37,11 @@ export interface Account {
 	everyday: boolean;
 	closed: string | null;
 	updated: string | null;
+	budget_under: string | null;
 	total: Total;
 	holdings: Holding[];
 	bank_says: BankSays | null;
+	bank_problem: { message: string; url: string | null } | null;
 }
 
 /** What the bank of an account says it holds, and whether the books disagree. */
@@ -74,6 +76,8 @@ interface AccountFields {
 	kind: Kind;
 	everyday: boolean;
 	closed: string | null;
+	/** The category it is shown under in the budget, if it isn't on its own line. */
+	budget_under: string | null;
 }
 
 export class StoredAccount implements AccountFields {
@@ -83,6 +87,7 @@ export class StoredAccount implements AccountFields {
 	kind: Kind = 'checking';
 	everyday = true;
 	closed: string | null = null;
+	budget_under: string | null = null;
 	entries: StoredEntry[] = [];
 
 	constructor(fields: Partial<AccountFields>, entries: StoredEntry[] = []) {
@@ -306,6 +311,8 @@ export class FakeBackend {
 	offlineAfterSave = false;
 	/** What a bank says about an account, which the fake for banks knows. */
 	bankSays: (account: StoredAccount) => BankSays | null = () => null;
+	/** Why it may not be as its bank has it. */
+	bankProblem: (account: StoredAccount) => Account['bank_problem'] = () => null;
 
 	/** Loses the answer to the next write that is carried out, as when the connection breaks. */
 	losesAnswer = false;
@@ -358,6 +365,15 @@ export class FakeBackend {
 		[date, amount, description]: [date: string, change: string, description: string]
 	): StoredEntry {
 		return this.addEntry(account, asset, { date, amount, description, isUpdate: false });
+	}
+
+	/** Makes an account hold what its bank says, as a sync does. */
+	settle(account: StoredAccount, symbol: string, amount: string): void {
+		const asset = this.assets.find((one) => one.symbol === symbol);
+		if (asset && this.quantityOf(account, asset) !== amount) {
+			const how = { description: 'From the bank', isUpdate: true };
+			this.addEntry(account, asset, { date: today(), amount, ...how });
+		}
 	}
 
 	private addEntry(
@@ -584,10 +600,11 @@ export class FakeBackend {
 			'PATCH',
 			/^\/api\/account$/,
 			(query, body) => {
-				only(body, ['name', 'bank', 'last4', 'everyday', 'closed']);
+				only(body, ['name', 'bank', 'last4', 'everyday', 'closed', 'budget_under']);
 				const account = this.account(query);
-				const { name, bank, last4, kind, everyday, closed } = account;
-				const changed = new StoredAccount({ name, bank, last4, kind, everyday, closed });
+				const { name, bank, last4, kind, everyday, closed, budget_under } = account;
+				const kept = { name, bank, last4, kind, everyday, closed, budget_under };
+				const changed = new StoredAccount(kept);
 				if ('name' in body) changed.name = storable(required(body, 'name'), 'name')!;
 				if ('bank' in body) changed.bank = storable(text(body, 'bank'), 'bank');
 				if ('last4' in body) changed.last4 = storable(text(body, 'last4'), 'last4');
@@ -597,6 +614,13 @@ export class FakeBackend {
 						throw new Refusal(422, 'everyday must be true or false');
 					}
 					changed.everyday = body.everyday;
+				}
+				if ('budget_under' in body) changed.budget_under = text(body, 'budget_under');
+				if (
+					body.budget_under &&
+					(changed.everyday || !/^(Income|Expenses):/.test(changed.budget_under!))
+				) {
+					throw new Refusal(422, `${changed.name} can't be shown there`);
 				}
 				this.expectFree(changed, account);
 				return this.write(`Change ${account.name}`, () => {
@@ -853,17 +877,18 @@ export class FakeBackend {
 	}
 
 	private out(account: StoredAccount): Account {
-		const { id, name, bank, last4, kind, everyday, closed } = account;
+		const { id, name, bank, last4, kind, everyday, closed, budget_under } = account;
 		const holdings = this.holdings(account);
 		const dates = [
 			...account.entries.map((entry) => entry.date).filter((date) => date <= today()),
 			...holdings.flatMap((holding) => holding.price_date ?? [])
 		];
 		return {
-			...{ id, name, bank, last4, kind, everyday, closed, holdings },
+			...{ id, name, bank, last4, kind, everyday, closed, budget_under, holdings },
 			updated: dates.sort(compare).at(-1) ?? null,
 			total: this.total(holdings),
-			bank_says: this.bankSays(account)
+			bank_says: this.bankSays(account),
+			bank_problem: this.bankProblem(account)
 		};
 	}
 

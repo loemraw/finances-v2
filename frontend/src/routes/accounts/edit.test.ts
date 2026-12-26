@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
+	budget,
 	canLeaveByCancel,
 	choose,
 	destinations,
@@ -275,5 +276,89 @@ describe('editing an account', () => {
 		expect(destinations).toEqual([]);
 		expect(account.closed).toBeNull();
 		expect(field('Name')).toHaveValue('Everyday');
+	});
+});
+
+describe('where an account is shown in the budget', () => {
+	const LABEL = 'Show in the budget under';
+	const HOME = 'Expenses:Home:Mortgage';
+
+	async function openLoan(budget_under: string | null) {
+		backend.addDollar();
+		// The category is only a level, and an account is none.
+		budget.declare(`${HOME}:Interest`, 'Expenses:Groceries', 'Assets:Savings plan');
+		const fields = { name: 'Mortgage', bank: 'Wells Fargo', kind: 'loan', budget_under } as const;
+		const account = backend.addAccount(fields);
+		await openEditOf(account);
+		return account;
+	}
+
+	it('starts on its own line, and can be a category, also after saving it failed', async () => {
+		const account = await openLoan(null);
+		await waitFor(() => {
+			const options = optionsOf(field(LABEL));
+			expect(options[0]).toBe('Its own line');
+			expect(options).toEqual(expect.arrayContaining(['Home: Mortgage', 'Groceries']));
+			expect(options.join()).not.toContain('Savings plan');
+		});
+		expect(field(LABEL)).toHaveDisplayValue('Its own line');
+		await choose(field(LABEL), 'Home: Mortgage');
+		backend.failNext('PATCH', /./, 'The disk is full');
+		await press('Save changes');
+		await findAlert('The disk is full');
+		expect(field(LABEL)).toHaveDisplayValue('Home: Mortgage');
+
+		await press('Save changes');
+		await waitFor(() => expect(destinations).toEqual([pathTo(account)]));
+		expect(backend.saved.map(({ body }) => body)).toEqual([{ budget_under: HOME }]);
+		expect(account.budget_under).toBe(HOME);
+	});
+
+	it('is refused for an account with a target of its own, and stays chosen', async () => {
+		const account = await openLoan(null);
+		budget.addTarget(account.id, '-650', '2026-12');
+		await waitFor(() => expect(optionsOf(field(LABEL))).toContain('Home: Mortgage'));
+		await choose(field(LABEL), 'Home: Mortgage');
+		await press('Save changes');
+
+		await findAlert('It has a target of its own');
+		expect(field(LABEL)).toHaveDisplayValue('Home: Mortgage');
+		expect(account.budget_under).toBeNull();
+		expect(destinations).toEqual([]);
+	});
+
+	it('goes back to its own line, and otherwise stays as it was', async () => {
+		const account = await openLoan(HOME);
+		await waitFor(() => expect(field(LABEL)).toHaveDisplayValue('Home: Mortgage'));
+		await type(field('Last 4 digits (optional)'), '1102');
+		await press('Save changes');
+		await waitFor(() => expect(account.last4).toBe('1102'));
+		expect(account.budget_under).toBe(HOME);
+
+		await open('/accounts');
+		await openEditOf(account);
+		await waitFor(() => expect(field(LABEL)).toHaveDisplayValue('Home: Mortgage'));
+		await choose(field(LABEL), 'Its own line');
+		await press('Save changes');
+		await waitFor(() => expect(account.budget_under).toBeNull());
+	});
+
+	it('is nothing to choose without a main asset, and the rest still works', async () => {
+		const account = backend.addAccount({ name: 'Mortgage', kind: 'loan' });
+		await openEditOf(account);
+		await settle();
+		expect(noField(LABEL)).toBe(true);
+		expect(screen.queryByRole('alert')).toBeNull();
+
+		await type(field('Last 4 digits (optional)'), '1102');
+		await press('Save changes');
+		await waitFor(() => expect(account.last4).toBe('1102'));
+	});
+
+	it('is nothing to choose for an everyday account', async () => {
+		budget.declare(HOME);
+		await openEdit();
+		await settle();
+		expect(noField(LABEL)).toBe(true);
 	});
 });

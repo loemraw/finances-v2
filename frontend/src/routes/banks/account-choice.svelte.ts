@@ -1,7 +1,7 @@
 import type { Schemas } from '$lib/api/client';
 import { AccountDraft, NEW_BANK } from '../accounts/account-draft.svelte';
 import type { Account } from '../accounts/data';
-import { needsOwed, type BankAccount } from './data';
+import { needsOwed, type BankAccount, type Connection } from './data';
 
 /** What to do with an account that a bank lists. Each starts by being left out. */
 export class AccountChoice {
@@ -17,8 +17,7 @@ export class AccountChoice {
 	constructor(
 		at: BankAccount,
 		banks: string[],
-		/** The bank says what's owed always the same way, so nobody has to. */
-		private readonly saysOwed: boolean
+		private readonly connection: Connection
 	) {
 		this.at = at;
 		const bank = withoutMarks(at.bank, /[:;,]/g);
@@ -26,12 +25,17 @@ export class AccountChoice {
 		// Without any bank yet, the field for it is only typed.
 		const isListed = banks.length === 0 || banks.includes(known);
 		this.draft = new AccountDraft(isListed ? banks : [...banks, known]);
-		const name = withoutMarks(at.name, /[:;]/g);
-		// Many banks end it with the account's last digits.
-		const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
-		this.draft.name = start ?? name;
-		this.draft.bankLast4 = at.last4;
-		this.draft.last4 = at.last4 ?? last4 ?? '';
+		const { name, last4 } = nameOf(at);
+		const isAlone = !connection.accounts.some(
+			(other) =>
+				other.id !== at.id &&
+				other.bank === at.bank &&
+				nameOf(other).name.toLowerCase() === name.toLowerCase()
+		);
+		// Two of a bank can't have the same name here, so what tells them apart goes into it.
+		this.draft.name = isAlone || !last4 ? name : `${name} (${last4})`;
+		this.draft.last4 = isAlone ? last4 : '';
+		this.draft.bankLast4 = this.draft.last4;
 		this.draft.kind = at.kind ?? '';
 		if (this.draft.bank === NEW_BANK) {
 			this.draft.newBank = known;
@@ -42,8 +46,8 @@ export class AccountChoice {
 
 	/** Whether to ask if its balance is what's owed. */
 	asksOwed(accounts: Account[]): boolean {
-		if (this.saysOwed) {
-			return false;
+		if (this.connection.provider === 'plaid') {
+			return false; // it always says it the same way
 		}
 		const kind =
 			this.way === 'new'
@@ -68,6 +72,13 @@ export class AccountChoice {
 			...(this.way === 'new' ? { new: this.draft.created() } : { account: this.account })
 		};
 	}
+}
+
+/** What to call it. Many banks end the name with the account's last digits. */
+function nameOf(at: BankAccount): { name: string; last4: string } {
+	const name = withoutMarks(at.name, /[:;]/g);
+	const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
+	return { name: start ?? name, last4: at.last4 ?? last4 ?? '' };
 }
 
 /** A name as an account or a bank can have it here, without ®, ™ and broken characters. */
