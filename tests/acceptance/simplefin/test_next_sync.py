@@ -303,6 +303,30 @@ def test_an_older_sync_waits_for_the_newer_ones(bank: Bank) -> None:
     assert bank.listed() == everything
 
 
+def test_nothing_is_done_again_that_came_in_again(bank: Bank) -> None:
+    """Undo a sync, sync, and undo the undo. A card with a problem still brings something new."""
+    day = bank.day
+    has = [moved("1", day(-3), "-7.00", "Snack")]
+    problem = {"code": "act.old", "msg": "This may be old", "account_id": "ACT-Card"}
+    bank.reports(account("Card", "-7", *has))
+    bank.start("Card")
+    has.append(moved("2", day(-2), "-20.00", "Cinema"))
+    bank.reports(
+        account("Card", "-27", *has), errors=[problem | {"conn_id": "CON-river"}]
+    )
+    assert bank.sync()["added"] == 1
+    everything = bank.listed()
+    bank.app.undo(bank.app.changes()[0]["id"])
+    assert len(bank.listed()) == 1
+    undo = bank.app.changes()[0]["id"]
+    assert bank.sync()["added"] == 1
+
+    bank.app.refused("POST", f"/api/history/{undo}/undo", {}, status=409)
+
+    assert bank.listed() == everything
+    assert bank.books.balance(CARD) == {"USD": Decimal(-27)}
+
+
 def test_what_the_bank_sent_is_kept(bank: Bank) -> None:
     """In bank.journal, which books from before this file get when it's needed."""
     day = bank.day

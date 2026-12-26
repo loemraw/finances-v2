@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
 
@@ -242,6 +243,20 @@ class Bank(SimpleFIN):
         first, _, rest = lines.strip("\n").partition("\n")
         new = f"{first}  ; id:{entry['id']}\n{rest}"
         self.books.edit(entry["file"], entry["text"], new)
+        self.books.check()
+
+    def synced_earlier(self, days: int) -> None:
+        """Make every complete sync so far this much longer ago. bank.journal says when it was."""
+
+        def earlier(found: re.Match[str]) -> str:
+            moment = datetime.fromisoformat(found[0]) - timedelta(days=days)
+            return moment.isoformat()
+
+        text = self.books.text("bank.journal")
+        moment = r"\d{4}-\d\d-\d\dT[\d:.]+(?:[+-]\d\d:\d\d|Z)"
+        changed, count = re.subn(moment, earlier, text)
+        assert count, text
+        (self.books.path / "bank.journal").write_text(changed, encoding="utf-8")
         self.books.check()
 
     def write(self, *, accounts: str = "", entries: str = "") -> None:

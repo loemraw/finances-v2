@@ -31,6 +31,8 @@ Control endpoints:
       errlist                      problems to report: {code, msg, conn_id?, account_id?}
       delay                        seconds until `/accounts` answers. Others are answered meanwhile.
                                    Set to 0, it lets go of the answers that are still waiting.
+      gaps                         ids of accounts to leave out when `end-date` is given, so of all
+                                   but the newest part of a long time
       padding                      bytes of spaces to add to an answer
       redirect                     another address that `/accounts` sends people to
       access_url                   what a token is exchanged for, instead of an access to this one
@@ -66,7 +68,7 @@ RANGE_WARNING = {
 }
 # What `set-state` can replace.
 SETTABLE = (
-    *("accounts", "connections", "errlist"),
+    *("accounts", "connections", "errlist", "gaps"),
     *("delay", "padding", "redirect", "access_url"),
 )
 
@@ -80,6 +82,7 @@ def default_state() -> dict[str, Any]:
         "accounts": None,
         "connections": None,
         "errlist": [],
+        "gaps": [],
         "delay": 0,
         "padding": 0,
         "redirect": None,
@@ -361,6 +364,7 @@ def accounts(state: dict[str, Any], query: dict[str, str], authorization: str) -
         account
         | {"transactions": [t for t in account["transactions"] if is_asked_for(t)]}
         for account in (made_up_accounts(now) if known is None else known)
+        if end is None or account.get("id") not in state["gaps"]
     ]
     connections = state["connections"]
     if connections is None:

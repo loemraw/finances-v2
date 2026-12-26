@@ -7,6 +7,7 @@ import {
 	day,
 	only,
 	parseDecimal,
+	printDecimal,
 	Refusal,
 	required,
 	storable,
@@ -30,11 +31,14 @@ export interface BankAccount {
 	id: string;
 	name: string;
 	bank: string;
-	balance: { asset: string; quantity: string };
-	balance_date: string;
+	/** As in the books, so what is owed is negative. */
+	balance: { asset: string; quantity: string } | null;
+	balance_date: string | null;
 	holdings: number;
 	account: string | null;
 	problem: Problem | null;
+	owed: boolean | null;
+	asks_owed: boolean;
 }
 
 export interface Connection {
@@ -59,7 +63,9 @@ export interface StoredBankAccount {
 	account: StoredAccount | null;
 	problem: Problem | null;
 	/** Whether a positive balance is owed, once someone has said so. */
-	owed: boolean;
+	owed: boolean | null;
+	/** The bank never gave a balance that can be read. */
+	isUnreadable?: boolean;
 	/** Whether the books disagree, for a test that needs the server to say something else. */
 	differs?: boolean;
 }
@@ -75,6 +81,8 @@ interface Found {
 	added: number;
 	moves: number;
 	balances: number;
+	/** The access is over, so the sync doesn't work, which is no failed request. */
+	ended?: Problem;
 	/** What else the sync changes. */
 	change?: (connection: StoredConnection) => void;
 }
@@ -91,6 +99,10 @@ export const reasonOf = (obstacle: Obstacle): string => REFUSALS[obstacle][1];
 export const NOT_A_TOKEN = "That isn't a setup token from SimpleFIN.";
 export const USED =
 	"This token was used already or is wrong. If you didn't use it, disable it at SimpleFIN.";
+export const ASKS_OWED: Problem = {
+	message: "This waits until you say whether that's what you owe.",
+	url: null
+};
 export const TAKEN = 'That account is brought in already.';
 
 /** A setup token, which is a web address in base64. */
@@ -122,6 +134,11 @@ export class FakeBanks {
 			],
 			['POST', /^\/api\/connections\/simplefin$/, (_, body) => this.connect(body)],
 			['POST', /^\/api\/connections\/([^/]+)\/accounts$/, (_, body, id) => this.bringIn(id, body)],
+			[
+				'PUT',
+				/^\/api\/connections\/([^/]+\/accounts\/[^/]+)$/,
+				(_, body, ids) => this.sayOwed(ids, body)
+			],
 			['POST', /^\/api\/connections\/([^/]+)\/sync$/, (_, body, id) => this.sync(id, body)],
 			['PUT', /^\/api\/connections\/([^/]+)\/token$/, (_, body, id) => this.repair(id, body)],
 			['DELETE', /^\/api\/connections\/([^/]+)$/, (_, __, id) => this.disconnect(id)]
@@ -140,7 +157,7 @@ export class FakeBanks {
 		// SimpleFIN's own ids can hold any character, which is why they come encoded.
 		const id = [`CON ${bank}`, `ACT;${++this.lastId}|${name}`].map(encodeURIComponent).join(':');
 		const usual = { asset: 'USD', date: today(), holdings: 0, account: null, problem: null };
-		return { id, bank, name, balance, owed: false, ...usual, ...more };
+		return { id, bank, name, balance, owed: null, ...usual, ...more };
 	}
 
 	/** Adds a connection that someone made before. */
@@ -217,9 +234,10 @@ export class FakeBanks {
 
 	/** Does what the next sync finds, and answers with it. */
 	private found(connection: StoredConnection): Answer {
-		const { change, ...counts } = this.next;
+		const { change, ended, ...counts } = this.next;
 		this.next = { added: 0, moves: 0, balances: 0 };
-		connection.synced = utc(Date.now());
+		if (ended) connection.problem = ended;
+		else connection.synced = utc(Date.now());
 		change?.(connection);
 		return { status: 200, body: { ...counts, connection: this.out(connection) } };
 	}
@@ -237,7 +255,8 @@ export class FakeBanks {
 			const listed = connection.accounts.find((account) => account.id === one.id);
 			if (!listed) throw new Refusal(422, 'The bank has no such account');
 			if (listed.account !== null) throw new Refusal(409, TAKEN);
-			if (isWebAddress(listed.asset)) throw new Refusal(422, `${listed.name} can't be brought in`);
+			if (isWebAddress(listed.asset) || listed.isUnreadable)
+				throw new Refusal(422, `${listed.name} can't be brought in`);
 			if (Boolean(one.new) === Boolean(one.account)) {
 				throw new Refusal(422, 'An account is either new or here already');
 			}
@@ -248,7 +267,7 @@ export class FakeBanks {
 			if (isAsked && typeof one.owed !== 'boolean') {
 				throw new Refusal(422, `Say whether you owe what ${listed.name} has`);
 			}
-			return { listed, account, owed: isAsked && one.owed === true };
+			return { listed, account, owed: isAsked ? one.owed === true : null };
 		});
 		this.expectNoObstacle();
 		return this.backend.write('Add accounts from SimpleFIN', () => {
@@ -258,6 +277,31 @@ export class FakeBanks {
 			}
 			return this.found(connection);
 		});
+	}
+
+	private sayOwed(ids: string, body: Body): Answer {
+		const [id = '', account = ''] = ids.split('/accounts/');
+		const connection = this.connection(id);
+		only(body, ['owed']);
+		if (typeof body.owed !== 'boolean') throw new Refusal(422, 'owed must be given');
+		const { owed } = body;
+		const listed = connection.accounts.find((one) => one.id === account);
+		if (!listed?.account) throw new Refusal(404, 'There is no such account');
+		if (!isDebt(listed.account.kind)) throw new Refusal(422, "That's no card or loan");
+		return this.backend.write(`Say what ${listed.account.name} owes`, () => {
+			listed.owed = owed;
+			return { status: 200, body: this.out(connection) };
+		});
+	}
+
+	/** Whether a positive balance waits for someone to say if it's owed. */
+	private asksOwed({ account, owed, balance, isUnreadable }: StoredBankAccount): boolean {
+		const isOpen = account !== null && isDebt(account.kind) && owed === null;
+		return isOpen && !isUnreadable && parseDecimal(balance) > 0n;
+	}
+
+	private balanceOf({ balance, owed }: StoredBankAccount): string {
+		return owed ? printDecimal(-parseDecimal(balance)) : balance;
 	}
 
 	private created(fields: Body): StoredAccount {
@@ -288,9 +332,13 @@ export class FakeBanks {
 			...{ id, provider: 'simplefin', name: this.nameOf(connection), synced, problem },
 			accounts: accounts.map((account) => ({
 				...{ id: account.id, name: account.name, bank: account.bank },
-				balance: { asset: account.asset, quantity: account.balance },
-				...{ balance_date: account.date, holdings: account.holdings },
-				...{ account: account.account?.id ?? null, problem: account.problem }
+				balance: account.isUnreadable
+					? null
+					: { asset: account.asset, quantity: this.balanceOf(account) },
+				balance_date: account.isUnreadable ? null : account.date,
+				...{ holdings: account.holdings, account: account.account?.id ?? null },
+				problem: account.problem ?? (this.asksOwed(account) ? ASKS_OWED : null),
+				...{ owed: account.owed, asks_owed: this.asksOwed(account) }
 			}))
 		};
 	}
@@ -300,9 +348,9 @@ export class FakeBanks {
 		const listed = this.connections
 			.flatMap(({ accounts }) => accounts)
 			.find((one) => one.account === account);
-		if (!listed) return null;
-		const { asset, balance, date, owed } = listed;
-		const quantity = owed ? `-${balance}` : balance;
+		if (!listed || listed.isUnreadable || this.asksOwed(listed)) return null;
+		const { asset, date } = listed;
+		const quantity = this.balanceOf(listed);
 		const held = this.backend.assets.find(({ symbol }) => symbol === asset);
 		const inBooks = (held && this.backend.quantityOf(account, held)) ?? '0';
 		const isOff = account.everyday && parseDecimal(inBooks) !== parseDecimal(quantity);

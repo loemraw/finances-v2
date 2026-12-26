@@ -80,6 +80,7 @@ def test_what_isnt_a_token_is_refused(bank: Bank, elsewhere: SimpleFIN) -> None:
         "hello there",
         encoded("hello there"),
         encoded("file:///etc/hosts"),
+        encoded("https://bank.example:99999/simplefin/claim/ABC"),
         encoded("http://bank.example/simplefin/claim/ABC"),
         elsewhere.token(),  # http, and not the address in the settings
         f"{bank.url}/simplefin/claim/ABC",  # not in base64
@@ -181,6 +182,23 @@ def test_the_access_never_shows(bank: Bank, live_stack: LiveStack) -> None:
         post(f"{path}/sync", json={})
         bank.connection()
     bank.tell("fail", mode=None)
+
+    # And when it repeats the access in its messages.
+    [(user, password)] = given.items()
+    address = bank.url.replace("://", f"://{user}:{password}@")
+    about = {"conn_id": "CON-river", "account_id": "ACT-Checking"}
+    errors = [
+        {"code": "gen.x", "msg": f"Kaput at {address}/simplefin"},
+        {"code": "act.x", "msg": f"Broken with {password}"} | about,
+        {"code": "act.x", "msg": f"Broken with {encoded(f'{user}:{password}')}"}
+        | about,
+    ]
+    bank.reports(account("Checking", "90.00"), errors=errors)
+    connection = bank.sync()["connection"]
+    assert "Kaput" in connection["problem"]["message"]
+    assert "Broken" in connection["accounts"][0]["problem"]["message"]
+
+    bank.reports(account("Checking", "90.00"))
     bank.tell("revoke")
     post(f"{path}/sync", json={})
     tokens.append(bank.token())

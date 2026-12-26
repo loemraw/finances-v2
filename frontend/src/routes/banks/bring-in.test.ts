@@ -124,6 +124,30 @@ describe('accounts that are left out', () => {
 		expect(choices(section(TWO_BANKS))).toEqual([LEAVE, LEAVE]);
 	});
 
+	it('have only a reason without a readable balance, until the bank gives one', async () => {
+		const { listed } = addBanks();
+		const problem = { message: 'Its balance is no number.', url: null };
+		Object.assign(listed.joint, { problem, isUnreadable: true });
+		await openBanks();
+
+		const alert = alertsIn(section(TWO_BANKS)).find((one) => textOf(one).includes(problem.message));
+		expect(alert).toBeDefined();
+		const place = alert!.closest<HTMLElement>('li, [role="group"], tr') ?? alert!.parentElement!;
+		expect(textOf(place)).toContain('Joint');
+		expect(textOf(place)).not.toMatch(/\d|null|undefined|invalid|NaN|USD/i);
+		expect(screen.queryByRole('combobox', { name: /Joint/ })).toBeNull();
+		expect(choices(section(TWO_BANKS)), 'the others can be').toEqual([LEAVE]);
+
+		const fixed = { problem: null, isUnreadable: false };
+		banks.next = {
+			...{ added: 0, moves: 0, balances: 0 },
+			change: () => Object.assign(listed.joint, fixed)
+		};
+		await press('Sync', section(TWO_BANKS));
+		await waitFor(() => expect(chosen(picker('Joint'))).toBe(LEAVE));
+		expect(amountsIn(textOf(placeOf(picker('Joint'))))).toEqual(['77.05']);
+	});
+
 	it('leave a new one out that turns up in a sync, and move no choice to it', async () => {
 		const { twoBanks } = addBanks();
 		await openBanks();

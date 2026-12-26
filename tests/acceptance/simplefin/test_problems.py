@@ -343,6 +343,30 @@ def test_what_was_here_before_it_posted_comes_in_once(bank: Bank) -> None:
     assert bank.books.balance(CARD) == {"USD": Decimal(-132)}
 
 
+def test_what_was_deleted_stays_away_after_connecting_again(bank: Bank) -> None:
+    """The books have nothing on that day any more, but the bank's transactions are the same."""
+    day = bank.day
+    has = [moved("1", day(-6), "-10.00", "Kiosk"), moved("2", day(-3), "-3.00", "Tea")]
+    bank.reports(account("Checking", "100.00", *has))
+    bank.start("Checking")
+    tea = bank.entry("Tea")
+    bank.app.delete(tea["id"], expected=tea["text"])
+
+    for number in (1, 2):  # once more, because it was another connection then
+        path = f"/api/connections/{bank.connection()['id']}"
+        bank.app.without_content("DELETE", path, {})
+        has.append(moved(f"n{number}", day(number - 3), "-1.00", f"New {number}"))
+        bank.reports(account("Checking", str(100 - number), *has))
+        bank.connect()
+        [choice] = bank.choices("Checking")
+        body = [{"id": choice["id"], "account": CHECKING}]
+        assert bank.add(body, since=-30)["added"] == 1
+        assert bank.sync()["added"] == 0
+        assert [entry.text for entry in bank.listed()] == [
+            *("Kiosk", "New 1", "New 2")[: number + 1]
+        ]
+
+
 def test_too_many_requests(bank: Bank) -> None:
     bank.reports(account("Checking", "10.00"))
     bank.start("Checking")

@@ -21,7 +21,11 @@ export class AccountChoice {
 		// Without any bank yet, the field for it is only typed.
 		const isListed = banks.length === 0 || banks.includes(known);
 		this.draft = new AccountDraft(isListed ? banks : [...banks, known]);
-		this.draft.name = withoutMarks(at.name, /[:;]/g);
+		const name = withoutMarks(at.name, /[:;]/g);
+		// Many banks end it with the account's last digits.
+		const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
+		this.draft.name = start ?? name;
+		this.draft.last4 = last4 ?? '';
 		if (this.draft.bank === NEW_BANK) {
 			this.draft.newBank = known;
 		} else {
@@ -56,7 +60,11 @@ export class AccountChoice {
 	}
 }
 
-/** A name as an account or a bank can have it here. */
+/** A name as an account or a bank can have it here, without ®, ™ and broken characters. */
 function withoutMarks(text: string, marks: RegExp): string {
-	return text.replace(marks, ' ').replace(/\s+/g, ' ').trim();
+	return text
+		.replace(/[®™\uFFFD]/g, '')
+		.replace(marks, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
 }
