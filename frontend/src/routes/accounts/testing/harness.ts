@@ -321,7 +321,7 @@ export async function findAlert(words: string): Promise<void> {
 export function statusText(): string {
 	return screen
 		.queryAllByRole('status')
-		.map((status) => status.textContent)
+		.map((status) => status.textContent.replace(/\s+/g, ' ')) // as a browser shows it
 		.join('\n');
 }
 

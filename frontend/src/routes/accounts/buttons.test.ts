@@ -121,15 +121,20 @@ describe('every button has a box', () => {
 		expectBoxes();
 	});
 
-	it('on the page of the banks, with every form open', async () => {
+	it('on the page of the banks, with each form open', async () => {
 		const problem = { message: 'Log in again.', url: 'https://bridge.example' };
 		banks.addConnection([banks.accountAt('Chase', 'Sapphire', '450.25')], { problem });
 		await open('/banks');
-		for (const name of ['Use a new token', 'Disconnect', 'Connect SimpleFIN']) await press(name);
-		await screen.findByRole('button', { name: 'Keep it' });
-		await screen.findByRole('button', { name: 'Use this token' });
-		await screen.findByRole('button', { name: 'Connect' });
-		expectBoxes();
+		const forms = {
+			'Use a new token': 'Use this token',
+			Disconnect: 'Keep it',
+			'Connect SimpleFIN': 'Connect'
+		};
+		for (const [opener, button] of Object.entries(forms)) {
+			await press(opener);
+			await screen.findByRole('button', { name: button });
+			expectBoxes();
+		}
 	});
 
 	it("on an account's page when the bank disagrees", async () => {

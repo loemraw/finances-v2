@@ -286,8 +286,8 @@ describe('a problem', () => {
 		};
 		await press('Sync', section(TWO_BANKS));
 
-		await waitFor(() => expect(whereAlertsAre()).toEqual(['Assets:Chase:Everyday']));
-		expect(statusText()).toContain('3 new transactions');
+		await waitFor(() => expect(statusText()).toContain('3 new transactions'));
+		expect(whereAlertsAre()).toEqual(['Assets:Chase:Everyday']);
 	});
 
 	it('goes away with the next sync that works', async () => {
