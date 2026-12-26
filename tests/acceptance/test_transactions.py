@@ -246,11 +246,52 @@ def test_each_kind_of_transaction(app: App, books: Folder) -> None:
     assert (books.head(), books.files()) == (head, files)
 
 
+def test_every_digit_is_kept(app: App, books: Folder) -> None:
+    long = "12345678901234.123456789012345678"  # more than a decimal has by default
+    books.fill(
+        accounts=ACCOUNTS,
+        entries=f"""\
+{books.day(-3)} * Opening  ; id:opening
+    {BROKERAGE}  {long} VTI
+    Equity:Start
+
+{books.day(-2)} * Move  ; id:move
+    {RETIREMENT}  {long} VTI
+    {BROKERAGE}  -{long} VTI
+
+{books.day(-1)} * Stock split  ; id:split
+    {RETIREMENT}  {long} VTI
+    {RETIREMENT}  0.000000000000000001 VTI
+    Equity:Start
+
+{books.day()} * By weight  ; id:weight
+    {FOOD}  8.123456 USD
+    {CHECKING}
+""",
+    )
+
+    weight, split, move, opening = app.transactions()["transactions"]
+
+    assert (move["kind"], amounts(move["change"])) == ("move", {})
+    assert parts(move) == [
+        part(RETIREMENT, long, "VTI"),
+        part(BROKERAGE, f"-{long}", "VTI"),
+    ]
+    assert amounts(opening["change"]) == {"VTI": Decimal(long)}
+    assert parts(opening)[1] == part("Equity:Start", f"-{long}", "VTI")
+    assert amounts(split["change"]) == {"VTI": Decimal(f"{long[:-1]}9")}
+    # More than its asset is shown with.
+    assert amounts(weight["change"]) == {"USD": Decimal("-8.123456")}
+    assert parts(weight) == [part(FOOD, "8.123456"), part(CHECKING, "-8.123456")]
+
+
 def test_books_without_transactions(app: App, books: Folder) -> None:
     books.fill(accounts=ASSETS)
 
-    empty = {"transactions": [], "next": None, "to_review": 0, "to_review_found": 0}
-    assert app.transactions() == app.transactions(q="corner shop") == empty
+    for page in (app.transactions(), app.transactions(q="corner shop")):
+        assert (page["transactions"], page["next"]) == ([], None)
+        assert (page["to_review"], page["to_review_found"]) == (0, 0)
+        assert isinstance(page["to_review_version"], str)
     assert app.get("/api/categories") == {"categories": []}
 
 
@@ -343,6 +384,77 @@ def test_pages_while_transactions_are_added_and_reviewed(
     pages = through_the_pages(app, 30, between=review, q="status:!")
     assert [i for page in pages for i in page] == expected
     assert app.transactions(q="status:!")["to_review"] == 128
+
+
+# What the two parts of a transaction say: a day of their own, or the id of a transaction
+# before it, after it or on the same day. hledger's reports about parts go by these.
+APART = ["a", "b", "c", "d", "e", "f"]
+
+
+def with_parts_apart(books: Folder) -> list[str]:
+    """Returns the day of each transaction, which moves 1 USD, 2 USD and so on."""
+    day = books.day
+    comments = [
+        ("", "id:f"),
+        (f"date:{day(1)}", f"date:{day(-2)}"),
+        ("id:d", ""),
+        ("", "id:a"),
+        ("id:d", "id:c"),
+        ("", f"date:{day(-9)}, id:b"),
+    ]
+    days = [day(offset) for offset in (-6, -5, -4, -3, -3, -1)]
+    entries = [
+        f"{when} ! Shop {name}  ; id:{name}\n"
+        f"    {FOOD}  {n} USD  ; {of_category}\n"
+        f"    {CARD}  -{n} USD  ; {of_card}"
+        for n, (name, when, (of_category, of_card)) in enumerate(
+            zip(APART, days, comments, strict=True), start=1
+        )
+    ]
+    books.fill(accounts=ACCOUNTS, entries="\n\n".join(entries))
+    return days
+
+
+def changes_only_its_own(transaction: dict[str, Any]) -> bool:
+    amount = Decimal(-1 - APART.index(transaction["id"]))
+    return amounts(transaction["change"]) == {"USD": amount} and (
+        (transaction["kind"], len(transaction["postings"])) == ("spending", 2)
+    )
+
+
+def test_listing_parts_with_a_date_or_an_id(app: App, books: Folder) -> None:
+    days = with_parts_apart(books)
+
+    for params in ({}, {"q": "shop"}, {"q": "status:!"}):
+        for limit in (1, 2, 4):
+            pages = through_the_pages(app, limit, **params)
+            assert [i for page in pages for i in page] == APART[::-1]
+    for offset, expected in ((-5, ["b"]), (-2, []), (1, []), (-3, ["d", "e"])):
+        q = f"date:{books.day(offset)}"
+        assert sorted(ids(app.transactions(q=q))) == expected == books.ids(q)
+
+    page = app.transactions()
+    assert (page["to_review"], page["to_review_found"]) == (6, 6)
+    listed = page["transactions"][::-1]
+    assert [t["date"] for t in listed] == days
+    assert not any(t["upcoming"] for t in listed)
+    assert [t["id"] for t in listed if not changes_only_its_own(t)] == []
+
+
+def test_changing_parts_with_a_date_or_an_id(app: App, books: Folder) -> None:
+    with_parts_apart(books)
+
+    for i in ("a", "b", "c", "d", "f"):
+        body = {"expected": app.text(i), "category": HOME}
+        answer = app.send("PATCH", f"/api/transactions/{i}", body)
+        assert (answer["id"], answer["categories"]) == (i, [HOME])
+        assert changes_only_its_own(answer), i
+        assert answer == app.transaction(i)
+
+    # Only the ones that were searched, and not those that their parts name.
+    q = '"shop d"'
+    app.review_all(q, app.transactions(q=q)["to_review_version"])
+    assert ids(app.transactions(q="status:!")) == ["f", "e", "c", "b", "a"]
 
 
 def start(books: Folder) -> None:

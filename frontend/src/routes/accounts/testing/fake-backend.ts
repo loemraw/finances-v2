@@ -300,6 +300,8 @@ export class FakeBackend {
 	offline = false;
 	/** Goes offline as soon as the next write is carried out. */
 	offlineAfterSave = false;
+	/** Loses the answer to the next write that is carried out, as when the connection breaks. */
+	losesAnswer = false;
 	/** How many requests are waiting for an answer. */
 	pending = 0;
 
@@ -477,6 +479,10 @@ export class FakeBackend {
 		if (method !== 'GET' && answer.status < 300) {
 			this.saved.push(write);
 			this.offline = this.offlineAfterSave;
+			if (this.losesAnswer) {
+				this.losesAnswer = false;
+				throw new TypeError('Failed to fetch');
+			}
 		}
 		if (answer.status === 204) return new Response(null, { status: 204 });
 		return new Response(JSON.stringify(answer.body), {

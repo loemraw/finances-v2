@@ -25,10 +25,10 @@ export function searchAddress(q: string): string {
 	return q ? `/transactions?${new URLSearchParams({ q })}` : '/transactions';
 }
 
-/** The search for everything in an account, and in those under it. */
+/** The search for everything in an account, its lots included, but not in others under it. */
 export function accountSearch(id: string): string {
 	const name = id.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&').replaceAll('"', '.');
-	return `acct:"^${name}(:|$)"`;
+	return `acct:"^${name}(:[{]|$)"`;
 }
 
 /** The address one level up, or null for a main section. */
