@@ -8,7 +8,16 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft, amount_of, exactly, parse_report, quantity, table
+from ..books import (
+    Books,
+    Draft,
+    amount_of,
+    exactly,
+    month_number,
+    parse_report,
+    quantity,
+    table,
+)
 from ..money import plain
 from ..schemas import (
     AccountCreateIn,
@@ -20,6 +29,7 @@ from ..schemas import (
     Kind,
     MainAssetIn,
 )
+from .budget import Places, has_target
 from .errors import ConflictError, DomainValidationError, NotFoundError
 from .overview import (
     OWNED,
@@ -109,6 +119,8 @@ def change_account(books: Books, account_id: str, body: AccountUpdateIn) -> Acco
             tags["last4"] = _last4(body.last4)
         if "everyday" in given:
             tags["everyday"] = "" if body.everyday else None
+        if "budget_under" in given:
+            tags["budget"] = _budget_under(draft, account, new_id, body)
         if "closed" in given:
             tags["closed"] = str(body.closed) if body.closed else None
         if tags:
@@ -122,6 +134,29 @@ def change_account(books: Books, account_id: str, body: AccountUpdateIn) -> Acco
             )
         draft.message = _describe_change(account, changed)
     return read_overview(books).account(new_id)
+
+
+def _budget_under(
+    draft: Draft, account: Identity, new_id: str, body: AccountUpdateIn
+) -> str | None:
+    """The category to show an account under in the budget, once it's known to be fine."""
+    category = body.budget_under
+    if category is None:
+        return None
+    title = _titled(account.name, account.bank)
+    if account.is_everyday if body.everyday is None else body.everyday:
+        raise DomainValidationError(
+            f"{title} is an everyday account, so the budget doesn't show it anywhere."
+        )
+    if category not in Places(draft.names().accounts, draft.accounts()).categories:
+        raise DomainValidationError("There's no category of that name.")
+    today = date.today()
+    if has_target(draft.rules(), new_id, month_number(f"{today:%Y-%m}")):
+        raise ConflictError(
+            f"{title} has a target of its own. Remove it before showing the account under a "
+            "category."
+        )
+    return category
 
 
 def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> HoldingUpdateOut:

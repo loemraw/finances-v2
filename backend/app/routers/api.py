@@ -12,6 +12,7 @@ from ..schemas import (
     AccountsOut,
     AccountUpdateIn,
     BookOut,
+    BudgetOut,
     EntryDeleteIn,
     EntryOut,
     HealthOut,
@@ -20,8 +21,9 @@ from ..schemas import (
     HoldingUpdateOut,
     MainAssetIn,
     RegisterOut,
+    TargetIn,
 )
-from ..services import accounts, history, overview, register
+from ..services import accounts, budget, history, overview, register
 from .deps import AppSettings, OpenBooks
 
 router = APIRouter(prefix="/api")
@@ -82,6 +84,22 @@ def get_register(
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> RegisterOut:
     return register.read_register(books, account_id, asset, before=before, limit=limit)
+
+
+@router.get("/budget", tags=["budget"])
+def get_budget(
+    books: OpenBooks,
+    month: Annotated[
+        str | None, Query(description="Such as 2026-12. This month if left out")
+    ] = None,
+) -> BudgetOut:
+    return budget.read_budget(books, month)
+
+
+@router.put("/budget/target", status_code=status.HTTP_204_NO_CONTENT, tags=["budget"])
+def put_target(books: OpenBooks, body: TargetIn) -> Response:
+    budget.set_target(books, body)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/entries/{entry_id}", tags=["entries"])

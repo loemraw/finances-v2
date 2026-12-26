@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -26,6 +27,7 @@ from .errors import DomainValidationError, NotFoundError
 from .unmoved import read_unmoved, unmoved_command
 
 OWNED = "^(Assets|Liabilities):"
+_CATEGORY_RE = re.compile("(Income|Expenses):", re.IGNORECASE)  # like hledger's queries
 # Where the difference goes when someone says what an account holds.
 UNEXPLAINED = "Equity:Unexplained changes"
 # Holds one of each asset, only in what hledger is told besides the books, to learn its price.
@@ -98,6 +100,28 @@ def identities(names: Iterable[str], declared: Mapping[str, Tags]) -> dict[str, 
     return {identity.id: identity for identity in sorted(found, key=lambda i: i.order)}
 
 
+def is_category(name: str) -> bool:
+    return _CATEGORY_RE.match(name) is not None
+
+
+def and_above(name: str) -> Iterator[str]:
+    """The account and those above it, from the closest one on."""
+    while name:
+        yield name
+        name = name.rpartition(":")[0]
+
+
+def categories(names: Iterable[str]) -> set[str]:
+    """The categories of the books, with those that are only a level of others."""
+    return {level for name in names for level in and_above(name) if is_category(level)}
+
+
+def shown_under(account: Identity, known: Set[str]) -> str | None:
+    """The category that the budget shows an account under, or None for a line of its own."""
+    category = account.tags.get("budget")
+    return category if category in known and not account.is_everyday else None
+
+
 def main_asset(assets: Mapping[str, Tags]) -> str | None:
     return next((symbol for symbol, tags in assets.items() if "main" in tags), None)
 
@@ -160,9 +184,11 @@ class _Reports:
     def __init__(self, books: Books) -> None:
         self._declared = books.assets()
         self.main = main_asset(self._declared)
-        symbols = books.names().assets
+        names = books.names()
+        symbols = names.assets
         self._said = self._ask(books, symbols)
         self.accounts = identities(self._said["names"].splitlines(), books.accounts())
+        self._categories = categories(names.accounts)
         self._known = set(symbols) | self._declared.keys()
 
         self._quantities: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
@@ -285,6 +311,7 @@ class _Reports:
             last4=identity.last4,
             kind=identity.kind,
             everyday=identity.is_everyday,
+            budget_under=shown_under(identity, self._categories),
             closed=identity.closed,
             updated=max(filter(None, days), default=None),
             total=self.total(self._account_values.get(identity.id), holdings),
