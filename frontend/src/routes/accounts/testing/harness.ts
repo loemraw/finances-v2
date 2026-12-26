@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { clearUnsaved } from '../../transactions/unsaved.svelte';
+import { FakeTransactions } from '../../transactions/testing/fake-transactions';
 import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
 import Host from './Host.svelte';
@@ -20,8 +22,8 @@ vi.mock('$app/state', async () => {
 	return { navigating, page };
 });
 vi.mock('$app/navigation', async () => {
-	const { goto, invalidateAll } = await import('./fake-kit.svelte');
-	return { goto, invalidateAll };
+	const { afterNavigate, goto, invalidateAll } = await import('./fake-kit.svelte');
+	return { afterNavigate, goto, invalidateAll };
 });
 
 /** A browser resolves relative addresses and has its own kind of abort signal; Node does neither. */
@@ -36,6 +38,9 @@ class BrowserRequest extends NodeRequest {
 }
 
 export let backend = new FakeBackend();
+
+/** The transactions in the backend's books. */
+export let transactions = new FakeTransactions(backend);
 
 /** Where the pages asked to go. */
 export const destinations = kit.destinations;
@@ -92,11 +97,13 @@ beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
 	expect(new Date().getDate(), 'the tests run in New York time').toBe(24);
 	backend = new FakeBackend();
+	transactions = new FakeTransactions(backend);
 	destinations.length = 0;
 	kit.navigating.reset();
 	shown = null;
 	loading = false;
 	layouts = new Map();
+	clearUnsaved(); // stays from page to page in an open tab, and each test starts a new one
 });
 
 afterEach(async () => {
@@ -175,7 +182,11 @@ async function dataFor(path: string): Promise<Data> {
  *
  * The app's layout, with its navigation, is only around the page for tests that ask for it.
  */
-export async function prepare(path: string, withLayout = false): Promise<() => Promise<void>> {
+export async function prepare(
+	path: string,
+	withLayout = false,
+	keepFocus = false
+): Promise<() => Promise<void>> {
 	const isLatest = kit.begin();
 	const arrive = shown ? kit.navigating.start(path) : () => {};
 	const { id } = kit.routeOf(new URL(path, window.location.href));
@@ -187,6 +198,7 @@ export async function prepare(path: string, withLayout = false): Promise<() => P
 	const Layout = withLayout ? (await import('../../+layout.svelte')).default : null;
 	return async () => {
 		if (!isLatest()) return;
+		const focused = document.activeElement;
 		kit.visit(path, data);
 		kit.shown.Page = Page as unknown as typeof kit.shown.Page;
 		if (shown?.withLayout !== withLayout) {
@@ -196,6 +208,7 @@ export async function prepare(path: string, withLayout = false): Promise<() => P
 		}
 		await tick();
 		arrive();
+		kit.arrived(focused, keepFocus);
 		await tick();
 	};
 }
@@ -212,7 +225,10 @@ export async function open(path: string, withLayout = false): Promise<void> {
 	await show();
 }
 
-kit.move.within = (path) => open(path, shown?.withLayout);
+kit.move.within = async (path, keepFocus) => {
+	const show = await prepare(path, shown?.withLayout, keepFocus);
+	await show();
+};
 kit.move.reload = (path) => {
 	layouts.clear();
 	return dataFor(path);
@@ -459,8 +475,11 @@ export async function pick(name: Label): Promise<void> {
 	await waitFor(() => expect(find()).toHaveLength(1));
 	const [control] = find();
 	const href = control!.getAttribute('href');
-	if (href !== null) await open(new URL(href, kit.page.url).href.replace(kit.page.url.origin, ''));
-	else await fireEvent.click(control!);
+	control!.focus();
+	if (href !== null) {
+		const path = new URL(href, kit.page.url).href.replace(kit.page.url.origin, '');
+		await open(path, shown?.withLayout);
+	} else await fireEvent.click(control!);
 	await settle();
 }
 
@@ -513,8 +532,12 @@ export async function type(input: HTMLInputElement, value: string): Promise<void
 	await fireEvent.change(input);
 }
 
+/** Chooses with the mouse, or on a phone. */
 export async function choose(select: HTMLElement, option: string): Promise<void> {
 	const found = await within(select).findByRole<HTMLOptionElement>('option', { name: option });
+	await fireEvent.pointerDown(select);
+	await fireEvent.mouseDown(select);
+	select.focus();
 	found.selected = true;
 	await fireEvent.input(select);
 	await fireEvent.change(select);

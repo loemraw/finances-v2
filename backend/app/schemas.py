@@ -6,7 +6,13 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    StringConstraints,
+)
 
 from .money import canonicalize_quantity, canonicalize_rate
 from .validation import normalize_iso_date
@@ -31,6 +37,10 @@ def _price(raw: str) -> str:
     return canonicalize_rate(raw, field="The price")
 
 
+def _amount(raw: str) -> str:
+    return canonicalize_quantity(raw, field="The amount")
+
+
 def _written_out(raw: str) -> str:
     if "e" in raw.lower():
         raise ValueError("Write the number out, without an exponent")
@@ -44,6 +54,7 @@ Note = Annotated[str, StringConstraints(max_length=500), Trimmed]
 Day = Annotated[date, BeforeValidator(_day)]
 WrittenOut = AfterValidator(_written_out)
 Quantity = Annotated[str, WrittenOut, AfterValidator(canonicalize_quantity)]
+Amount = Annotated[str, WrittenOut, AfterValidator(_amount)]
 Price = Annotated[str, WrittenOut, AfterValidator(_price)]
 
 
@@ -195,6 +206,108 @@ class EntryOut(BaseModel):
 
 class EntryDeleteIn(_Input):
     expected: str
+
+
+# Transactions
+
+
+class TransactionKind(StrEnum):
+    SPENDING = "spending"
+    INCOME = "income"
+    MOVE = "move"
+    TRADE = "trade"
+    OTHER = "other"
+
+
+class Review(StrEnum):
+    """hledger's own marks: `!` for what's to review, and `*` for what's reviewed."""
+
+    TO_REVIEW = "to_review"
+    REVIEWED = "reviewed"
+
+
+class AmountOut(BaseModel):
+    asset: str
+    quantity: str
+
+
+class PostingOut(BaseModel):
+    """`cost` is what all of it cost together, also where the books say what one did."""
+
+    account: str
+    amount: AmountOut
+    cost: AmountOut | None
+    note: str | None
+
+
+class TransactionOut(BaseModel):
+    """`text` is how it's written in the books, to give as `expected` with a change."""
+
+    id: str
+    date: str
+    payee: str
+    note: str | None
+    review: Review | None
+    upcoming: bool
+    kind: TransactionKind
+    change: list[AmountOut]
+    accounts: list[str]
+    categories: list[str]
+    postings: list[PostingOut]
+    text: str
+
+
+class TransactionsOut(BaseModel):
+    """`to_review_version` is another one once `q` finds others to review, or one has changed."""
+
+    transactions: list[TransactionOut]
+    next: str | None
+    to_review: int
+    to_review_found: int
+    to_review_version: str
+
+
+class TransactionCreateIn(_Input):
+    """`amount` is the change in `account`, or what's moved from it to `to_account`."""
+
+    date: Day
+    payee: Text
+    note: Note | None = None
+    amount: Amount
+    asset: Text | None = None
+    account: str
+    category: str | None = None
+    to_account: str | None = None
+
+
+class TransactionUpdateIn(_Input):
+    """Only what's given changes. A null for `review` takes the mark away."""
+
+    expected: str
+    category: str | None = None
+    new_category: Annotated[str, StringConstraints(max_length=240), Trimmed] | None = None
+    review: Review | None = None
+
+
+class ReviewAllIn(_Input):
+    q: str
+    version: str
+
+
+class EntryUpdateIn(_Input):
+    expected: str
+    text: str
+
+
+class CategoryOut(BaseModel):
+    """`used` counts the parts of transactions in it."""
+
+    id: str
+    used: int
+
+
+class CategoriesOut(BaseModel):
+    categories: list[CategoryOut]
 
 
 # History

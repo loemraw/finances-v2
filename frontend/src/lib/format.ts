@@ -53,6 +53,13 @@ export function formatQuantity(amount: string, asset: string | null = null): str
 	return `${negative ? MINUS : ''}${group(whole)}${fraction ? `.${fraction}` : ''}`;
 }
 
+/** What something changed by: money in its currency's own format, anything else as a quantity. */
+export function formatChange(quantity: string, asset: string): string {
+	return knownCurrencies.has(asset)
+		? formatMoney(quantity, asset)
+		: `${formatQuantity(quantity, asset)} ${asset}`;
+}
+
 /** A moment in the browser's time zone. A day without a time is the same day everywhere. */
 function readDate(text: string): Date {
 	return new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);

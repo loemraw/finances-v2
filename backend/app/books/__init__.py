@@ -4,6 +4,7 @@ from .books import Books
 from .draft import Draft
 from .hledger import (
     EXACT_PLACES,
+    Names,
     amounts_of,
     exact_account,
     exact_name,
@@ -15,6 +16,7 @@ from .hledger import (
     table,
     without_lot,
 )
+from .journal import id_in_comment, posted_accounts
 from .names import asset_name
 from .records import Change, Entry
 
@@ -24,12 +26,15 @@ __all__ = [
     "Change",
     "Draft",
     "Entry",
+    "Names",
     "amounts_of",
     "asset_name",
     "exact_account",
     "exact_name",
     "exactly",
+    "id_in_comment",
     "parse_report",
+    "posted_accounts",
     "priced",
     "quantity",
     "query_terms",

@@ -1,5 +1,6 @@
 import { reasonFor } from '$lib/api/client';
 import { loadBook, type Book, type Fetch } from '$lib/books/book';
+import { accountSearch } from '$lib/navigation';
 import {
 	isZero,
 	loadAccount,
@@ -14,8 +15,8 @@ import {
  * What each page shows. Its `load` gets this before the page appears, and the page gets it again
  * to refresh. A failure is part of the result, so that the page can show it.
  */
-type Ready<T> = { state: 'ready'; problem: string | null } & T;
-type Failed = { state: 'failed'; problem: string | null; reason: string };
+export type Ready<T> = { state: 'ready'; problem: string | null } & T;
+export type Failed = { state: 'failed'; problem: string | null; reason: string };
 type NotFound = { state: 'not-found'; problem: string | null };
 
 export type ListPage = Ready<{ book: Book; list: Accounts }> | Failed;
@@ -26,6 +27,8 @@ export type AccountPage = Ready<AccountData> | NotFound | Failed;
 export interface AccountData {
 	book: Book;
 	account: Account;
+	/** What finds everything in it. */
+	search: string;
 	/** Of one holding, or null if the account has none. */
 	history: HoldingHistory | null;
 }
@@ -41,7 +44,7 @@ export interface HoldingHistory {
 }
 
 /** Read what a page needs along with the book, which every page needs to say what's wrong. */
-async function withBook<T>(
+export async function withBook<T>(
 	fetch: Fetch | undefined,
 	read: (book: Promise<Book>) => Promise<T>
 ): Promise<T | Failed> {
@@ -87,9 +90,11 @@ export function loadAccountPage(
 	fetch?: Fetch
 ): Promise<AccountPage> {
 	return withBook<AccountPage>(fetch, async (loading) => {
-		const [book, account] = await Promise.all([loading, loadAccount(id, fetch)]);
+		// All of them take no longer than one, and the search depends on what the others are called.
+		const [book, { accounts }] = await Promise.all([loading, loadAccounts(fetch)]);
 		const { problem } = book;
-		if (account === null) {
+		const account = accounts.find((account) => account.id === id);
+		if (!account) {
 			return { state: 'not-found', problem };
 		}
 		const shown =
@@ -97,7 +102,11 @@ export function loadAccountPage(
 			account.holdings.find((holding) => !isZero(holding.quantity)) ??
 			account.holdings[0];
 		const history = shown ? await loadHistory(account.id, shown.asset, fetch) : null;
-		return { state: 'ready', problem, book, account, history };
+		const search = accountSearch(
+			id,
+			accounts.map((account) => account.id)
+		);
+		return { state: 'ready', problem, book, account, search, history };
 	});
 }
 

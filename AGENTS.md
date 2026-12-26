@@ -33,7 +33,7 @@ Dev and explore keep separate state directories under `.local/`. Acceptance test
 
 Frontend and backend edits take effect in a running dev stack. `just explore start` always builds the frontend first.
 
-The `realistic` seed (`backend/app/services/seed.py`) is a year of made-up books ending today. The same day always gives the same books. They're ordinary journal files in `.local/dev/books`, so `.local/bin/hledger -f .local/dev/books/main.journal balance` works on them, and the app shows what you edit there by hand.
+The `realistic` seed (`backend/app/services/seed.py`) is a year of made-up books ending today, with one transaction still to come. The same day always gives the same books. They're ordinary journal files in `.local/dev/books`, so `.local/bin/hledger -f .local/dev/books/main.journal balance` works on them, and the app shows what you edit there by hand.
 
 ## Tests and verification
 
@@ -81,7 +81,7 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 ## Architectural boundaries and invariants
 
 - **hledger books (`backend/app/books/`):** The app's only store is a folder of hledger journal files (`BOOKS_DIR`), with git as the history. There is no database.
-  - **Only `Books` touches the folder.** Read with `report`, `lines` and `entry`, and write inside `with books.write("message") as draft:`. Take every number from an hledger report, and pass search text from people through `query_terms`.
+  - **Only `Books` touches the folder.** Read with `report`, `lines` and `entry`, and write inside `with books.write("message") as draft:`. Take every number from an hledger report, and pass search text from people through `search_terms` in `app/services/search.py`, so that it never becomes an option.
   - **Every new state goes through `accept.py`**, which has hledger check a copy and gives each transaction its `id:` tag. Nothing may reach the files without it. It has hledger confirm only what differs from the last accepted state, because listing everything takes seconds with years of data; its docstring says what must hold for that to be safe.
   - **Each hledger process costs about 0.1 s, and a write waits for them.** Ask for several things in one with `outputs`, and take names from `names()`, which the last check has listed. To make sure that hledger reads something as it was meant, use `draft.confirm`, which runs beside the check.
   - **Nothing may fail once a save counts**, because that would look as if it was refused. So the answer to a save is worked out before it's written, with `draft.foresee` (`foresee` in `overview.py`), and never read back afterwards. What only the app can't cope with, such as an amount without an asset, is refused in `Hledger.check` like anything hledger refuses.
@@ -91,6 +91,7 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
   - **People edit the files by hand.** Never overwrite text the engine hasn't just read, and never reformat what wasn't edited.
   - The package imports nothing from FastAPI.
 - **What the app keeps in `accounts.journal`:** An account's kind, bank, last digits, whether it's an everyday account and when it was closed are tags on its `account` line (`kind:`, `bank:`, `last4:`, `everyday:`, `closed:`). The main asset and longer names are tags on `commodity` lines (`main:`, `name:`). Set them with `draft.tag_account` and `draft.tag_asset`, which leave everything else on the line alone.
+- **Transactions (`app/services/transactions.py`, `transaction_edits.py`):** `!` before the payee means to review, `*` reviewed, and what's after a `|` is the note. Lists come from `print -O csv`, which is ten times as fast as JSON and exact. Change a category or a mark with `draft.set_account` and `draft.set_mark`, which leave every other character alone. Never ask about one transaction by `tag:^id$` alone: that also finds postings of others with the same `id:`. A save sends the text that someone saw as `expected`, never one that's loaded for it, and "Mark all" sends the list's `to_review_version`.
 - **Exact amounts:** hledger's JSON reports round to 10 decimals. Read amounts from CSV reports made with `exactly(...)`, and give them out as strings. The browser never adds or multiplies money. `formatQuantity(amount, asset)` shows every quantity on the pages: a currency gets at least its usual decimals, and anything else stays as recorded.
 - **Net worth, banks, accounts and "by asset" add up the same holdings** (`app/services/overview.py`), so they can't disagree. hledger says how much an account holds and what one is worth, and the app multiplies and adds up exactly. What an account is comes from its `account` line in `accounts.journal`. Never ask hledger by tag for that, because its queries also find the tags of transactions. And never use `--pivot cur`, because it doesn't tell apart the assets of one posting.
 - **Text from people** goes into a journal line only after `_checked` in `app/services/accounts.py`, because a `;`, a line break or two spaces would change what the line means.

@@ -21,6 +21,7 @@ from .journal import (
     single_transaction,
     transaction_id,
     with_id,
+    with_mark,
     with_renamed_account,
     with_tags,
     writable,
@@ -45,6 +46,11 @@ def find_entry(documents: dict[str, Document], entry_id: str) -> tuple[Document,
             line = next(line for i, (line, _) in enumerate(document.lines()) if i == index)
             return document, index, Entry(entry_id, text, file, line)
     raise NotFoundError("There's no such transaction.")
+
+
+def texts_of(documents: dict[str, Document]) -> dict[str, str]:
+    blocks = (block for document in documents.values() for block in document.blocks)
+    return {block.id: block.text for block in blocks if block.id}
 
 
 def _declared(names: Names) -> dict[str, set[str]]:
@@ -129,6 +135,10 @@ class Draft:
     def entry(self, entry_id: str) -> Entry:
         return find_entry(self._documents, entry_id)[2]
 
+    def texts(self) -> dict[str, str]:
+        """The text of each transaction by its id."""
+        return texts_of(self._documents)
+
     def add(self, text: str) -> str:
         """Add one transaction to the file of its year, and return its id."""
         text, year = single_transaction(text)
@@ -149,6 +159,26 @@ class Draft:
             raise DomainValidationError("The id of a transaction can't be changed.")
         document, index = self._expected_entry(entry_id, expected)
         document.replace(index, document.in_own_newlines(text))
+
+    def unchanged(self, entry_id: str, expected: str) -> Entry:
+        """A transaction that's still the text the person saw. Raises if it isn't."""
+        entry = self.entry(entry_id)
+        if not _same_text(entry.text, expected):
+            raise ConflictError("This changed since you opened it. Look at it again first.")
+        return entry
+
+    def set_mark(self, ids: Collection[str], mark: str) -> None:
+        """Mark transactions with `!` or `*`, or with nothing. All else in them stays."""
+        for file, document in list(self._documents.items()):
+            for index, block in enumerate(document.blocks):
+                if block.id in ids and (text := with_mark(block.text, mark)) != block.text:
+                    self._editable(file).replace(index, text)
+
+    def set_account(self, entry_id: str, old: str, new: str) -> None:
+        """Give what one transaction books to an account to another. All else in it stays."""
+        document, index, entry = find_entry(self._documents, entry_id)
+        text = with_renamed_account(document.blocks[index], old, account_name(new), ())
+        self._editable(entry.file).replace(index, text)
 
     def delete(self, entry_id: str, *, expected: str) -> None:
         document, index = self._expected_entry(entry_id, expected)
@@ -277,9 +307,8 @@ class Draft:
 
     def _expected_entry(self, entry_id: str, expected: str) -> tuple[Document, int]:
         """Where to change a transaction, if it's still the text the person saw."""
+        self.unchanged(entry_id, expected)
         _, index, entry = find_entry(self._documents, entry_id)
-        if not _same_text(entry.text, expected):
-            raise ConflictError("This changed since you opened it. Look at it again first.")
         return self._editable(entry.file), index
 
     def _has(self, entry_id: str) -> bool:
