@@ -102,6 +102,20 @@ describe('a move that a sync recognized', () => {
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 	});
 
+	it('does not claim that nothing happened when only the answer is lost', async () => {
+		const id = addMove();
+		await openList();
+		await openText(MOVE, id);
+		backend.losesAnswer = true;
+		await press(APART);
+
+		// The list says what is true, and nothing is sent again by itself.
+		await waitFor(() => expect(listed().slice(0, 2)).toEqual([OUT, IN]));
+		await settle();
+		expect(textOf(document.body)).toMatch(/may not have been|(isn't|not) clear/i);
+		expect(backend.sent).toHaveLength(1);
+	});
+
 	it('is taken apart once, however often the button is pressed', async () => {
 		const id = addMove();
 		await openList();
