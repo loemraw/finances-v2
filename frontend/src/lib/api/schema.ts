@@ -489,9 +489,9 @@ export interface components {
         BankAccountOut: {
             /** Account */
             account: string | null;
-            balance: components["schemas"]["AmountOut"];
+            balance: components["schemas"]["AmountOut"] | null;
             /** Balance Date */
-            balance_date: string;
+            balance_date: string | null;
             /** Bank */
             bank: string;
             /** Holdings */

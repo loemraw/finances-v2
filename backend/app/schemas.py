@@ -237,8 +237,8 @@ class BankAccountOut(BaseModel):
     id: str
     name: str
     bank: str
-    balance: AmountOut
-    balance_date: str
+    balance: AmountOut | None  # null together with its day, if there never was a readable one
+    balance_date: str | None
     holdings: int
     account: str | None
     problem: ProblemOut | None
