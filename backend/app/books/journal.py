@@ -270,12 +270,15 @@ class Document:
             # What ended the file still does, instead of the space between the two.
             self.blocks[-1].gap = removed.gap
 
-    def insert_after(self, index: int, block: Block, *, previous_gap: str) -> None:
-        """Put an entry back after another one, which had this gap when both were there."""
-        previous = self.blocks[index]
-        if index == len(self.blocks) - 1:
-            block.gap = previous.gap
-            previous.gap = self._line_end(previous_gap)
+    def insert_after(self, index: int, block: Block, *, between: str | None = None) -> None:
+        """Put an entry back after another one.
+
+        With the space that was in between, if what follows isn't what used to. Then the space
+        that is there now stays in front of what follows.
+        """
+        if between is not None:
+            previous = self.blocks[index]
+            block.gap, previous.gap = previous.gap, self._line_end(between)
         self.blocks.insert(index + 1, block)
         self._by_id = None
 

@@ -22,7 +22,7 @@ from .hledger import MAIN, Hledger, parse_report
 from .journal import Document, decode
 from .records import Change, Entry, Snapshot
 from .store import Store
-from .undo import undo
+from .undo import added_declarations, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -169,8 +169,15 @@ class Books:
             before, after = git.files(commit.parent), git.files(commit.id)
             files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
+                workspace = Workspace(scratch, self._hledger)
                 try:
-                    result = accept(files, Workspace(scratch, self._hledger), start)
+                    added = added_declarations(before, after)
+                    if added and start.files != after:
+                        # What a later change uses as well has to stay declared.
+                        workspace.show(files)
+                        if keep := added & workspace.undeclared():
+                            files = undo(before, after, start.files, start.documents, keep)
+                    result = accept(files, workspace, start)
                 except DomainValidationError as exc:
                     raise ConflictError(
                         f"The books wouldn't be right any more without this change: {exc}"

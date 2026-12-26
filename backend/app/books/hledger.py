@@ -96,6 +96,31 @@ class Hledger:
         values = Counter(value.lower() for value in output[end:].split("\n") if value)
         return _transactions(listed, folder), values
 
+    def undeclared(self, folder: Path) -> set[tuple[str, ...]]:
+        """The accounts and assets that are used without a declaration, as in `Block.key`.
+
+        The rules of a budget count as well, and prices.
+        """
+        output = self.run(
+            folder,
+            # What's wrong with the books is for `check` to say.
+            "--ignore-assertions",
+            # Rules count once they've made a transaction.
+            "--auto",
+            "--forecast=1970..2100",
+            "run",
+            *("--", "accounts", "--undeclared", "--directives"),
+            # As directives, these would come out wrong when a symbol has a digit in it.
+            *("--", "commodities", "--undeclared"),
+        )
+        account = "account "
+        return {
+            ("account", line.removeprefix(account))
+            if line.startswith(account)
+            else ("commodity", line)
+            for line in output.splitlines()
+        }
+
     def _run_all(self, folder: Path, *commands: list[str]) -> str:
         """Several commands in one process, which reads the files only once."""
         return self.run(folder, "run", *(part for command in commands for part in ("--", *command)))

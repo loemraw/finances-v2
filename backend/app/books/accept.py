@@ -55,6 +55,9 @@ class Workspace:
     def included_files(self) -> frozenset[str]:
         return self._hledger.included_files(self._folder)
 
+    def undeclared(self) -> set[tuple[str, ...]]:
+        return self._hledger.undeclared(self._folder)
+
     def check(self) -> list[Transaction]:
         return self._hledger.check(self._folder)
 

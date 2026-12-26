@@ -179,15 +179,18 @@ class Git:
                 raise
             self._run(*update)
 
-    def update_index(self, commit: str, before: str | None, scratch: Path) -> None:
+    def update_index(self, commit: str, scratch: Path) -> None:
         """Keep `git status` clean for someone who uses git by hand. Nothing here depends on it."""
         index = self._directory / "index"
         copy = scratch / "their-index"
         if index.exists():
             shutil.copyfile(index, copy)
         blobs = self._blobs_of(commit)
-        gone = [path for path in self._blobs_of(before) if path not in blobs] if before else []
-        self._change_index(blobs, gone, {"GIT_INDEX_FILE": str(copy)})
+        env = {"GIT_INDEX_FILE": str(copy)}
+        # An earlier update may have been skipped, so the last commit doesn't tell what's in it.
+        listed = map(os.fsdecode, self._run("ls-files", "-z", env=env).split(b"\0"))
+        gone = [path for path in listed if is_journal(path) and path not in blobs]
+        self._change_index(blobs, gone, env)
         # While someone's own git command holds the index, it's theirs.
         if copy.exists() and not (self._directory / "index.lock").exists():
             copy.replace(index)

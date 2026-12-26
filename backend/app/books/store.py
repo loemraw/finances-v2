@@ -221,7 +221,7 @@ class Store:
                 self._publish(start, commit, details.parent, scratch)
             else:
                 with suppress(GitError, OSError):
-                    self.git.update_index(head, None, scratch)
+                    self.git.update_index(head, scratch)
         self._clear_pending()
 
     def _publish(self, start: str, commit: str, parent: str | None, scratch: Path) -> str:
@@ -240,7 +240,7 @@ class Store:
                 self.git.advance(commit, head)
         # The commit counts by now, so nothing may fail any more. The next one fills the index too.
         with suppress(GitError, OSError):
-            self.git.update_index(commit, parent, scratch)
+            self.git.update_index(commit, scratch)
         return commit
 
     def _replace_files(self, before: Snapshot, after: Snapshot, scratch: Path) -> None:
