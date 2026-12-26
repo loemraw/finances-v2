@@ -31,7 +31,7 @@ _PRICE_RE = re.compile(r'P\s+(\S+)(?:\s+\d{1,2}:\S+)?\s+(?:"([^"]*)"|([^\s\d.,;+
 _ACCOUNT_RE = re.compile(r"account\s+(.*?)(?:\s{2,}|\t|$)")
 _SYMBOL_RE = re.compile(r'"([^"]*)"|([^\s\d.,;+-]+)')
 _QUOTED_RE = re.compile(r'"[^"]*"')
-_DECLARED_RE = re.compile(r"^(account\s+)(.*?)(?=\s{2,}|\t|\s*$)")
+_DECLARED_RE = re.compile(r"^(account\s+)(\S.*?)(?=\s{2,}|\t|\s*$)")
 # On a posting's line, after a mark such as `!`. A virtual posting has it in brackets.
 _POSTED_RE = re.compile(r"^(\s+(?:[*!]\s*)?)([^\s;].*?)(?=\s{2,}|\t|\s*$)")
 _COMMODITY_RE = re.compile(r'commodity\s+(?:[^";]*"([^"]*)"|([^;]*))')
@@ -196,7 +196,9 @@ class Block:
         if match := _ACCOUNT_RE.match(header):
             return ("account", match[1])
         if match := _COMMODITY_RE.match(header):
-            return ("commodity", match[1] or re.sub(r"[\d\s.,+-]", "", match[2]))
+            quoted, plain = match.groups()
+            symbol = re.sub(r"[\d\s.,+-]", "", plain) if quoted is None else quoted
+            return ("commodity", symbol)
         if header[:1] in ("~", "="):
             postings = (line.strip() for line in lines)
             accounts = [re.split(r"\s{2,}|\t", line)[0] for line in postings if line[:1] != ";"]
@@ -232,10 +234,13 @@ class Block:
 
 
 def declared(documents: Mapping[str, Document], kind: str) -> dict[str, dict[str, str]]:
-    """What the `account` or `commodity` directives in accounts.journal declare, with tags."""
+    """What the `account` or `commodity` directives in accounts.journal declare, with tags.
+
+    A name can be missing: `commodity ""` lets hledger accept amounts that don't say of what.
+    """
     found: dict[str, dict[str, str]] = {}
     for block in documents[ACCOUNTS].blocks if ACCOUNTS in documents else ():
-        if block.key and block.key[0] == kind:
+        if block.key and block.key[0] == kind and block.key[1]:
             found[block.key[1]] = tags(block.text) | found.get(block.key[1], {})
     return found
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft, exactly, parse_report, quantity, table
+from ..books import Books, Draft, exactly, parse_report, quantity, table, without_lot
 from ..money import grouped, plain
 from ..schemas import (
     AccountCreateIn,
@@ -69,6 +69,12 @@ def create_account(books: Books, body: AccountCreateIn) -> AccountOut:
             "everyday": "" if body.kind in _EVERYDAY_KINDS else None,
         }
         draft.tag_account(account_id, tags)
+
+        def judge(answers: list[str]) -> None:
+            if account_id not in answers[0].splitlines():
+                raise _renamed(account_id)
+
+        draft.confirm(["accounts", "--declared"], judge=judge)
     return read_overview(books).account(account_id)
 
 
@@ -156,7 +162,7 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
                 f"    {account_id}    = {draft.amount(held, asset)}\n"
                 f"    {UNEXPLAINED}"
             )
-            questions.append(_read_quantity(entry_id, held, asset))
+            questions.append(_read_quantity(entry_id, account_id, held, asset))
         if price is not None:
             if main is None:
                 raise DomainValidationError("Choose your main asset first. Prices are given in it.")
@@ -208,14 +214,17 @@ def _confirm(draft: Draft, questions: list[_Question]) -> None:
     draft.confirm(*(question.command for question in questions), judge=judge, also=also)
 
 
-def _read_quantity(entry_id: str, meant: Decimal, asset: str) -> _Question:
+def _read_quantity(entry_id: str, account_id: str, meant: Decimal, asset: str) -> _Question:
     def judge(answer: str) -> None:
         # Nothing is found if main.journal leaves the file out. Then the books refuse the change.
         for entry in parse_report(answer):
-            for assertion in filter(None, (p["pbalanceassertion"] for p in entry["tpostings"])):
-                # hledger's JSON stops at 10 decimals.
-                if abs(quantity(assertion["baamount"]) - meant) > Decimal("1e-9"):
-                    raise _misread(meant, asset)
+            [posting] = [p for p in entry["tpostings"] if p["pbalanceassertion"]]
+            said = posting["pbalanceassertion"]["baamount"]
+            if without_lot(posting["paccount"]) != account_id:
+                raise _renamed(account_id)
+            # hledger's JSON stops at 10 decimals.
+            if said["acommodity"] != asset or abs(quantity(said) - meant) > Decimal("1e-9"):
+                raise _misread(meant, asset)
 
     return _Question(["print", f"tag:^id$=^{entry_id}$", "-O", "json"], judge)
 
@@ -231,6 +240,12 @@ def _read_price(day: date, meant: Decimal, asset: str, main: str) -> _Question:
     worth = ["balance", "^One:here$", f"--value={day},{main}", *as_table]
     one = f'{day} One\n  One:here  1 "{asset}"\n  One:elsewhere\n'
     return _Question(worth, judge, also=one)
+
+
+def _renamed(account_id: str) -> DomainValidationError:
+    return DomainValidationError(
+        f"hledger reads {account_id} as another account in these books. Look for an `alias` line."
+    )
 
 
 def _misread(meant: Decimal, asset: str) -> DomainValidationError:

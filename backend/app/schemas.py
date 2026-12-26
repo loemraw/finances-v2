@@ -40,7 +40,6 @@ def _written_out(raw: str) -> str:
 # Only spaces are cut off. A line break is refused later on, also at the end.
 Trimmed = AfterValidator(lambda text: text.strip(" "))
 Text = Annotated[str, StringConstraints(max_length=120), Trimmed]
-Symbol = Annotated[str, StringConstraints(max_length=32), Trimmed]
 Note = Annotated[str, StringConstraints(max_length=500), Trimmed]
 Day = Annotated[date, BeforeValidator(_day)]
 WrittenOut = AfterValidator(_written_out)
@@ -77,7 +76,7 @@ class BookOut(BaseModel):
 
 
 class MainAssetIn(_Input):
-    symbol: Symbol
+    symbol: Text
     name: Text | None = None
 
 
@@ -157,7 +156,7 @@ class AccountUpdateIn(_Input):
 
 
 class HoldingUpdateIn(_Input):
-    asset: Symbol
+    asset: Text
     asset_name: Text | None = None
     quantity: Quantity | None = None
     price: Price | None = None

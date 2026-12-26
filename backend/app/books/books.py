@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
@@ -222,6 +222,7 @@ class Books:
                         # What a later change uses as well has to stay declared.
                         workspace.show(files)
                         if keep := added & workspace.undeclared():
+                            _refuse_to_split(added_declarations(after, before), keep)
                             files = undo(before, after, start.files, start.documents, keep)
                     result = accept(files, workspace, start)
                 except DomainValidationError as exc:
@@ -349,3 +350,15 @@ class Books:
         commits: list[Commit] = self._store.git.commits(ids)
         diffs = self._store.git.diffs(commits)
         return [Change(c.id, c.at, c.message, diffs[c.id]) for c in commits]
+
+
+def _refuse_to_split(gone: Set[tuple[str, ...]], keep: Set[tuple[str, ...]]) -> None:
+    """Refuse to undo a new name that something newer uses.
+
+    The old name would come back for what was there before, and the rest would stay behind.
+    """
+    if all(any(kind == "account" for kind, *_ in keys) for keys in (gone, keep)):
+        raise ConflictError(
+            "The account was used again under its new name, so this can't be undone any more. "
+            "Change the name or the bank back on the account's page instead."
+        )
