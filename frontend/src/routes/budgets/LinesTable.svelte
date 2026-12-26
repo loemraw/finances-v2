@@ -97,7 +97,11 @@
 		{#each lines as line (line.id)}
 			{@const name = placeName(line.id, accounts)}
 			<tr data-has-parts={line.parts.length > 0 || openId === line.id ? '' : undefined}>
-				<th scope="row" data-fold="main"><a href={searchAddress(line.query)}>{name}</a></th>
+				<th scope="row" data-fold="main"
+					><a href={searchAddress(line.query)} data-short={name.length <= 10 ? 'true' : undefined}
+						>{name}</a
+					></th
+				>
 				<td class="ui-table__number" data-fold="figure">{@render amount(line.actual)}</td>
 				{#if line.target}
 					{@const { left, value } = line.target}
