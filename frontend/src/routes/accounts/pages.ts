@@ -14,8 +14,8 @@ import {
  * What each page shows. Its `load` gets this before the page appears, and the page gets it again
  * to refresh. A failure is part of the result, so that the page can show it.
  */
-type Ready<T> = { state: 'ready'; problem: string | null } & T;
-type Failed = { state: 'failed'; problem: string | null; reason: string };
+export type Ready<T> = { state: 'ready'; problem: string | null } & T;
+export type Failed = { state: 'failed'; problem: string | null; reason: string };
 type NotFound = { state: 'not-found'; problem: string | null };
 
 export type ListPage = Ready<{ book: Book; list: Accounts }> | Failed;
@@ -41,7 +41,7 @@ export interface HoldingHistory {
 }
 
 /** Read what a page needs along with the book, which every page needs to say what's wrong. */
-async function withBook<T>(
+export async function withBook<T>(
 	fetch: Fetch | undefined,
 	read: (book: Promise<Book>) => Promise<T>
 ): Promise<T | Failed> {

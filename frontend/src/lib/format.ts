@@ -44,6 +44,24 @@ export function formatQuantity(amount: string): string {
 	return `${negative ? MINUS : ''}${group(whole)}${fraction ? `.${fraction}` : ''}`;
 }
 
+/** What something changed by: money in its currency's own format, anything else as a quantity. */
+export function formatChange(quantity: string, asset: string): string {
+	return knownCurrencies.has(asset)
+		? formatMoney(quantity, asset)
+		: `${formatQuantity(quantity)} ${asset}`;
+}
+
+/** Every digit of an amount and its asset, "300.00 USD". Money has all its usual decimals. */
+export function formatAmount(quantity: string, asset: string): string {
+	const [whole = '', fraction = ''] = quantity.split('.');
+	const usual = knownCurrencies.has(asset)
+		? (new Intl.NumberFormat(LOCALE, { style: 'currency', currency: asset }).resolvedOptions()
+				.maximumFractionDigits ?? 2)
+		: 0;
+	const decimals = fraction.padEnd(usual, '0');
+	return `${formatQuantity(decimals ? `${whole}.${decimals}` : whole)} ${asset}`;
+}
+
 /** A moment in the browser's time zone. A day without a time is the same day everywhere. */
 function readDate(text: string): Date {
 	return new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);

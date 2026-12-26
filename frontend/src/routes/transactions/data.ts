@@ -1,0 +1,208 @@
+import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
+import type { Book, Fetch } from '$lib/books/book';
+import { formatAmount, formatChange, formatList, formatRecentDate } from '$lib/format';
+import type { SelectGroup } from '$lib/ui';
+import { loadAccounts, type Account } from '../accounts/data';
+import { withBook, type Failed, type Ready } from '../accounts/pages';
+
+export type Transaction = Schemas['TransactionOut'];
+export type Transactions = Schemas['TransactionsOut'];
+export type Entry = Schemas['EntryOut'];
+type Amount = Schemas['AmountOut'];
+
+/** The search for everything to review. */
+export const TO_REVIEW = 'status:!';
+
+export const HELP_ADDRESS = 'https://hledger.org/hledger.html#queries';
+
+/** The rows of a page, and the most that the backend sends at once. */
+const PAGE = 100;
+const MOST = 1000;
+
+/** What the rows and the pickers need to say what things are called. */
+export interface Names {
+	/** Of own accounts, by id. */
+	accounts: Map<string, string>;
+	categories: string[];
+}
+
+export type ListPage =
+	| Ready<{ q: string; names: Names; list: Transactions }>
+	/** hledger doesn't understand the search. */
+	| { state: 'refused'; problem: string | null; q: string; reason: string }
+	| (Failed & { q: string });
+export type NewPage = Ready<{ book: Book; names: Names; active: Account[] }> | Failed;
+
+export function loadList(
+	q: string,
+	{ before, limit = PAGE }: { before?: string; limit?: number },
+	fetch?: Fetch
+): Promise<Transactions> {
+	const query = { q, before, limit: Math.min(Math.max(limit, PAGE), MOST) };
+	return unwrap(api.GET('/api/transactions', { params: { query }, fetch }));
+}
+
+export async function loadCategories(fetch?: Fetch): Promise<string[]> {
+	const { categories } = await unwrap(api.GET('/api/categories', { fetch }));
+	return categories.map(({ id }) => id);
+}
+
+export async function loadListPage(q: string, fetch?: Fetch): Promise<ListPage> {
+	const page = await withBook<ListPage>(fetch, async (loading) => {
+		const [{ problem }, { accounts }, categories, list] = await Promise.all([
+			loading,
+			loadAccounts(fetch),
+			loadCategories(fetch),
+			loadList(q, {}, fetch).catch((err: unknown) => {
+				if (q && err instanceof ApiError && err.status === 422) {
+					return err.message;
+				}
+				throw err;
+			})
+		]);
+		return typeof list === 'string'
+			? { state: 'refused', problem, q, reason: list }
+			: {
+					state: 'ready',
+					problem,
+					q,
+					names: { accounts: nameAccounts(accounts), categories },
+					list
+				};
+	});
+	return { q, ...page };
+}
+
+export function loadNewPage(fetch?: Fetch): Promise<NewPage> {
+	return withBook<NewPage>(fetch, async (loading) => {
+		const [book, { accounts }, categories] = await Promise.all([
+			loading,
+			loadAccounts(fetch),
+			loadCategories(fetch)
+		]);
+		const names = { accounts: nameAccounts(accounts), categories };
+		const active = accounts.filter((account) => account.closed === null);
+		return { state: 'ready', problem: book.problem, book, names, active };
+	});
+}
+
+export async function loadEntry(id: string): Promise<Entry> {
+	return unwrap(api.GET('/api/entries/{entry_id}', { params: { path: { entry_id: id } } }));
+}
+
+/** Accounts by their name, with the bank if another one has the same. */
+function nameAccounts(accounts: Account[]): Map<string, string> {
+	const seen = new Map<string, number>();
+	for (const { name } of accounts) {
+		seen.set(name.toLowerCase(), (seen.get(name.toLowerCase()) ?? 0) + 1);
+	}
+	return new Map(
+		accounts.map(({ id, name, bank }) => {
+			const isShared = (seen.get(name.toLowerCase()) ?? 0) > 1;
+			return [id, isShared && bank ? `${bank} ${name}` : name];
+		})
+	);
+}
+
+/** What people call an own account or a category: "Checking", or "Food: Groceries". */
+export function nameOf(id: string, names: Names): string {
+	return (
+		names.accounts.get(id) ??
+		id.replace(/^(?:Income|Expenses|Assets|Liabilities):/, '').replaceAll(':', ': ')
+	);
+}
+
+/** The two groups of the picker. Something may have the same name in both. */
+export const DIRECTIONS = [
+	{ value: 'Expenses', label: 'Money out' },
+	{ value: 'Income', label: 'Money in' }
+];
+
+export function groupCategories(names: Names): SelectGroup[] {
+	return DIRECTIONS.map(({ value: root, label }) => ({
+		label,
+		options: names.categories
+			.filter((id) => id.startsWith(`${root}:`))
+			.map((id) => ({ value: id, label: nameOf(id, names) }))
+	})).filter(({ options }) => options.length > 0);
+}
+
+/** "Whole Foods, Dec 1", which tells rows apart. */
+export function titleOf({ payee, date }: Transaction): string {
+	return `${payee || 'No payee'}, ${formatRecentDate(date)}`;
+}
+
+/** The only category, if that is something to choose. Not for a split, a move or a trade. */
+export function categoryToChoose({ kind, categories, postings }: Transaction): string | null {
+	const [only] = categories;
+	const parts = postings.filter((part) => part.account === only);
+	return kind !== 'move' && kind !== 'trade' && categories.length === 1 && parts.length === 1
+		? (only ?? null)
+		: null;
+}
+
+/** How many parts a split has outside own accounts. */
+export function countParts({ categories, postings }: Transaction): number {
+	return postings.filter((part) => categories.includes(part.account)).length;
+}
+
+const isLess = ({ quantity }: Amount) => quantity.startsWith('-');
+const unsigned = ({ quantity, asset }: Amount) => ({ asset, quantity: quantity.replace('-', '') });
+
+/** Where a move goes from and to, or just the own accounts of anything else. */
+export function describeAccounts(transaction: Transaction, names: Names): string {
+	const { kind, accounts, postings } = transaction;
+	const called = (ids: string[]) => formatList([...new Set(ids)].map((id) => nameOf(id, names)));
+	if (kind === 'move') {
+		const from = postings.filter((part) => isLess(part.amount)).map((part) => part.account);
+		const to = postings.filter((part) => !isLess(part.amount)).map((part) => part.account);
+		if (from.length > 0 && to.length > 0) {
+			return `${called(from)} → ${called(to)}`;
+		}
+	}
+	return called(accounts);
+}
+
+/** What it changes, one line for each asset. A move has no sign, and a trade shows both sides. */
+export function describeChange({ kind, change, postings }: Transaction): string[] {
+	if (kind === 'trade') {
+		const sides = [change.filter(isLess), change.filter((amount) => !isLess(amount))];
+		return [
+			sides
+				.filter((side) => side.length > 0)
+				.map((side) => side.map(unsigned).map(write).join(' + '))
+				.join(' → ')
+		];
+	}
+	if (kind === 'move') {
+		// Both sides are the same, so the shorter one says it without adding anything up.
+		const from = postings.filter((part) => isLess(part.amount));
+		const to = postings.filter((part) => !isLess(part.amount));
+		return (to.length > 0 && to.length < from.length ? to : from).map(({ amount }) => {
+			const { quantity, asset } = unsigned(amount);
+			return formatChange(quantity, asset);
+		});
+	}
+	return change.map(({ quantity, asset }) => formatChange(quantity, asset));
+}
+
+const write = ({ quantity, asset }: Amount) => formatAmount(quantity, asset);
+
+/** Every part with its exact amount, and what was paid for it. */
+export function describeParts(
+	{ postings }: Transaction,
+	names: Names
+): { term: string; value: string }[] {
+	return postings.map(({ account, amount, cost, note }) => ({
+		term: nameOf(account, names),
+		value: [write(amount), cost && `for ${write(cost)}`, note && `(${note})`]
+			.filter(Boolean)
+			.join(' ')
+	}));
+}
+
+/** What to call a failed request, and whether the transaction changed in the meantime. */
+export function readFailure(err: unknown): { reason: string; isStale: boolean } {
+	const isStale = err instanceof ApiError && err.status === 409;
+	return { reason: isStale ? 'This changed since you opened it.' : reasonFor(err), isStale };
+}
