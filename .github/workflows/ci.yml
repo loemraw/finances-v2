@@ -28,6 +28,7 @@ jobs:
         run: |
           uv sync --project backend
           npm --prefix frontend ci
+          ./scripts/install-hledger
 
       - name: Run full verification suite
         run: ./scripts/check

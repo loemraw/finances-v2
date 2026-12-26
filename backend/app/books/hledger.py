@@ -1,0 +1,204 @@
+"""Running hledger and reading what it says."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from collections import Counter
+from collections.abc import Mapping, Set
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from ..services.errors import DomainValidationError, ServiceUnavailableError
+
+MAIN = "main.journal"
+_TIMEOUT_SECONDS = 120
+_CHECK = ["check", "commodities", "accounts"]
+_LIST = ["print", "-O", "json"]
+_LIST_IDS = ["tags", "^id$", "--values", "--parsed"]
+
+# A quote groups words at the start of a term or right after a prefix like `desc:`. Elsewhere it's
+# an ordinary character, and an apostrophe between two letters is one inside single quotes too.
+_QUERY_TERM_RE = re.compile(
+    r"""(?P<prefix>(?:[a-z]+:)*+)
+        (?: "(?P<double>[^"]*)" | '(?P<single>(?:[^']|(?<=\w)'(?=\w))*+)' | (?P<open>["']) )?
+        (?P<rest>\S*)""",
+    re.VERBOSE,
+)
+
+
+@dataclass(frozen=True)
+class Transaction:
+    """Where hledger found a transaction, and the id it read there."""
+
+    file: str  # relative to the folder
+    line: int
+    id: str | None
+
+
+class Hledger:
+    """The hledger program. Every call names the folder whose main.journal it reads."""
+
+    def __init__(self, program: str) -> None:
+        found = shutil.which(program)
+        if found is None:
+            raise ServiceUnavailableError(
+                f"hledger isn't installed: there's no program {program}. Run `just install`, or "
+                "set HLEDGER_BIN."
+            )
+        self._program = os.path.abspath(found)
+        version = self._run("--version").stdout.strip()
+        if not re.match(r"hledger 2\b", version):
+            raise ServiceUnavailableError(f"The books need hledger 2, and this is: {version}")
+
+    def run(self, folder: Path, *args: str) -> str:
+        if any("\0" in arg for arg in args):
+            raise DomainValidationError("Text for hledger can't contain a null character.")
+        # -n: the person's own hledger config must not change what a report says.
+        result = self._run("-n", "-f", str(folder / MAIN), *args)
+        if result.returncode:
+            message = result.stderr.strip().removeprefix("hledger: ").removeprefix("Error: ")
+            raise DomainValidationError(without_folder(message, folder))
+        return result.stdout
+
+    def included_files(self, folder: Path) -> frozenset[str]:
+        """The files the books consist of. This runs none of the commands a file may name."""
+        files = set()
+        for path in map(Path, self.run(folder, "files").splitlines()):
+            if not path.is_relative_to(folder) or path.suffix != ".journal":
+                raise DomainValidationError(
+                    "The books can only include .journal files from their own folder, not "
+                    f"{path.name}"
+                )
+            files.add(str(path.relative_to(folder)))
+        return frozenset(files)
+
+    def check(self, folder: Path) -> list[Transaction]:
+        """Every transaction of the books, by date. Raises if hledger refuses them."""
+        return _transactions(json.loads(self._run_all(folder, _CHECK, _LIST)), folder)
+
+    def check_some(self, folder: Path, ids: Set[str]) -> tuple[list[Transaction], Counter[str]]:
+        """Like `check`, but lists only transactions with one of these ids, or without any.
+
+        Also gives every id in the books, in lower case, and how often it's there. Unlike
+        `Transaction.id`, all of this counts an `id:` on a posting as well.
+        """
+        query = 'not tag:"^id$=."'
+        if ids:
+            query += f' or tag:"^id$=^({"|".join(sorted(ids))})$"'
+        output = self._run_all(folder, _CHECK, [*_LIST, f"expr:{query}"], _LIST_IDS)
+        listed, end = json.JSONDecoder().raw_decode(output)
+        values = Counter(value.lower() for value in output[end:].split("\n") if value)
+        return _transactions(listed, folder), values
+
+    def undeclared(self, folder: Path) -> set[tuple[str, ...]]:
+        """The accounts and assets that are used without a declaration, as in `Block.key`.
+
+        The rules of a budget count as well, and prices.
+        """
+        output = self.run(
+            folder,
+            # What's wrong with the books is for `check` to say.
+            "--ignore-assertions",
+            # Rules count once they've made a transaction.
+            "--auto",
+            "--forecast=1970..2100",
+            "run",
+            *("--", "accounts", "--undeclared", "--directives"),
+            # As directives, these would come out wrong when a symbol has a digit in it.
+            *("--", "commodities", "--undeclared"),
+        )
+        account = "account "
+        return {
+            ("account", line.removeprefix(account))
+            if line.startswith(account)
+            else ("commodity", line)
+            for line in output.splitlines()
+        }
+
+    def _run_all(self, folder: Path, *commands: list[str]) -> str:
+        """Several commands in one process, which reads the files only once."""
+        return self.run(folder, "run", *(part for command in commands for part in ("--", *command)))
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        kept = ("PATH", "HOME", "TMPDIR", "TZ")
+        env = {name: os.environ[name] for name in kept if name in os.environ}
+        env = {"PATH": os.defpath, **env, "LC_ALL": "C.UTF-8"}
+        try:
+            return subprocess.run(
+                [self._program, *args],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=_TIMEOUT_SECONDS,
+            )
+        except OSError as exc:
+            raise ServiceUnavailableError(f"hledger couldn't be run: {exc.strerror}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ServiceUnavailableError("hledger took too long and was stopped.") from exc
+
+
+def _transactions(listed: list[dict[str, Any]], folder: Path) -> list[Transaction]:
+    found: dict[tuple[str, int], Transaction] = {}
+    for item in listed:
+        start = item["tsourcepos"][0]
+        file = str(Path(start["sourceName"]).relative_to(folder))
+        entry_id = next((v for name, v in item["ttags"] if name == "id" and v), None)
+        # A file that's included twice gives the same transactions twice.
+        line = start["sourceLine"]
+        found.setdefault((file, line), Transaction(file, line, entry_id))
+    return list(found.values())
+
+
+def without_folder(message: str, folder: Path) -> str:
+    """An error message that says which file it's about, but not where on the disk."""
+    return message.replace(f"{folder}/", "").replace(str(folder), "the folder")
+
+
+def parse_report(output: str) -> Any:
+    """An hledger JSON report, with every number an int or an exact Decimal."""
+    return json.loads(output, parse_float=Decimal, object_hook=_exact_quantity)
+
+
+def _exact_quantity(item: dict[str, Any]) -> dict[str, Any]:
+    if "decimalMantissa" in item:
+        # hledger went through a float for this field, which loses digits of a long number.
+        item["floatingPoint"] = _decimal(item)
+    return item
+
+
+def _decimal(number: Mapping[str, Any]) -> Decimal:
+    # A long mantissa is written like 1.5e27. And `scaleb` would round it to the current context.
+    sign, digits, exponent = Decimal(number["decimalMantissa"]).as_tuple()
+    assert isinstance(exponent, int)  # it isn't infinite
+    return Decimal((sign, digits, exponent - int(number["decimalPlaces"])))
+
+
+def quantity(amount: Mapping[str, Any]) -> Decimal:
+    """The exact quantity of an amount in a JSON report."""
+    return _decimal(amount["aquantity"])
+
+
+def query_terms(text: str) -> list[str]:
+    """Search text from a person, as arguments for a report."""
+    terms = []
+    for found in _QUERY_TERM_RE.finditer(text):
+        if found["open"]:
+            raise DomainValidationError("That search has a quote that isn't closed.")
+        words = found["double"] or found["single"] or ""
+        if term := found["prefix"] + words + found["rest"]:
+            terms.append(term)
+    if any(term[0] in "-@" for term in terms):
+        raise DomainValidationError(
+            "A search can't contain options: no word may start with - or @."
+        )
+    if "\0" in text:
+        raise DomainValidationError("A search can't contain a null character.")
+    return terms
