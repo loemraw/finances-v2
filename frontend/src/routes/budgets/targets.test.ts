@@ -1,0 +1,263 @@
+import { screen, waitFor, within } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import {
+	backend,
+	budget,
+	choose,
+	expectFieldError,
+	field,
+	findAlert,
+	open,
+	press,
+	settle,
+	statusText
+} from '../accounts/testing/harness';
+import {
+	addMonth,
+	BROKERAGE,
+	chooseMonths,
+	DECEMBER,
+	fillIn,
+	formCalled,
+	formIsClosed,
+	isChosen,
+	listed,
+	openBudget,
+	openForm,
+	words
+} from './testing/helpers';
+
+const GROCERIES = 'Expenses:Groceries';
+const FORM = 'Target for Groceries';
+
+/** The target of something in each month from November to February. */
+const targets = (id: string) =>
+	['2026-11', '2026-12', '2027-01', '2027-02'].map(
+		(month) => budget.target(id, month)?.amount ?? null
+	);
+
+describe('setting a target', () => {
+	it.each([
+		{ months: 'From December on', after: ['-500', '-600', '-600', '-600'] },
+		{ months: 'Only December', after: ['-500', '-600', '-500', '-500'] }
+	])('is for the months it says: "$months"', async ({ months, after }) => {
+		addMonth();
+		budget.addTarget(GROCERIES, '-500', '2026-10');
+		await openBudget();
+		expect(words('Groceries')).toMatch(/20\.00 left/);
+
+		const form = await openForm('Change target for Groceries', FORM);
+		await fillIn(form, '600', months);
+		await press('Save', form);
+		await formIsClosed();
+
+		expect(targets(GROCERIES)).toEqual(after);
+		expect(backend.saved, 'one step to undo').toHaveLength(1);
+		await waitFor(() => expect(words('Groceries')).toMatch(/120\.00 left/));
+		const isMarked = words('Groceries').includes('Only this month');
+		expect(isMarked).toBe(months === 'Only December');
+	});
+
+	it('is for the month that is open, whichever that is', async () => {
+		addMonth();
+		await openBudget('/budgets?month=2027-01', 'January 2027');
+		const form = await openForm('Add a target', 'Add a target');
+		expect(form).toHaveTextContent('From January on');
+		await choose(field('What for', form), 'Groceries');
+		await fillIn(form, '600', 'Only January');
+		await press('Save', form);
+		await formIsClosed();
+
+		expect(targets(GROCERIES)).toEqual([null, null, '-600', null]);
+	});
+
+	it.each([
+		['Groceries', GROCERIES, '1,600.50', '-1600.5'],
+		['Groceries', GROCERIES, '-600', '-600'],
+		['Groceries', GROCERIES, '+50', '50'],
+		['Groceries', GROCERIES, '0', '0'],
+		['Salary', 'Income:Salary', '6,200', '6200'],
+		['Salary', 'Income:Salary', '\u2212100', '-100'],
+		['Brokerage', BROKERAGE, '400', '-400']
+	])('gives an amount for %s (%s) its sign: %s', async (name, id, typed, saved) => {
+		addMonth();
+		await openBudget();
+		const form = await openForm(`Set a target for ${name}`, `Target for ${name}`);
+		await fillIn(form, typed, 'From December on');
+		await press('Save', form);
+		await formIsClosed();
+
+		expect(budget.target(id, DECEMBER)?.amount).toBe(saved);
+		await waitFor(() => expect(listed('Targets', [name])).toEqual([name]));
+	});
+
+	it.each([
+		['Groceries', GROCERIES, '-600'],
+		['Groceries', GROCERIES, '50'],
+		['Salary', 'Income:Salary', '-100'],
+		['Salary', 'Income:Salary', '6200.5']
+	])('keeps the amount of %s (%s) at %s when only saved again', async (name, id, amount) => {
+		addMonth();
+		budget.addTarget(id, amount, '2026-10');
+		await openBudget();
+		const form = await openForm(`Change target for ${name}`, `Target for ${name}`);
+		await chooseMonths(form, 'From December on');
+		await press('Save', form);
+		await settle(); // a form that starts empty can say so instead
+
+		expect(targets(id)).toEqual([amount, amount, amount, amount]);
+	});
+
+	it('can be for something that had no money this month', async () => {
+		addMonth();
+		budget.declare('Expenses:Travel', 'Expenses:Food:Restaurants');
+		await openBudget();
+		let form = await openForm('Add a target', 'Add a target');
+		await fillIn(form, '250', 'From December on');
+		await press('Save', form);
+		await settle();
+		expect(field('What for', form), 'nothing is picked yet').toHaveAttribute(
+			'aria-invalid',
+			'true'
+		);
+		await press('Cancel', form);
+		await formIsClosed();
+		expect(backend.sent).toEqual([]);
+
+		form = await openForm('Add a target', 'Add a target');
+		const picker = field('What for', form);
+		expect(within(picker).getByRole('option', { name: 'Food: Restaurants' })).toBeEnabled();
+		await choose(picker, 'Travel');
+		await fillIn(form, '250', 'From December on');
+		await press('Save', form);
+
+		await waitFor(() => expect(listed('Targets', ['Travel'])).toEqual(['Travel']));
+		expect(words('Travel')).toMatch(/250\.00 left/);
+		expect(targets('Expenses:Travel')).toEqual([null, '-250', '-250', '-250']);
+	});
+
+	it.each(['', 'a lot', '1,5'])('needs an amount, which "%s" is not', async (typed) => {
+		addMonth();
+		await openBudget();
+		const form = await openForm('Set a target for Groceries', FORM);
+		await fillIn(form, typed, 'Only December');
+		await press('Save', form);
+
+		await expectFieldError('Target', '', () => formCalled(FORM));
+		await settle();
+		expect(field('Target', form)).toHaveValue(typed);
+		expect(backend.sent).toEqual([]);
+	});
+});
+
+describe('removing a target', () => {
+	it.each([
+		{ months: 'From December on', after: ['-600', null, null, null] },
+		{ months: 'Only December', after: ['-600', null, '-600', '-600'] }
+	])('follows the same choice: "$months"', async ({ months, after }) => {
+		addMonth();
+		budget.addTarget(GROCERIES, '-600', '2026-10');
+		await openBudget();
+		const form = await openForm('Change target for Groceries', FORM);
+		await chooseMonths(form, months);
+		await press('Remove target', form);
+		await formIsClosed();
+
+		expect(targets(GROCERIES)).toEqual(after);
+		await waitFor(() => expect(listed('Everything else', ['Groceries'])).toEqual(['Groceries']));
+		expect(listed('Targets', ['Groceries'])).toEqual([]);
+	});
+
+	it('is not offered when there is none', async () => {
+		addMonth();
+		await openBudget();
+		const form = await openForm('Set a target for Groceries', FORM);
+		expect(within(form).queryByRole('button', { name: 'Remove target' })).toBeNull();
+	});
+});
+
+describe('a target that is not saved', () => {
+	it.each([
+		{ why: 'another one is in the way', button: 'Save', reason: 'Restaurants' },
+		{ why: 'saving fails', button: 'Save', reason: 'The disk is full' },
+		{ why: 'the app is unreachable', button: 'Save', reason: "Couldn't reach the app" },
+		{ why: 'removing fails', button: 'Remove target', reason: 'The disk is full' }
+	])('stays in the form with the reason when $why', async ({ button, reason }) => {
+		addMonth();
+		const isTaken = reason === 'Restaurants';
+		if (isTaken) budget.addTarget('Expenses:Groceries:Restaurants', '-100', DECEMBER);
+		else budget.addTarget(GROCERIES, '-500', '2026-10');
+		await openBudget();
+		// Something inside has a target, so what is booked on the category is still a line.
+		const form = await openForm(`${isTaken ? 'Set a' : 'Change'} target for Groceries`, FORM);
+		await fillIn(form, '600', 'Only December');
+		if (reason === 'The disk is full') backend.failNext('PUT', /./, reason);
+		backend.offline = reason.startsWith("Couldn't");
+		await press(button, form);
+
+		await findAlert(reason);
+		await settle();
+		expect(field('Target', formCalled(FORM))).toHaveValue('600');
+		expect(isChosen(formCalled(FORM), 'Only December')).toBe(true);
+		expect(targets(GROCERIES)).toEqual(Array(4).fill(isTaken ? null : '-500'));
+		expect(statusText()).not.toMatch(/saved|removed/i);
+		if (isTaken) return;
+
+		backend.offline = false;
+		await press(button, formCalled(FORM));
+		await formIsClosed();
+		const saved = button === 'Save' ? '-600' : null;
+		expect(targets(GROCERIES)).toEqual(['-500', saved, '-500', '-500']);
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('does not look like that when it was saved and only the page cannot refresh', async () => {
+		addMonth();
+		await openBudget();
+		const form = await openForm('Set a target for Groceries', FORM);
+		await fillIn(form, '600', 'From December on');
+		backend.offlineAfterSave = true;
+		await press('Save', form);
+
+		await waitFor(() => expect(statusText()).toMatch(/couldn't refresh/i));
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(budget.target(GROCERIES, DECEMBER)?.amount).toBe('-600');
+
+		backend.offline = false;
+		await press('Try again');
+		await waitFor(() => expect(listed('Targets', ['Groceries'])).toEqual(['Groceries']));
+		expect(backend.sent).toHaveLength(1);
+	});
+});
+
+describe('going to another month', () => {
+	it('does not take along a form that says the wrong month', async () => {
+		addMonth();
+		await openBudget();
+		const form = await openForm('Set a target for Groceries', FORM);
+		await fillIn(form, '600', 'Only December');
+		await openBudget('/budgets?month=2026-11', 'November 2026');
+		await settle();
+
+		expect(document.body).not.toHaveTextContent(/From December on|Only December/);
+	});
+
+	it('stays there when a save is answered later', async () => {
+		addMonth();
+		await openBudget();
+		const form = await openForm('Set a target for Groceries', FORM);
+		await fillIn(form, '600', 'Only December');
+		const release = backend.hold('PUT', /./);
+		await press('Save', form);
+		await waitFor(() => expect(backend.sent).toHaveLength(1));
+
+		await open('/budgets?month=2026-11');
+		release();
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+		await settle();
+
+		expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('November 2026');
+		expect(listed('Targets', ['Groceries'])).toEqual([]);
+		expect(targets(GROCERIES)).toEqual([null, '-600', null, null]);
+	});
+});
