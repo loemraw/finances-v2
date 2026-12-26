@@ -217,3 +217,30 @@ def test_taking_one_apart(bank: Bank) -> None:
         assert found["recognized_move"] is False
         path = f"/api/transactions/{found['id']}/apart"
         bank.app.refused("POST", path, {}, status=409)
+
+
+@pytest.mark.parametrize("amount", ["-200.00", "200.00"])
+def test_what_was_taken_apart_stays_apart(bank: Bank, amount: str) -> None:
+    """Also when something new could only be the other side of one of the two."""
+    day = bank.day
+    checking = account("Checking", "500", moved("1", day(-4), "-200.00", "Landlord"))
+    card = account("Card", "-10", moved("1", day(-3), "200.00", "Refund"))
+    bank.reports(checking, card, account("Savings", "0"))
+    bank.start("Checking", "Card", "Savings")
+    [move] = bank.listed()
+    path = f"/api/transactions/{bank.entry(move.text)['id']}/apart"
+    bank.app.without_content("POST", path, {})
+    # One gets a category, so the other is the only one that nobody has changed since.
+    changed = bank.entry("Landlord" if amount.startswith("-") else "Refund")
+    body = {"expected": changed["text"], "new_category": "Expenses:Rent"}
+    bank.app.send("PATCH", f"/api/transactions/{changed['id']}", body)
+    apart = bank.listed()
+    assert len(apart) == 2
+
+    new = moved("1", day(-2), amount, "New")
+    bank.reports(checking, card, account("Savings", amount, new))
+    answer = bank.sync()
+
+    other = SPENT if amount.startswith("-") else EARNED
+    assert (answer["added"], answer["moves"]) == (1, 0)
+    assert bank.listed() == [*apart, seen(day(-2), "New", amount, SAVINGS, other)]

@@ -174,3 +174,63 @@ def test_an_account_without_an_id(bank: Bank) -> None:
 
     bank.reports(account("Checking", "99.00", tea))
     assert bank.sync()["added"] == 1
+
+
+@pytest.mark.parametrize("about", ["the account", "the bank", "SimpleFIN", "missing"])
+def test_what_posts_while_there_is_a_problem_still_comes_in(
+    bank: Bank, about: str
+) -> None:
+    """Also weeks later. Every sync that worked asks only two weeks further back."""
+    day = bank.day
+    bank.reports(account("Checking", "100.00"), account("Card", "0.00"))
+    bank.start("Checking", "Card", since=-60)
+    bank.synced_earlier(days=40)
+
+    tea = moved("1", day(-1), "-1.00", "Tea")
+    checking = account("Checking", "99.00", tea)
+    error = {"code": "gen.x", "msg": "Something is wrong"}
+    error |= {"conn_id": "CON-river"} if about in ("the account", "the bank") else {}
+    error |= {"account_id": "ACT-Card"} if about == "the account" else {}
+    if about == "missing":
+        bank.reports(checking)
+    else:
+        bank.reports(checking, account("Card", "0.00"), errors=[error])
+    assert bank.sync()["added"] == 1
+
+    cinema = moved("1", day(-35), "-20.00", "Cinema")
+    bank.reports(checking, account("Card", "-20.00", cinema))
+    assert bank.sync()["added"] == 1
+    assert bank.listed() == [
+        seen(day(-35), "Cinema", "-20", CARD, SPENT),
+        seen(day(-1), "Tea", "-1", CHECKING, SPENT),
+    ]
+    assert bank.books.balance(CARD) == {"USD": Decimal(-20)}
+
+
+def test_missing_from_a_part_of_a_long_time(bank: Bank) -> None:
+    """A long time takes several requests, and one of the answers lacks the card."""
+    day = bank.day
+    tea = moved("1", day(-70), "-1.00", "Tea")
+    has = [
+        moved("1", day(-69), "-20.00", "Cinema"),
+        moved("2", day(-2), "-5.00", "Bar"),
+    ]
+    bank.reports(account("Checking", "99.00", tea), account("Card", "-25.00", *has))
+    bank.tell("set-state", gaps=["ACT-Card"])
+    bank.start("Checking", "Card", since=-80)
+
+    first = seen(day(-70), "Tea", "-1", CHECKING, SPENT)
+    assert bank.listed() == [first]
+    assert bank.books.balances(CARD) == {}
+    problems = bank.problems()
+    assert problems["Card"] is not None and problems["Checking"] is None
+
+    bank.tell("set-state", gaps=[])
+    assert bank.sync()["added"] == 2
+    assert bank.listed() == [
+        first,
+        seen(day(-69), "Cinema", "-20", CARD, SPENT),
+        seen(day(-2), "Bar", "-5", CARD, SPENT),
+    ]
+    assert bank.books.balance(CARD) == {"USD": Decimal(-25)}
+    assert bank.problems()["Card"] is None

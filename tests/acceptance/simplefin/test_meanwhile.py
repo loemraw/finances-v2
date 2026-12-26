@@ -74,11 +74,15 @@ def syncing(bank: Bank) -> Iterator[Future[httpx.Response]]:
             yield sync
         finally:
             bank.tell("set-state", delay=0)
-        answer = sync.result()
+        sync.result()
+    assert len(bank.asked()) == asked + 1
+
+
+def assert_brought(sync: Future[httpx.Response]) -> None:
+    answer = sync.result()
     assert answer.status_code == 200, answer.text
     # Autopay isn't a move any more, because someone has changed it.
     assert (answer.json()["added"], answer.json()["moves"]) == (41, 0)
-    assert len(bank.asked()) == asked + 1
 
 
 def test_saving_in_the_app(bank: Bank) -> None:
@@ -102,6 +106,7 @@ def test_saving_in_the_app(bank: Bank) -> None:
             categorize(kiosk, (FUN, RENT)[saves % 2])
             saves += 1
 
+    assert_brought(sync)
     assert bank.listed() == in_order(
         [
             seen(day(-6), "Autopay", "-200", CHECKING, RENT),
@@ -121,11 +126,12 @@ def test_editing_a_file_by_hand(bank: Bank) -> None:
     day, before = bank.day, bank.app.changes()
     entry = bank.entry("Autopay")
 
-    with syncing(bank):
+    with syncing(bank) as sync:
         changed = entry["text"].replace(SPENT, RENT)
         bank.books.edit(entry["file"], entry["text"], changed)
         bank.write(entries=f"{day(-2)} * Market\n    {FUN}  7 USD\n    {SAVINGS}\n")
 
+    assert_brought(sync)
     assert bank.listed() == in_order(
         [
             seen(day(-6), "Autopay", "-200", CHECKING, RENT),
@@ -139,3 +145,25 @@ def test_editing_a_file_by_hand(bank: Bank) -> None:
     bank.app.undo(bank.app.changes()[0]["id"])
     assert [entry.text for entry in bank.listed()] == ["Autopay", "Kiosk", "Market"]
     assert bank.books.balance(RENT) == {"USD": Decimal(200)}
+
+
+def test_undoing_the_sync_before(bank: Bank) -> None:
+    """The bank was asked for less than what's missing after that. Nothing gets lost."""
+    day = bank.day
+    has = [moved("1", day(-55), "-20", "Cinema"), moved("2", day(-2), "-5", "Tea")]
+    # The card has a problem at first, so all of it comes with the second sync.
+    problem = {"code": "act.failed", "msg": "Try later", "account_id": "ACT-Card"}
+    bank.reports(account("Card", "-25"), errors=[problem | {"conn_id": "CON-river"}])
+    bank.start("Card", since=-60)
+    bank.reports(account("Card", "-25", *has))
+    assert bank.sync()["added"] == 2
+    everything = bank.listed()
+    bank.reports(account("Card", "-28", *has, moved("3", day(-1), "-3", "Bar")))
+
+    with syncing(bank):
+        bank.app.undo(bank.app.changes()[0]["id"])
+    bank.sync()
+
+    bar = seen(day(-1), "Bar", "-3", CARD, SPENT)
+    assert bank.listed() == [*everything, bar]
+    assert bank.books.balance(CARD) == {"USD": Decimal(-28)}
