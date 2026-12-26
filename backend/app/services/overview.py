@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 
-from ..books import EXACT_PLACES, Books, amounts_of, exactly, priced, table, without_lot
+from ..books import EXACT_PLACES, Books, Draft, amounts_of, exactly, priced, table, without_lot
 from ..money import plain
 from ..schemas import (
     AccountOut,
@@ -139,8 +139,34 @@ class Overview:
 
 def read_overview(books: Books) -> Overview:
     """Everything the list and the account pages show, as of today."""
+    asked = _Questions(books.names().assets, main_asset(books.assets()))
+    try:
+        answers = books.outputs(*asked.commands.values(), also=asked.also)
+        return _overview(_Reports(asked, answers, books.accounts(), books.assets()))
+    except DomainValidationError as exc:
+        # In the same words as the notice about it, so that a page needs to show only one.
+        raise DomainValidationError(books.problem() or str(exc)) from exc
+
+
+def foresee[T](draft: Draft, answer: Callable[[Overview], T]) -> Callable[[], T]:
+    """The answer to a save, from what `read_overview` will say once the draft is saved.
+
+    It's worked out before anything is written. A problem with it refuses the save, and once
+    that's done nothing can fail any more.
+    """
+    asked = _Questions(draft.symbols(), main_asset(draft.assets()))
+    found: list[T] = []
+
+    def read(answers: list[str]) -> None:
+        overview = _overview(_Reports(asked, answers, draft.accounts(), draft.assets()))
+        found.append(answer(overview))
+
+    draft.foresee(*asked.commands.values(), read=read, also=asked.also)
+    return lambda: found[0]
+
+
+def _overview(reports: _Reports) -> Overview:
     with localcontext(prec=_DIGITS):
-        reports = _Reports(books)
         listed = [reports.account(account) for account in reports.accounts.values()]
         active = [account for account in listed if account.closed is None]
 
@@ -173,16 +199,49 @@ def read_overview(books: Books) -> Overview:
         )
 
 
-class _Reports:
-    """What hledger says about today, by account and asset."""
+class _Questions:
+    """What to ask hledger about these assets, as of today."""
 
-    def __init__(self, books: Books) -> None:
-        self._declared = books.assets()
-        self.main = main_asset(self._declared)
-        symbols = books.names().assets
-        said = self._ask(books, symbols)
-        self.accounts = identities(said["names"].splitlines(), books.accounts())
-        self._known = set(symbols) | self._declared.keys()
+    def __init__(self, symbols: Sequence[str], main: str | None) -> None:
+        self.symbols = symbols
+        self.main = main
+        today = date.today()
+        tomorrow = str(today + timedelta(days=1))
+        until = ["-e", tomorrow]
+        exact = ["-E", "-O", "csv", *exactly(symbols)]
+        # None of these uses `--pivot cur`: what one posting has of several assets stays together
+        # there. And a query by tag would find transactions with that tag as well.
+        self.commands = {
+            "names": ["accounts", OWNED],
+            "moves": ["register", *exact, OWNED, *until],
+            "unmoved": unmoved_command(OWNED, *until),
+            "price list": ["prices", f"date:..{tomorrow}"],
+            "holdings": ["balance", "-N", "--layout", "bare", *exact, OWNED, *until],
+        }
+        if main is not None:
+            as_table = ["-E", "-N", "-O", "csv", "--layout", "bare"]
+            worth = [f"--value=end,{main}", *exactly([main], places=_PRICE_PLACES)]
+            self.commands["prices"] = ["balance", *as_table, f"^{_ONE_OF}:", *until, *worth]
+        one_of_each = [f'  {_ONE_OF}:{number}  1 "{s}"' for number, s in enumerate(symbols)]
+        self.also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
+
+
+class _Reports:
+    """What hledger answered, by account and asset."""
+
+    def __init__(
+        self,
+        asked: _Questions,
+        answers: Sequence[str],
+        accounts: Mapping[str, Tags],
+        assets: Mapping[str, Tags],
+    ) -> None:
+        self._declared = assets
+        self.main = asked.main
+        symbols = asked.symbols
+        said = dict(zip(asked.commands, answers, strict=True))
+        self.accounts = identities(said["names"].splitlines(), accounts)
+        self._known = {*symbols, *assets}
 
         self._quantities: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
         self.last_moved: dict[tuple[str, str], str] = {}
@@ -219,30 +278,6 @@ class _Reports:
         if asset:  # there's none in a plain 0
             self._quantities[account].setdefault(asset, Decimal(0))
             self.last_moved[account, asset] = max(day, self.last_moved.get((account, asset), ""))
-
-    def _ask(self, books: Books, symbols: Sequence[str]) -> dict[str, str]:
-        today = date.today()
-        tomorrow = str(today + timedelta(days=1))
-        until = ["-e", tomorrow]
-        exact = ["-E", "-O", "csv", *exactly(symbols)]
-        # None of these uses `--pivot cur`: what one posting has of several assets stays together
-        # there. And a query by tag would find transactions with that tag as well.
-        commands = {
-            "names": ["accounts", OWNED],
-            "moves": ["register", *exact, OWNED, *until],
-            "unmoved": unmoved_command(OWNED, *until),
-            "price list": ["prices", f"date:..{tomorrow}"],
-            "holdings": ["balance", "-N", "--layout", "bare", *exact, OWNED, *until],
-        }
-        if self.main is not None:
-            as_table = ["-E", "-N", "-O", "csv", "--layout", "bare"]
-            worth = [f"--value=end,{self.main}", *exactly([self.main], places=_PRICE_PLACES)]
-            ones = [*as_table, f"^{_ONE_OF}:", *until]
-            commands["prices"] = ["balance", *ones, *worth]
-        one_of_each = [f'  {_ONE_OF}:{number}  1 "{s}"' for number, s in enumerate(symbols)]
-        also = "\n".join([f"{today} {_ONE_OF}", *one_of_each, f"  {_ONE_OF}", ""])
-        answers = books.outputs(*commands.values(), also=also)
-        return dict(zip(commands, answers, strict=True))
 
     def _by_name(self, symbol: str) -> tuple[bool, str, str]:
         """The main asset first, and then by the name people see."""

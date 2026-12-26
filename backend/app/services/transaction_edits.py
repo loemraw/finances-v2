@@ -131,7 +131,8 @@ def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> E
     with books.write("Edit a transaction") as draft:
         draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
         draft.replace(entry_id, text, expected=expected)
-    entry = books.entry(entry_id)
+        # Read before the save counts, because nothing may fail after that.
+        entry = draft.entry(entry_id)
     return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
 
 

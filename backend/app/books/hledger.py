@@ -125,6 +125,7 @@ class Hledger:
         The names come with it, because the files are read anyway.
         """
         [_, listed, *names] = self.outputs(folder, [_CHECK, _LIST, *_LIST_NAMES], "")
+        self._refuse_nameless(folder, names)
         return _transactions(json.loads(listed), folder), _names(names)
 
     def check_some(
@@ -140,8 +141,26 @@ class Hledger:
             query += f' or tag:"^id$=^({"|".join(sorted(ids))})$"'
         commands = [_CHECK, [*_LIST, f"expr:{query}"], _LIST_IDS, *_LIST_NAMES]
         [_, listed, ids_found, *names] = self.outputs(folder, commands, "")
+        self._refuse_nameless(folder, names)
         values = Counter(value.lower() for value in ids_found.split("\n") if value)
         return _transactions(json.loads(listed), folder), values, _names(names)
+
+    def _refuse_nameless(self, folder: Path, names: Sequence[str]) -> None:
+        """Raise for an amount that's only a number. The app can't show what it's an amount of.
+
+        hledger accepts one if there's a `commodity ""`, which is a name of nothing in its lists.
+        """
+        if "" not in names[-1].splitlines():
+            return
+        for entry in parse_report(self.run(folder, "print", "cur:^$", "-O", "json")):
+            for posting in entry["tpostings"]:
+                for amount in posting["pamount"]:
+                    if not amount["acommodity"] and (number := quantity(amount)):
+                        [found] = _transactions([entry], folder)
+                        raise DomainValidationError(
+                            f"{found.file}:{found.line}: {posting['paccount']} has {number:f} of "
+                            "something without a name. Add what it is, such as USD."
+                        )
 
     def undeclared(self, folder: Path) -> set[tuple[str, ...]]:
         """The accounts and assets that are used without a declaration, as in `Block.key`.

@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from .driver import ASSETS, App, Folder, held, holding, number, optional, total
 
 SAVINGS = "Assets:Ally Bank:Savings"
@@ -145,6 +147,28 @@ def test_a_price_of_zero_is_a_price(app: App, books: Folder) -> None:
     # A later price counts again.
     account = app.update(BROKERAGE, asset="VTI", price="300")["account"]
     assert total(account) == (Decimal("12050.25"), [])
+
+
+def test_a_price_replaces_only_the_same_kind_of_price_of_that_day(
+    app: App, books: Folder
+) -> None:
+    start(books)
+    day = books.day(-3)
+    in_euros = f"P {day} VTI 250.50 EUR  ; from the broker\n"
+    in_dollars = f"P {day} VTI 280 USD  ; checked: twice\n"
+    others = f"P {books.day(-4)} VTI 1 USD\nP {day} BTC 5 USD\n"
+    books.append("accounts.journal", "commodity 1,000.00 EUR\n")
+    books.append("prices.journal", f"{others}{in_dollars}{in_euros}")
+    before = books.text("prices.journal")
+
+    app.update(BROKERAGE, asset="VTI", price="295.15", date=day)
+
+    now = books.text("prices.journal")
+    assert now == before.replace("VTI 280 USD", "VTI 295.15 USD")
+    assert (day, "VTI", Decimal("250.50"), "EUR") in books.prices()
+    assert optional(holding(app.account(BROKERAGE), "VTI")["price"]) == Decimal(
+        "295.15"
+    )
 
 
 def test_a_debt_keeps_the_sign_that_was_typed(app: App, books: Folder) -> None:
@@ -301,6 +325,87 @@ def test_every_digit_is_kept(app: App, books: Folder) -> None:
     assert optional(holding(account["account"], "VTI")["value"]) == Decimal("0.185175")
 
 
+def test_assets_declared_with_a_decimal_comma(app: App, books: Folder) -> None:
+    """hledger reads 1.234 EUR as a thousand here. The app must write what it means."""
+    books.fill(
+        accounts="commodity 1.000,00 EUR  ; main:\ncommodity 1.000,0000 VTI\n"
+        f"account {BROKERAGE}\n"
+    )
+
+    for typed in ("1.234", "1234.5", "-0.125", "1000"):
+        account = app.update(BROKERAGE, asset="VTI", quantity=typed)["account"]
+        assert held(account) == {"VTI": Decimal(typed)} == books.balance(BROKERAGE)
+    for typed in ("1.234", "1295.5", "2000"):
+        account = app.update(BROKERAGE, asset="VTI", price=typed)["account"]
+        assert optional(holding(account, "VTI")["price"]) == Decimal(typed)
+        value = books.balances(value_in="EUR")[BROKERAGE]
+        assert total(account) == (value["EUR"], []) == (1000 * Decimal(typed), [])
+
+
+def test_a_number_that_hledger_would_read_differently_is_refused(
+    app: App, books: Folder
+) -> None:
+    """After `decimal-mark ,` a point groups thousands: 1.234 is 1234, and 1.5 is 15."""
+    start(books)
+    transactions = f"transactions/{books.day()[:4]}.journal"
+
+    # The price first, because a second one of the same day goes where the first one is.
+    for file, field in (("prices.journal", "price"), (transactions, "quantity")):
+        books.append(file, "decimal-mark ,\n")
+        for typed in ("1.234", "1.5"):
+            body = {"asset": "VTI", field: typed, "date": books.day()}
+            app.refused("POST", "/api/account/updates", body, id=BROKERAGE)
+        # Where the line doesn't reach, it does no harm.
+        other = {"quantity": "price", "price": "quantity"}[field]
+        app.update(BROKERAGE, asset="VTI", **{other: "1.234"})
+        assert number(holding(app.account(BROKERAGE), "VTI")[other]) == Decimal("1.234")
+        books.edit(file, "decimal-mark ,\n", "")
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        f"alias {SAVINGS} = {CARD}",
+        f"alias Assets:Ally Bank = {BROKERAGE}",
+        f"alias /^{SAVINGS}$/ = {RETIREMENT}",
+    ],
+)
+def test_an_alias_never_sends_an_update_to_another_account(
+    app: App, books: Folder, alias: str
+) -> None:
+    """It covers only what comes after it, so the account is still there."""
+    start(books)
+    books.append("accounts.journal", f"account {BROKERAGE}:Savings\n")
+    books.append(f"transactions/{books.day()[:4]}.journal", f"{alias}\n")
+    assert held(app.account(SAVINGS)) == {"USD": Decimal(90)}
+
+    # Also when it says what is there already, or gives a price as well.
+    for figures in (
+        {"asset": "USD", "quantity": "250.75"},
+        {"asset": "USD", "quantity": "90"},
+        {"asset": "VTI", "quantity": "3", "price": "5"},
+    ):
+        body = {**figures, "date": books.day()}
+        app.refused("POST", "/api/account/updates", body, id=SAVINGS)
+
+    # What it doesn't cover still works.
+    app.update(RETIREMENT, asset="VTI", quantity="11")
+    assert books.balance(RETIREMENT) == {"VTI": Decimal(11)}
+
+
+def test_something_without_a_ticker_can_have_a_long_name(
+    app: App, books: Folder
+) -> None:
+    """The page sends the name as the asset then, so it fits like any other name."""
+    start(books)
+
+    for name in ("Subaru Outback 3.6R Limited 2019 (silver)", "Car " * 29 + "2019"):
+        account = app.update(RETIREMENT, asset=name, quantity="1", price="21500")
+        car = holding(account["account"], name)
+        assert (number(car["quantity"]), number(car["value"])) == (1, 21500)
+        assert books.balance(RETIREMENT)[name] == 1
+
+
 def test_what_is_not_an_amount_or_a_date_is_refused(app: App, books: Folder) -> None:
     start(books)
     valid = {"asset": "VTI", "quantity": "1", "price": "2", "date": books.day()}
@@ -319,7 +424,7 @@ def test_what_is_not_an_amount_or_a_date_is_refused(app: App, books: Folder) -> 
     refused({**valid, "price": "-2"})
     refused({**valid, "asset": "USD"})  # a price for the main asset itself
     refused({**valid, "surprise": "1"})
-    refused({**valid, "asset": "V" * 33})
+    refused({**valid, "asset": "V" * 121})
 
 
 def test_a_date_can_be_one_day_ahead(app: App, books: Folder) -> None:

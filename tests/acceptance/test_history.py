@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from .driver import ASSETS, App, Folder, held, number, total
 
 SAVINGS = "Assets:Ally Bank:Savings"
@@ -175,7 +177,7 @@ def test_messages_say_enough_to_find_a_mistake(app: App, books: Folder) -> None:
     app.update(CHECKING, asset="USD", quantity="-450.25")
     says("USD", "Checking", "Ally Bank", "-450.25")
     app.update(CHECKING, asset="BTC", quantity="0.00000001", price="60000")
-    says("BTC", "Checking", "Ally Bank", "0.00000001")
+    says("BTC", "Checking", "Ally Bank", "0.00000001", "60000")
 
     app.update(SAVINGS, asset="VTI", price="301.12")
     says("VTI", "301.12", "USD")
@@ -211,6 +213,50 @@ def test_undo_is_refused_once_something_later_depends_on_it(
     assert account["id"] not in app.accounts()
 
     app.refused("POST", "/api/history/0123456789abcdef/undo", {}, status=404)
+
+
+@pytest.mark.parametrize("body", [{"name": "Rainy day"}, {"bank": "Chase"}])
+def test_a_new_name_is_not_undone_once_the_account_was_used_under_it(
+    app: App, books: Folder, body: dict[str, str]
+) -> None:
+    """Otherwise the account would be split in two."""
+    start(books)
+    account = app.send("PATCH", "/api/account", body, id=SAVINGS)
+    renaming = app.changes()[0]["id"]
+
+    # What happens elsewhere doesn't matter.
+    app.update(CHECKING, asset="USD", quantity="30")
+    app.undo(renaming)
+    assert held(app.account(SAVINGS)) == {"USD": Decimal(100)}
+    assert account["id"] not in app.accounts()
+    app.undo(app.changes()[0]["id"])  # so that it has the new name again
+
+    def used() -> None:
+        worth = total(app.get("/api/accounts"))
+        app.refused("POST", f"/api/history/{renaming}/undo", {}, status=409)
+        assert total(app.get("/api/accounts")) == worth
+        assert SAVINGS not in app.accounts()
+
+    app.update(account["id"], asset="USD", quantity="120")
+    used()
+    app.undo(app.changes()[0]["id"])
+
+    # By hand, also in an account under it.
+    file = f"transactions/{books.day()[:4]}.journal"
+    entry = f"\n{books.day()} By hand\n    {{}}  5 USD\n    {CHECKING}\n"
+    books.append(file, entry.format(account["id"]))
+    used()
+    books.edit(file, f"    {account['id']}  5 USD", f"    {account['id']}:Goals  5 USD")
+    books.append("accounts.journal", f"account {account['id']}:Goals\n")
+    used()
+
+    # Changing it back on the account's page works instead, and takes everything along.
+    old = {"name": "Savings", "bank": "Ally Bank"}
+    app.send("PATCH", "/api/account", old, id=account["id"])
+    assert books.balances(f"^{SAVINGS}") == {
+        SAVINGS: {"USD": Decimal(100)},
+        f"{SAVINGS}:Goals": {"USD": Decimal(5)},
+    }
 
 
 def test_changes_made_by_hand_show_up_at_once(app: App, books: Folder) -> None:
