@@ -36,6 +36,7 @@ _KIND_OF = {
 }
 _SAVINGS = {"savings", "money market", "cd", "hsa", "gic", "cash isa"}
 _CASH = "CUR:"
+_CENT = Decimal("0.01")
 # As many digits as a binary number is sure to have right. Plaid says 1296.2250000000001.
 _DIGITS = 15
 _NONSENSE = Problem(message="Plaid says something about this account that the app can't read.")
@@ -180,10 +181,16 @@ def _read_holding(item: Json, securities: Mapping[str, Json], currency: str) -> 
         raise UnfitError("Plaid lists something in this account without its name.")
     called = one_line(symbol or name)
     refuse_other_currency(WHO, called, _currency(item) or currency, currency)
-    if item.get("institution_price") is None:
+    price, value = (
+        None if item.get(key) is None else _number(item[key])
+        for key in ("institution_price", "institution_value")
+    )
+    # The price has more digits than the value, but for a bond it can be that of 100.
+    if price is not None and (value is None or abs(shares * price - value) < _CENT):
+        value = shares * price
+    if value is None:
         raise UnfitError(f"Plaid doesn't say what {called} is worth.")
-    price = _number(item["institution_price"])
-    return BankHolding(symbol=symbol, name=name, shares=shares, value=shares * price)
+    return BankHolding(symbol=symbol, name=name, shares=shares, value=value)
 
 
 def _currency(item: Json) -> str:

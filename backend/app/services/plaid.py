@@ -59,6 +59,8 @@ _WANTS_LOGIN = {
     "MANUAL_VERIFICATION_REQUIRED",
     "INSUFFICIENT_CREDENTIALS",
 }
+# How Plaid says that nobody has agreed to show the investments.
+_NO_CONSENT = {"ADDITIONAL_CONSENT_REQUIRED", "ACCESS_NOT_GRANTED", "NO_INVESTMENT_ACCOUNTS"}
 _WANTS_SOMETHING = {"ITEM_LOCKED", "PASSWORD_RESET_REQUIRED", "USER_SETUP_REQUIRED"}
 _ENDED = {
     "ITEM_NOT_FOUND",
@@ -160,9 +162,16 @@ class Plaid:
         )
 
     def link_again(self, access: str, *, choose_accounts: bool) -> Link:
-        """For logging in again, or else for choosing which accounts the bank shares."""
-        update = {"update": {"account_selection_enabled": True}} if choose_accounts else {}
-        return self._link({"access_token": access, **update})
+        """For logging in again, or else for choosing what the bank shares."""
+        if not choose_accounts:
+            return self._link({"access_token": access})
+        return self._link(
+            {
+                "access_token": access,
+                "additional_consented_products": ["investments"],
+                "update": {"account_selection_enabled": True},
+            }
+        )
 
     def _link(self, options: Json) -> Link:
         body = {
@@ -289,7 +298,12 @@ class Plaid:
                 add_holdings(investments, ask("/investments/holdings/get"))
             except PlaidError as exc:
                 # The other accounts don't need this.
-                if (reason := _problem(exc, name)) is None:
+                no_consent = Problem(
+                    message=f"{name} doesn't let the app see your investments. Use “Choose "
+                    "accounts at the bank” to allow it."
+                )
+                reason = no_consent if exc.code in _NO_CONSENT else _problem(exc, name)
+                if reason is None:
                     raise _failure(exc) from None
                 problem = reason if reason.needs_login else None
                 for account in investments.values():
