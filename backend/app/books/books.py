@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -200,18 +200,46 @@ class Books:
 
     @contextmanager
     def write(self, message: str) -> Iterator[Draft]:
-        """Change the books: all that's done to the draft is applied when the block ends."""
+        """Change the books: all that's done to the draft is applied when the block ends.
+
+        Nobody else can write until then. For what takes longer than a usual save, there's
+        `prepare_and_write`.
+        """
         with self._store.writing():
             start = self._accepted()
-            with (
-                self._store.scratch() as scratch,
-                closing(Draft(start, Workspace(scratch, self._hledger), message)) as draft,
-            ):
+            with self._store.scratch() as scratch, self._draft(start, scratch, message) as draft:
                 yield draft
+                self._apply(start, draft.finish(), draft.message)
+
+    def prepare_and_write[T](self, message: str, work: Callable[[Draft], T]) -> T:
+        """Like `write`, but others can write as well while `work` changes the draft.
+
+        If someone does, `work` is called again with a new draft. The last time, they wait.
+        """
+        for _ in range(_ATTEMPTS):
+            with ExitStack() as stack:
+                with self._store.writing():
+                    start = self._accepted()
+                    scratch = stack.enter_context(self._store.scratch())
+                draft = stack.enter_context(self._draft(start, scratch, message))
+                answer = work(draft)
                 result = draft.finish()
-                if result.files != start.files:
-                    self._store.apply(start.files, result.files, draft.message)
-                    self._remember(_Seen(result.files, result, ""))
+                if result.files == start.files:
+                    return answer
+                with self._store.writing():
+                    if self._accepted().files == start.files:
+                        self._apply(start, result, draft.message)
+                        return answer
+        with self.write(message) as draft:
+            return work(draft)
+
+    def _draft(self, start: Accepted, scratch: Path, message: str) -> closing[Draft]:
+        return closing(Draft(start, Workspace(scratch, self._hledger), message))
+
+    def _apply(self, start: Accepted, result: Accepted, message: str) -> None:
+        if result.files != start.files:
+            self._store.apply(start.files, result.files, message)
+            self._remember(_Seen(result.files, result, ""))
 
     def undo(self, change_id: str) -> Change:
         """Put back what one change touched, as a new change. Undoing that one redoes it."""

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from functools import cached_property
 
 from ..books import Books, Draft, Entry, exact_account, table, without_lot
 from ..schemas import BankAccountIn
@@ -94,15 +96,17 @@ def try_out(
         pass
 
     starts: dict[str, date] = {}
-    try:
-        with books.write("Try out") as draft:
-            journal = BankJournal(draft.read(FILE))
-            _choose(draft, journal, since, choices)
-            for reference, link in _links(draft, journal, prefix).items():
-                starts[reference] = _start(link.progress)
-            raise Done  # so that nothing is saved
-    except Done:
-        return starts
+
+    def work(draft: Draft) -> None:
+        journal = BankJournal(draft.read(FILE))
+        _choose(draft, journal, since, choices)
+        for reference, link in _links(draft, journal, prefix).items():
+            starts[reference] = _start(link.progress)
+        raise Done  # so that nothing is saved
+
+    with suppress(Done):
+        books.prepare_and_write("Try out", work)
+    return starts
 
 
 def _start(progress: Progress) -> date:
@@ -180,11 +184,12 @@ def bring_in(
 ) -> Counts:
     """Put everything that's new into the books. If there's nothing, the draft stays as it was.
 
+    It may be called again with another draft, so it changes nothing else.
+
     `starts` says from which day on the bank was asked for each account.
     """
     started = datetime.now(UTC)
     journal = BankJournal(draft.read(FILE))
-    [reviewed, used] = draft.outputs(REVIEWED, ["accounts", "--used", OWNED])
     _choose(draft, journal, since, choices)
     links = _links(draft, journal, prefix)
     if any(ref not in starts or _start(links[ref].progress) < starts[ref] for ref in links):
@@ -195,14 +200,17 @@ def bring_in(
     present = [(link, accounts[ref]) for ref, link in links.items() if ref in accounts]
     # A first sync that isn't complete would leave the opening balance wrong, so it waits.
     ready = [(link, at) for link, at in present if link.progress.synced or not at.problem]
-    is_empty = {link.id for link, _ in ready} - set(map(without_lot, used.splitlines()))
+    is_empty = {link.id for link, _ in ready if not link.progress.synced}
+    if is_empty:
+        used = draft.lines("accounts", "--used", OWNED)
+        is_empty -= set(map(without_lot, used))
 
-    work = _Work(draft, journal, links, last_categories(reviewed))
+    work = _Work(draft, journal, links)
     for link, at in ready:
         work.take(link, at)
     work.write_entries()
     for link, at in ready:
-        if link.account.is_everyday and link.id in is_empty and not link.progress.synced:
+        if link.account.is_everyday and link.id in is_empty:
             work.open(link, at)
     kept = [(link, at) for link, at in ready if not link.account.is_everyday and not at.problem]
     work.record_holdings(kept, is_empty)
@@ -235,17 +243,10 @@ class _Half:
 
 
 class _Work:
-    def __init__(
-        self,
-        draft: Draft,
-        journal: BankJournal,
-        links: Mapping[str, Link],
-        categories: Mapping[str, str],
-    ) -> None:
+    def __init__(self, draft: Draft, journal: BankJournal, links: Mapping[str, Link]) -> None:
         self._draft = draft
         self._journal = journal
         self._links = links
-        self._categories = categories
         self._new: list[_Half] = []
         self._questions: list[Question] = []
         # Every asset, as the books spell it. hledger's queries ignore capitals.
@@ -253,6 +254,12 @@ class _Work:
         # One of each way to write a number, by account, file, asset and decimals.
         self._samples: dict[tuple[str, int, str, int], Question] = {}
         self.counts = Counts()
+
+    @cached_property
+    def _categories(self) -> dict[str, str]:
+        """Only asked for if there's something new, because it takes long with years of data."""
+        [reviewed] = self._draft.outputs(REVIEWED)
+        return last_categories(reviewed)
 
     @property
     def has_news(self) -> bool:
@@ -376,7 +383,7 @@ class _Work:
         has, worth = self._as_it_is(kept, prices)
         for link, at in kept:
             want, unit = wanted[link.id], self._money(at.asset)
-            is_first = link.id in is_empty and not link.progress.synced
+            is_first = link.id in is_empty
             for asset in {**has[link.id], **want, unit: None}:
                 holds = want.get(asset, Decimal(0))
                 if holds != has[link.id].get(asset, 0):
