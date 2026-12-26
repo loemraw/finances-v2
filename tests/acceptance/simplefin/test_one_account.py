@@ -12,6 +12,7 @@ from .bank import (
     BROKERAGE,
     CARD,
     CHECKING,
+    OPENING,
     SPENT,
     Bank,
     account,
@@ -234,3 +235,62 @@ def test_missing_from_a_part_of_a_long_time(bank: Bank) -> None:
     ]
     assert bank.books.balance(CARD) == {"USD": Decimal(-25)}
     assert bank.problems()["Card"] is None
+
+
+def held_on(bank: Bank, account_id: str, offset: int) -> Decimal:
+    """At the end of that day, as hledger adds it up."""
+    until = bank.day(offset + 1)
+    text = bank.books.hledger("balance", "-N", "-e", until, f"^{account_id}$")
+    return Decimal(text.split()[0].replace(",", "")) if text.strip() else Decimal(0)
+
+
+@pytest.mark.parametrize("failing", [1, 3])
+@pytest.mark.parametrize("meanwhile", ["nothing", "an update", "older", "a purchase"])
+def test_a_new_account_waits_for_its_opening_balance(
+    bank: Bank, meanwhile: str, failing: int
+) -> None:
+    """Whatever someone enters until a sync works, it's right on every day after that."""
+    day = bank.day
+    cinema = moved("1", day(-20), "-20.00", "Cinema")
+    bar = moved("2", day(-5), "-5.00", "Bar")
+    card = account("Card", "-125.00", cinema, bar)
+    bank.reports(account("Checking", "10.00"), card)
+    bank.connect()
+    error = {"code": "act.x", "msg": "Broken", "conn_id": "CON-river"}
+    error |= {"account_id": "ACT-Card"}
+    bank.reports(account("Checking", "10.00"), card, errors=[error])
+    bank.add(bank.choices("Checking", "Card"), since=-30)
+    assert bank.books.balances() == {
+        CHECKING: {"USD": Decimal(10)},
+        OPENING: {"USD": Decimal(-10)},
+    }
+
+    by_hand = []
+    if meanwhile == "an update":
+        bank.app.update(CARD, asset="USD", quantity="-125.00")
+    elif meanwhile == "older":
+        bank.app.update(CARD, asset="USD", quantity="-120.00", date=day(-10))
+    elif meanwhile == "a purchase":  # which the bank doesn't list
+        entry = f"{day(-3)} * Tip\n    {CARD}  -3 USD\n    {SPENT}"
+        bank.write(accounts=f"account {SPENT}\n", entries=entry)
+        by_hand = bank.listed()
+        assert len(by_hand) == 1
+    for _ in range(failing - 1):
+        assert bank.sync()["added"] == 0
+        assert bank.problems()["Card"] is not None
+
+    bank.reports(account("Checking", "10.00"), card)
+    assert bank.sync()["added"] == 2
+
+    came = [
+        seen(day(-20), "Cinema", "-20", CARD, SPENT),
+        seen(day(-5), "Bar", "-5", CARD, SPENT),
+    ]
+    assert bank.listed() == [*came, *by_hand]
+    # The day before "since" has what it takes to end at what the bank says.
+    start = Decimal(-97 if by_hand else -100)
+    days = {-32: 0, -31: start, -20: start - 20, -5: start - 25, 0: -125}
+    assert {offset: held_on(bank, CARD, offset) for offset in days} == days
+    assert not bank.app.account(CARD)["bank_says"]["differs"]
+    assert bank.sync()["added"] == 0
+    assert held_on(bank, CARD, -31) == start
