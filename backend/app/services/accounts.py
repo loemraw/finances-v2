@@ -134,6 +134,8 @@ def change_account(books: Books, account_id: str, body: AccountUpdateIn) -> Acco
             tags["closed"] = str(body.closed) if body.closed else None
         if tags:
             draft.tag_account(new_id, tags)
+        if body.everyday and "budget" in draft.accounts().get(new_id, {}):
+            draft.tag_account(new_id, {"budget": None})
 
         changed = identities([new_id], draft.accounts())[new_id]
         if any(changed.tags.get(tag) != value for tag, value in tags.items()):
@@ -159,6 +161,11 @@ def _budget_under(
         )
     if category not in Places(draft.names().accounts, draft.accounts()).categories:
         raise DomainValidationError("There's no category of that name.")
+    if "," in category:
+        raise DomainValidationError(
+            f"Nothing can be shown under {category.partition(':')[2].replace(':', ': ')}, because "
+            "its name has a comma. The books keep the category in a tag, which ends at one."
+        )
     today = date.today()
     if has_target(draft.rules(), new_id, month_number(f"{today:%Y-%m}")):
         raise ConflictError(

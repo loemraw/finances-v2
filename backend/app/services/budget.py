@@ -8,10 +8,11 @@ everyday one. A line is a place by itself, or several that belong together.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from itertools import combinations
 from typing import Literal
 
 from ..books import (
@@ -20,6 +21,7 @@ from ..books import (
     MonthlyRule,
     Months,
     Rule,
+    State,
     any_name,
     exactly,
     month_number,
@@ -48,8 +50,13 @@ _EQUITY_RE = re.compile("Equity(:|$)", re.IGNORECASE)  # like hledger's queries
 _NO_MAIN_ASSET = "Choose your main asset first"
 # How many months around a new target hledger is asked about, to see that it reads it as meant.
 _MONTHS_BEFORE, _MONTHS_AFTER = 12, 25
+# How many decimals of an asset count if the books don't say how many it's shown with.
+_DECIMALS = 2
+# Enough to add up the largest targets without rounding.
+_DIGITS = 100
 
 type _Amounts = dict[str, Decimal]  # by asset, without those that come to nothing
+type _Planned = dict[tuple[str, str], list[Decimal]]  # by account and asset, for each month
 
 
 class Places:
@@ -57,6 +64,7 @@ class Places:
 
     def __init__(self, names: Iterable[str], declared: Mapping[str, Tags]) -> None:
         self._accounts = identities(names, declared)
+        self.names = self._accounts.keys()
         self.categories = categories(self._accounts)
         self.everyday = {a.id for a in self._accounts.values() if a.is_everyday}
         self.equity = {name for name in self._accounts if _EQUITY_RE.match(name)}
@@ -80,6 +88,10 @@ class Places:
         """The place itself and all it's in, from the closest one on."""
         category = self.shown_under.get(name)
         return [*and_above(name), *(and_above(category) if category else ())]
+
+    def add_up(self, one: str, other: str) -> bool:
+        """Whether what's meant for one is also counted in the other."""
+        return one in self.around(other) or other in self.around(one)
 
     def title(self, name: str) -> str:
         """What the page calls it."""
@@ -113,6 +125,7 @@ class _Month:
         self._books = books
         self._month = month
         self._assets = books.assets()
+        self._decimals = books.decimals()
         main = main_asset(self._assets)
         if main is None:
             raise ConflictError(_NO_MAIN_ASSET)
@@ -131,16 +144,21 @@ class _Month:
 
         exact = exactly(names.assets)
         self._worth = ["-B", f"--value=then,{main}"]
-        as_table = ["--invert", "-O", "csv", "--layout", "bare", *exact]
-        self._balance = [
-            *("balance", "-N", *as_table, *self._worth),
-            *(f'any:"acct:{self._everyday}"', f"not:acct:{self._everyday}"),
-            f'not:any:"acct:{self._opening}"',
+        as_table = ["-O", "csv", "--layout", "bare", *exact]
+        counted = [
+            *(f'any:"acct:{self._everyday}"', f'not:any:"acct:{self._opening}"'),
             *("-b", self._start, "-e", self._until),
         ]
+        self._balance = [
+            *("balance", "-N", "--invert", *as_table, *self._worth),
+            *(*counted, f"not:acct:{self._everyday}"),
+        ]
+        # The figures are about the other side of the everyday accounts. This has both sides of each
+        # transaction, which come to nothing if it balances within these days.
+        self._remainders = ["balance", "--pivot", "id", *as_table, *self._worth, *counted]
         # `-M` stretches a report to whole months, so the targets are a question of their own.
         self._targets = [
-            *("balance", "--budget", "-M", "-E", *as_table),
+            *("balance", "--budget", "-M", "-E", "--invert", *as_table),
             *("any:acct:^$", "-b", self._start, "-e", self._end),
         ]
 
@@ -191,6 +209,7 @@ class _Month:
                 "left": self._total(_together(said.get("left", ""))),
                 "unexplained": self._total(_together(said.get("unexplained", ""))),
                 "unexplained_query": self._search(unexplained),
+                "not_shown": self._not_shown(said.get("remainders", "")),
                 "lines": [line for _, line in sorted(lines, key=lambda placed: placed[0])],
                 "targetable": sorted(
                     self._places.targetable, key=lambda name: (name.casefold(), name)
@@ -206,6 +225,7 @@ class _Month:
                 "places": [*self._balance, "--flat", f"not:{_EQUITY}"],
                 "left": [*self._balance, "--depth", "0", f"not:{_EQUITY}"],
                 "unexplained": [*self._balance, "--depth", "0", _EQUITY],
+                "remainders": self._remainders,
                 "openings": ["register", f"acct:{self._opening}", *days],
                 "tagged by hand": [
                     *("register", "tag:^everyday$", f"not:acct:{self._everyday}", *days)
@@ -217,6 +237,25 @@ class _Month:
         if not commands:
             return {}
         return dict(zip(commands, self._books.outputs(*commands.values()), strict=True))
+
+    def _not_shown(self, output: str) -> TotalOut | None:
+        """What the everyday accounts changed by without anything on the other side of it.
+
+        Some transactions balance only once their amounts are rounded, such as 1.234 VTI @ 285.37
+        USD for 352.15 USD. That is in every book, and too little to tell.
+        """
+        remainders = _by_account(output)
+        together = remainders.pop("Total:", {})
+        if not (any(map(self._can_tell, remainders.values())) and self._can_tell(together)):
+            return None
+        return self._total(together)
+
+    def _can_tell(self, amounts: _Amounts) -> bool:
+        """Whether there's enough of something to see it."""
+        return any(
+            abs(amount) >= Decimal(1).scaleb(-self._decimals.get(asset, _DECIMALS))
+            for asset, amount in amounts.items()
+        )
 
     def _add_up(
         self, happened: Mapping[str, _Amounts], groups: Sequence[Sequence[str]]
@@ -307,7 +346,7 @@ class _Month:
         """Finds the transactions behind a line in the Transactions search."""
         known = self._places.all | {line}
         whole = {name for name in known if self._places.line_of(name, targets) == line}
-        under = {name for name in self._books.names().accounts if line in _strictly_above(name)}
+        under = {name for name in self._places.names if line in _strictly_above(name)}
         if under and under <= whole:
             pattern = any_name(sorted(whole - under - {line}), above=[line])
         else:
@@ -333,20 +372,13 @@ def set_target(books: Books, body: TargetIn) -> None:
             raise ConflictError(_NO_MAIN_ASSET)
         places = Places(draft.names().accounts, draft.accounts())
         title = places.title(body.id)
-        if body.id in places.everyday:
-            raise DomainValidationError(
-                f"{title} is an everyday account. Money that moves in it is what the budget counts."
-            )
-        if category := places.shown_under.get(body.id):
-            raise ConflictError(
-                f"The budget shows {title} under {places.title(category)}. Set the target there."
-            )
-        if body.id not in places.targetable:
-            raise DomainValidationError("There's no category or account of that name to budget for")
+        rules = draft.rules()
+        # One that's there can always be removed, whatever has become of what it's for.
+        if body.amount is not None or not any(body.id in _accounts_of(rule) for rule in rules):
+            _refuse_unless_targetable(places, body.id)
 
         month = month_number(body.month)
         months = Months(month, month + 1 if body.only_month else None)
-        rules = draft.rules()
         current = _refuse_if_in_the_way(places, rules, body.id, months, body.amount is not None)
         asset = current.asset if current else main
         # In a rule as in the books, what a category gets is positive.
@@ -363,6 +395,76 @@ def set_target(books: Books, body: TargetIn) -> None:
             else f"Set the target for {title} to {body.amount} {asset} {when}"
         )
         _change_and_confirm(draft, places, rules, body.id, months, target)
+
+
+def _refuse_unless_targetable(places: Places, name: str) -> None:
+    title = places.title(name)
+    if name in places.everyday:
+        raise DomainValidationError(
+            f"{title} is an everyday account. Money that moves in it is what the budget counts."
+        )
+    if category := places.shown_under.get(name):
+        raise ConflictError(
+            f"The budget shows {title} under {places.title(category)}. Set the target there."
+        )
+    if name not in places.targetable:
+        raise DomainValidationError("There's no category or account of that name to budget for")
+
+
+def refuse_added_up_targets(after: State, now: State, before: State) -> None:
+    """Refuse an undo if a target it brings back would add up with one that's been set since.
+
+    A target covers other months than it did before the later change, so for the books these are two
+    entries that have nothing to do with each other.
+    """
+    today = month_number(f"{date.today():%Y-%m}")
+
+    def new_ones(*others: State) -> list[tuple[int, str, str]]:
+        # In between, nothing changes.
+        rules = [rule for state in (after, *others) for rule in state.rules]
+        months = {today, *(month for r in rules for month in (r.months.first, r.months.end or 0))}
+        known: Counter[tuple[int, str, str]] = Counter()
+        for other in others:
+            known |= _added_up(other, months, today)
+        return sorted(_added_up(after, months, today) - known)
+
+    # Most of the time there's no need to know how it was before.
+    if not new_ones(now) or not (found := new_ones(now, before)):
+        return
+    places = Places(after.names, after.accounts)
+    _, one, other = found[0]
+    if one == other:
+        reason = f"{places.title(one)} would have two targets in the same months."
+    elif places.shown_under.get(one) == other:
+        reason = f"The budget shows {places.title(one)} under {places.title(other)} now."
+    else:
+        reason = (
+            f"{places.title(one)} and {places.title(other)} would have targets in the same months, "
+            "which add up."
+        )
+    raise ConflictError(f"{reason} Undo the later change first.")
+
+
+def _added_up(state: State, months: Iterable[int], today: int) -> Counter[tuple[int, str, str]]:
+    """The targets that count twice, and the accounts with one that are shown under a category."""
+    places = Places(state.names, state.accounts)
+    found: Counter[tuple[int, str, str]] = Counter()
+    for month in months:
+        names = sorted(
+            name
+            for rule in state.rules
+            if month in rule.months
+            for name in set(_accounts_of(rule))
+            if places.is_place(name)
+        )
+        found.update((month, *pair) for pair in combinations(names, 2) if places.add_up(*pair))
+        if month >= today:
+            found.update(
+                (month, account, category)
+                for account, category in places.shown_under.items()
+                if any(account in and_above(name) for name in names)
+            )
+    return found
 
 
 def has_target(rules: Iterable[Rule], name: str, month: int) -> bool:
@@ -410,8 +512,7 @@ def _refuse_if_in_the_way(
         changing = _changing(rules, name, months)
         for rule in rules:
             for other in _accounts_of(rule):
-                is_around = other in places.around(name) or name in places.around(other)
-                if other == name or not is_around or not places.is_place(other):
+                if other == name or not places.is_place(other) or not places.add_up(name, other):
                     continue
                 if any(rule.months.overlaps(part) for part in changing):
                     raise ConflictError(
@@ -437,39 +538,53 @@ def _change_and_confirm(
         *("-b", _first_day(first), "-e", _first_day(end)),
     ]
     changing = _changing(rules, name, months)
-    # hledger adds a target to the ones around it.
-    around = {
-        other
-        for rule in rules
-        for other in _accounts_of(rule)
-        if other != name and (other in places.around(name) or name in places.around(other))
-    }
-    before: dict[tuple[str, str], list[Decimal]] = {}
+    before: _Planned = {}
 
     def judge(answers: list[str]) -> None:
-        meant = dict(before)
-        nothing = [Decimal(0)] * (end - first)
-        for asset in {asset for account, asset in before if account == name} | (
-            {target[1]} if target else set()
-        ):
-            wanted = target[0] if target and target[1] == asset else Decimal(0)
-            meant[name, asset] = [
-                wanted if any(month in part for part in changing) else number
-                for month, number in enumerate(meant.get((name, asset), nothing), first)
-            ]
         found = _by_month(answers[0])
-        for key in meant.keys() | found.keys():
-            is_judged = key[0] not in around and not (around and key[0] == name)
-            if is_judged and found.get(key, nothing) != meant.get(key, nothing):
-                raise DomainValidationError(
-                    f"hledger wouldn't read the target for {places.title(name)} as it's meant, or "
-                    "would change another one. Look in budget.journal, and at `alias`, "
-                    "`apply account` and `decimal-mark` lines."
+        accounts = {name} | {account for account, _ in before.keys() | found.keys()}
+        assets = {asset for _, asset in before.keys() | found.keys()}
+        with localcontext(prec=_DIGITS):
+            for asset in assets | ({target[1]} if target else set()):
+                wanted = target[0] if target and target[1] == asset else Decimal(0)
+                was = zip(
+                    _planned(before, name, asset, end - first),
+                    _planned_inside(before, name, asset, end - first),
+                    strict=True,
                 )
+                more = [
+                    wanted - (number - inside) if any(month in p for p in changing) else Decimal(0)
+                    for month, (number, inside) in enumerate(was, first)
+                ]
+                for account in accounts:
+                    meant = _planned(before, account, asset, end - first)
+                    if account in and_above(name):
+                        meant = [number + extra for number, extra in zip(meant, more, strict=True)]
+                    if _planned(found, account, asset, end - first) != meant:
+                        raise DomainValidationError(
+                            f"hledger wouldn't read the target for {places.title(name)} as it's "
+                            "meant, or would change another one. Look in budget.journal, and at "
+                            "`alias`, `apply account` and `decimal-mark` lines."
+                        )
 
     draft.confirm(question, judge=lambda answers: before.update(_by_month(answers[0])))
     draft.set_monthly(name, months, target)
     draft.confirm(question, judge=judge)
+
+
+def _planned(planned: _Planned, name: str, asset: str, count: int) -> list[Decimal]:
+    """What an account and all under it are meant to come to, in each of so many months.
+
+    hledger lists only accounts with a target of their own, each with what's under it.
+    """
+    return planned.get((name, asset)) or _planned_inside(planned, name, asset, count)
+
+
+def _planned_inside(planned: _Planned, name: str, asset: str, count: int) -> list[Decimal]:
+    """The same without the account's own target."""
+    inside = _topmost(account for account, _ in planned if name in _strictly_above(account))
+    rows = [planned[account, asset] for account in inside if (account, asset) in planned]
+    return [sum(numbers, Decimal(0)) for numbers in zip(*rows, strict=True)] or [Decimal(0)] * count
 
 
 def _accounts_of(rule: Rule) -> tuple[str, ...]:
@@ -499,7 +614,7 @@ def _targets(output: str) -> dict[str, _Amounts]:
     return dict(found)
 
 
-def _by_month(output: str) -> dict[tuple[str, str], list[Decimal]]:
+def _by_month(output: str) -> _Planned:
     """The targets in a budget report, which has them in every second column."""
     return {(name, asset): list(map(Decimal, row[1::2])) for name, asset, *row in rows(output)}
 

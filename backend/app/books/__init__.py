@@ -22,6 +22,7 @@ from .journal import id_in_comment, posted_accounts
 from .names import asset_name
 from .records import Change, Entry
 from .rules import MonthlyRule, Months, OtherRule, Rule, month_number, month_text
+from .state import State
 
 __all__ = [
     "EXACT_PLACES",
@@ -34,6 +35,7 @@ __all__ = [
     "Names",
     "OtherRule",
     "Rule",
+    "State",
     "amounts_of",
     "any_name",
     "asset_name",

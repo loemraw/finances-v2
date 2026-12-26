@@ -354,6 +354,7 @@ class BudgetOut(BaseModel):
     left: TotalOut
     unexplained: TotalOut
     unexplained_query: str
+    not_shown: TotalOut | None
     lines: list[LineOut]
     targetable: list[str]
 

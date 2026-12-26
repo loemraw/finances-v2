@@ -253,6 +253,11 @@ class Block:
         return bool(marks) and (marks[-1] == ",") == (marks.count(marks[-1]) == 1)
 
     @property
+    def has_example(self) -> bool:
+        """Whether a `commodity` directive shows an amount. hledger wants a point or comma in it."""
+        return bool(self._marks)
+
+    @property
     def decimals(self) -> int:
         """How many of them a `commodity` directive's example has."""
         marks = [mark for mark, _ in self._marks]
@@ -278,9 +283,16 @@ def declared(documents: Mapping[str, Document], kind: str) -> dict[str, dict[str
 
 
 def shown_decimals(documents: Mapping[str, Document]) -> dict[str, int]:
-    """How many decimals the `commodity` directives in accounts.journal show of each asset."""
+    """How many decimals the `commodity` directives in accounts.journal show of each asset.
+
+    One without an example, such as `commodity USD`, doesn't say.
+    """
     blocks = documents[ACCOUNTS].blocks if ACCOUNTS in documents else ()
-    return {b.key[1]: b.decimals for b in blocks if b.key and b.key[0] == "commodity"}
+    return {
+        block.key[1]: block.decimals
+        for block in blocks
+        if block.key and block.key[0] == "commodity" and block.has_example
+    }
 
 
 def with_renamed_account(block: Block, old: str, new: str, keep: Collection[str]) -> str:

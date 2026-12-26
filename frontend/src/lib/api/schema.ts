@@ -415,6 +415,7 @@ export interface components {
             lines: components["schemas"]["LineOut"][];
             /** Month */
             month: string;
+            not_shown: components["schemas"]["TotalOut"] | null;
             out: components["schemas"]["TotalOut"];
             /** Targetable */
             targetable: string[];
