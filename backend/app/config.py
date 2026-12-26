@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0-dev"
     # The folder of the journal files. New books start there if it's missing or empty.
     books_dir: Path = Path(".local/dev/books")
+    # What the connections to banks need: their access, encrypted, and what the banks last said.
+    connections_dir: Path = Path(".local/dev/connections")
     fernet_key_file: Path | None = None
 
     # The hledger program behind app.books: a name on the PATH, or a path.

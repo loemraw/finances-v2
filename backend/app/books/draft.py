@@ -11,11 +11,12 @@ from typing import Any
 
 from ..services.errors import ConflictError, DomainValidationError, NotFoundError
 from .accept import Accepted, Workspace, accept
-from .hledger import Names, parse_report, table
+from .hledger import MAIN, Names, parse_report, table
 from .journal import (
     ACCOUNTS,
     Document,
     declared,
+    decode,
     new_id,
     single_transaction,
     transaction_id,
@@ -28,6 +29,8 @@ from .names import account_name, asset_name, tag_value
 from .records import Entry, Snapshot
 
 _PRICES = "prices.journal"
+# What the banks sent, as comments. Only books that a bank fills have it.
+_BANK = "bank.journal"
 _YEAR_FILE_RE = re.compile(r"transactions/\d{4}\.journal")
 # What every account holds, and the accounts that hold nothing.
 _BALANCES = [
@@ -208,14 +211,20 @@ class Draft:
 
     def read(self, file: str) -> str:
         """The text of one of the books' files, such as prices.journal."""
+        if file == _BANK and file not in self._documents:
+            # Undoing the change that started it takes the include away, but keeps later lines.
+            return decode(self._start.files.get(file, b""))
         if file not in self._documents:
             raise DomainValidationError(f"{file} isn't one of the books' files.")
         return self._documents[file].text()
 
     def put(self, file: str, text: str) -> None:
-        """Replace the text of one of the books' files, or start the file of a new year."""
-        if file not in self._documents and not _YEAR_FILE_RE.fullmatch(file):
-            raise DomainValidationError(f"{file} isn't one of the books' files.")
+        """Replace the text of one of the books' files, or start bank.journal or a new year."""
+        if file not in self._documents:
+            if file == _BANK:
+                self._append(MAIN, f"include {file}", blank_line=False)
+            elif not _YEAR_FILE_RE.fullmatch(file):
+                raise DomainValidationError(f"{file} isn't one of the books' files.")
         old = self._documents.get(file)
         new = self._documents[file] = Document(writable(text))
         new.has_mark = new.has_mark or (old is not None and old.has_mark)
