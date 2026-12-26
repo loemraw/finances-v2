@@ -73,6 +73,8 @@ export class FakeBudget {
 	private happened: Happened[] = [];
 	private rules: Rule[] = [];
 	private declared = new Set<string>();
+	/** By month, what everyday accounts changed by that is in none of the figures. */
+	private notShown = new Map<string, Total>();
 
 	constructor(private readonly backend: FakeBackend) {
 		backend.serve([
@@ -95,6 +97,11 @@ export class FakeBudget {
 			this.happened.push({ month, id, amount, asset });
 			if (!id.startsWith('Equity:')) this.declared.add(id);
 		}
+	}
+
+	/** Has something written by hand change everyday accounts in a way that no figure shows. */
+	leaveOut(month: string, value: string | null, missing: string[] = []): void {
+		this.notShown.set(month, { value, missing });
 	}
 
 	addTarget(id: string, amount: string, from: string, how: Partial<Rule> = {}): void {
@@ -195,6 +202,7 @@ export class FakeBudget {
 				out: this.total(sideOf(false)),
 				left: this.total(counted),
 				unexplained: this.total(unexplained),
+				not_shown: this.notShown.get(month) ?? null,
 				unexplained_query: this.queryOf('Equity:Unexplained changes', month),
 				lines: this.lines(month, counted),
 				targetable: this.targetable

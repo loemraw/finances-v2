@@ -6,6 +6,7 @@ import {
 	expectAmount,
 	findAlert,
 	hrefOf,
+	lineAround,
 	open,
 	pick,
 	press,
@@ -163,6 +164,40 @@ describe('a month', () => {
 		expectFigures('$5,220.00', '−$2,380.00', '$2,840.00');
 		expect(textOutsideTables()).toContain('45.10');
 		expect(linksTo(budget.queryOf('Equity:Unexplained changes', DECEMBER))).toHaveLength(1);
+	});
+
+	it.each([
+		{ what: 'less', value: '-45.10' },
+		{ what: 'more', value: '45.10' }
+	])('says how much is not in its figures, and why that can be: $what', async ({ value }) => {
+		addMonth();
+		budget.leaveOut(DECEMBER, value);
+		await openBudget();
+
+		expectFigures('$5,220.00', '−$2,380.00', '$2,840.00');
+		const said = lineAround(screen.getByText(/by hand/i), '45.10');
+		expectAmount(said.replace(/[−-](?=\$)/g, ''), '$45.10');
+		expect(screen.queryByRole('alert'), 'it is no failure').toBeNull();
+
+		await pick('Previous month');
+		await screen.findByRole('heading', { level: 2, name: 'November 2026' });
+		expect(textOutsideTables(), 'only in the month it is about').not.toMatch(/by hand|45\.10/i);
+	});
+
+	it('says that something is not in its figures also when its price is missing', async () => {
+		addMonth();
+		backend.addAsset('EUR', 'Euro');
+		budget.leaveOut(DECEMBER, null, ['EUR']);
+		await openBudget();
+
+		expect(lineAround(screen.getByText(/by hand/i), 'Euro')).not.toMatch(/null|\$0/);
+	});
+
+	it('says nothing about that in ordinary books', async () => {
+		addMonth();
+		await openBudget();
+
+		expect(textOutsideTables()).not.toMatch(/by hand/i);
 	});
 
 	it('marks a target for one month, and leaves one written by hand alone', async () => {

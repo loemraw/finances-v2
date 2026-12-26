@@ -8,9 +8,11 @@ import {
 	field,
 	findAlert,
 	open,
+	prepare,
 	press,
 	settle,
-	statusText
+	statusText,
+	textOf
 } from '../accounts/testing/harness';
 import {
 	addMonth,
@@ -300,5 +302,74 @@ describe('going to another month', () => {
 		expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('November 2026');
 		expect(listed('Targets', ['Groceries'])).toEqual([]);
 		expect(targets(GROCERIES)).toEqual([null, '-600', null, null]);
+	});
+
+	const REASON = 'The disk is full';
+
+	/** That it is said once why the target wasn't saved, and which one. */
+	async function expectTold(name: string, reason: string): Promise<void> {
+		const alerts = () => screen.queryAllByRole('alert').map(textOf);
+		const said = () => alerts().filter((alert) => alert.includes(reason));
+		await waitFor(() => expect(said(), alerts().join()).toHaveLength(1));
+		await settle();
+		expect(said()).toHaveLength(1);
+		expect(said()[0]!.replace(reason, '')).toContain(name);
+	}
+
+	it.each([
+		{ what: 'a change', opener: 'Change target for Groceries', button: 'Save', reason: REASON },
+		{ what: 'removing', opener: 'Change target for Groceries', button: 'Remove target' },
+		{ what: 'a new one', opener: 'Add a target', button: 'Save', reason: REASON },
+		{
+			what: 'a change without an answer',
+			opener: 'Change target for Groceries',
+			button: 'Save',
+			reason: "Couldn't reach the app"
+		}
+	])(
+		'says there what was not saved, and why: $what',
+		async ({ opener, button, reason = REASON }) => {
+			addMonth();
+			budget.addTarget(GROCERIES, '-500', '2026-10');
+			await openBudget();
+			const isNew = opener === 'Add a target';
+			const form = await openForm(opener, isNew ? opener : FORM);
+			if (isNew) await choose(field('What for', form), 'Clothes');
+			await fillIn(form, '600', 'Only December');
+			const release = backend.hold('PUT', /./);
+			await press(button, form);
+			await waitFor(() => expect(backend.sent).toHaveLength(1));
+
+			await openBudget('/budgets?month=2026-11', 'November 2026');
+			expect(screen.queryByRole('alert')).toBeNull();
+			if (reason === REASON) backend.failNext('PUT', /./, reason);
+			else backend.offline = true;
+			release();
+
+			await expectTold(isNew ? 'Clothes' : 'Groceries', reason);
+			backend.offline = false;
+			expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('November 2026');
+			expect(backend.saved).toEqual([]);
+			expect(statusText()).not.toMatch(/saved|removed|The target for/i);
+		}
+	);
+
+	it('says it there also when the save fails while that month is still loading', async () => {
+		addMonth();
+		await openBudget();
+		const form = await openForm('Set a target for Groceries', FORM);
+		await fillIn(form, '600', 'Only December');
+		const release = backend.hold('PUT', /./);
+		await press('Save', form);
+		await waitFor(() => expect(backend.sent).toHaveLength(1));
+
+		const show = await prepare('/budgets?month=2026-11');
+		backend.failNext('PUT', /./, REASON);
+		release();
+		await settle();
+		await show();
+
+		await screen.findByRole('heading', { level: 2, name: 'November 2026' });
+		await expectTold('Groceries', REASON);
 	});
 });
