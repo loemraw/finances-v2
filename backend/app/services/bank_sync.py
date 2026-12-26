@@ -22,7 +22,7 @@ from ..schemas import (
 )
 from . import simplefin
 from .bank_answers import Answer
-from .bank_books import Choice, Counts, bring_in, find_refused, try_out
+from .bank_books import Choice, Counts, bring_in, find_refused, say_owed, try_out
 from .connections import Connection, Connections, Kept, KeptAccount, Problem
 from .errors import (
     ConflictError,
@@ -31,10 +31,14 @@ from .errors import (
     NotFoundError,
     ServiceUnavailableError,
 )
-from .overview import BanksSaid
+from .overview import OWED_KINDS, BanksSaid, identities
 
 # More than any sum of what a bank says has.
 _DIGITS = 100
+_ASKS_OWED = Problem(
+    message="The bank gives a positive balance here. Its balance waits until you say whether "
+    "that's what you owe."
+)
 
 # What accounts.journal says about each account.
 type TagsOf = Mapping[str, Mapping[str, str]]
@@ -89,6 +93,29 @@ class Banks:
         with self._connections.using(connection_id) as connection:
             return self._sync(books, connection, None, [])
 
+    def say_owed(
+        self, books: Books, connection_id: str, account_id: str, owed: bool
+    ) -> ConnectionOut:
+        """Whether a positive balance is what's owed. The next sync goes by it."""
+        reference = f"{_prefix(connection_id)}{account_id}"
+        with (
+            self._connections.using(connection_id) as connection,
+            books.write("Say what's owed") as draft,
+        ):
+            tags_of = draft.accounts()
+            name = next((n for n, t in tags_of.items() if t.get("synced") == reference), None)
+            if name is None:
+                raise NotFoundError("This account isn't brought in. Load the page again.")
+            account = identities([name], tags_of)[name]
+            if account.kind not in OWED_KINDS:
+                raise DomainValidationError(f"{account.title} is neither a card nor a loan.")
+            say_owed(draft, name, owed)
+            draft.message = (
+                f"{account.title}: a positive balance at the bank is "
+                f"{'' if owed else 'not '}what's owed"
+            )
+            return _shown(connection_id, connection.kept, draft.accounts())
+
     def _claim(self, token: str) -> str:
         address = simplefin.claim_address(token, base_url=self._base_url)
         # The token works once, so nothing that can be known before may fail after.
@@ -130,7 +157,15 @@ class Banks:
             def work(draft: Draft, some: Collection[str] = accounts) -> tuple[Counts, TagsOf]:
                 taken = {reference: accounts[reference] for reference in some}
                 with localcontext(prec=_DIGITS):
-                    counts = bring_in(draft, prefix, taken, starts, since, choices)
+                    counts = bring_in(
+                        draft,
+                        prefix,
+                        taken,
+                        starts,
+                        since,
+                        choices,
+                        is_incomplete=answer.is_incomplete,
+                    )
                 return counts, draft.accounts()
 
             try:
@@ -147,7 +182,7 @@ class Banks:
                     accounts.pop(reference).problem = reason
                 counts, tags_of = books.prepare_and_write("Sync SimpleFIN", work)
             _remember(connection, answer)
-            if answer.problem is None or answer.problem.url is None:
+            if not (answer.is_incomplete and answer.problem and answer.problem.url):
                 connection.kept.synced = datetime.now(UTC)
         _save_after(connection)
         return SyncOut(
@@ -271,14 +306,18 @@ def _remember(connection: Connection, answer: Answer) -> None:
 
 def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
     here = {tags["synced"]: name for name, tags in tags_of.items() if tags.get("synced")}
+    known = identities(here.values(), tags_of)
     accounts = []
     for key, account in kept.accounts.items():
         name = here.get(f"{_prefix(connection_id)}{key}")
-        is_turned = name is not None and "owed" in tags_of[name]
-        balance = None
+        identity = known[name] if name is not None else None
+        owed = identity.owed if identity else None
+        balance, asks_owed = None, False
         if account.balance is not None:
-            quantity = plain(-account.balance if is_turned else account.balance)
+            quantity = plain(-account.balance if owed else account.balance)
             balance = AmountOut(asset=account.asset, quantity=quantity)
+            asks_owed = identity is not None and identity.asks_owed(account.balance)
+        problem = account.problem or (_ASKS_OWED if asks_owed else None)
         accounts.append(
             BankAccountOut(
                 id=key,
@@ -288,7 +327,9 @@ def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
                 balance_date=account.day,
                 holdings=account.holdings,
                 account=name,
-                problem=_problem(account.problem),
+                problem=_problem(problem),
+                owed=owed,
+                asks_owed=asks_owed,
             )
         )
     return ConnectionOut(

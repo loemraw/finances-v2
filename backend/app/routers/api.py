@@ -24,6 +24,7 @@ from ..schemas import (
     HoldingUpdateIn,
     HoldingUpdateOut,
     MainAssetIn,
+    OwedIn,
     RegisterOut,
     ReviewAllIn,
     SyncOut,
@@ -180,6 +181,13 @@ def bring_in_accounts(
     books: OpenBooks, banks: OurBanks, connection_id: str, body: BankAccountsIn
 ) -> SyncOut:
     return banks.bring_in(books, connection_id, body)
+
+
+@router.put("/connections/{connection_id}/accounts/{account_id}", tags=["connections"])
+def say_owed(
+    books: OpenBooks, banks: OurBanks, connection_id: str, account_id: str, body: OwedIn
+) -> ConnectionOut:
+    return banks.say_owed(books, connection_id, account_id, body.owed)
 
 
 @router.post("/connections/{connection_id}/sync", tags=["connections"])

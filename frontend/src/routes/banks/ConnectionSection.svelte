@@ -3,11 +3,11 @@
 	import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 	import { formatRecentMoment } from '$lib/format';
 	import { accountAddress } from '$lib/navigation';
-	import { Button, Notice } from '$lib/ui';
+	import { Button, Notice, SavingNote, SelectField } from '$lib/ui';
 	import type { Account } from '../accounts/data';
 	import BankBalance from './BankBalance.svelte';
 	import BringInForm from './BringInForm.svelte';
-	import { describeSync, tellApart, type Connection } from './data';
+	import { describeSync, owedAnswer, tellApart, type BankAccount, type Connection } from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 	import TokenForm from './TokenForm.svelte';
 
@@ -43,6 +43,11 @@
 	let open = $state<'token' | 'disconnect' | null>(null);
 	let running = $state<'sync' | 'disconnect' | null>(null);
 	let error = $state<string | null>(null);
+	/** The answer to what's owed that was given last, and what came of it. */
+	let said = $state.raw<{ id: string; owed: string; state: 'saving' | 'saved' | null } | null>(
+		null
+	);
+	let owedError = $state.raw<{ id: string; reason: string } | null>(null);
 	let section: HTMLElement | undefined = $state();
 	let isGone = false;
 
@@ -66,6 +71,7 @@
 	/** Do one thing at a time. Raises if it fails. */
 	async function run(act: () => Promise<void>) {
 		busy = true;
+		said = said?.state === 'saved' ? null : said;
 		error = null;
 		onstart();
 		try {
@@ -131,6 +137,29 @@
 			}
 		}
 		running = null;
+	}
+
+	async function sayOwed(at: BankAccount, owed: string) {
+		if (busy || owed === '') {
+			return;
+		}
+		said = { id: at.id, owed, state: 'saving' };
+		owedError = null;
+		try {
+			await run(async () => {
+				const changed = await unwrap(
+					api.PUT('/api/connections/{connection_id}/accounts/{account_id}', {
+						params: { path: { connection_id: connection.id, account_id: at.id } },
+						body: { owed: owed === 'yes' }
+					})
+				);
+				await ondone(null, changed);
+			});
+			said = { id: at.id, owed, state: 'saved' };
+		} catch (err) {
+			said = null;
+			owedError = { id: at.id, reason: reasonFor(err) };
+		}
 	}
 
 	function start(what: 'token' | 'disconnect') {
@@ -223,6 +252,8 @@
 		<ul class="ui-rows">
 			{#each here as account (account.at.id)}
 				{@const { at } = account}
+				{@const answer = owedAnswer(at)}
+				{@const saying = said?.id === at.id && said.state === 'saving' ? said.owed : null}
 				<li class="ui-rows__item">
 					<div class="ui-rows__line">
 						<a class="ui-inline-link" href={accountAddress(at.account ?? '')}>
@@ -232,6 +263,25 @@
 					</div>
 					{#if at.problem}
 						<ProblemNotice problem={at.problem} />
+					{/if}
+					{#if answer !== null || saying !== null}
+						<div class="ui-form">
+							<SelectField
+								label="Is this what you owe?"
+								options={[
+									...(answer === '' ? [{ value: '', label: 'Choose…' }] : []),
+									{ value: 'yes', label: 'Yes' },
+									{ value: 'no', label: 'No' }
+								]}
+								disabled={(busy && saying === null) || isStale}
+								error={owedError?.id === at.id ? owedError.reason : undefined}
+								bind:value={() => saying ?? answer ?? '', (owed) => void sayOwed(at, owed)}
+							/>
+							<SavingNote saving={saying !== null} />
+							{#if said?.id === at.id && said.state === 'saved'}
+								<p role="status">Saved.</p>
+							{/if}
+						</div>
 					{/if}
 				</li>
 			{/each}
