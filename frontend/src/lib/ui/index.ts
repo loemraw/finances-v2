@@ -5,6 +5,7 @@
 export { default as AppShell } from './AppShell.svelte';
 export { default as Button } from './Button.svelte';
 export { default as CheckboxField } from './CheckboxField.svelte';
+export { default as CodeBlock } from './CodeBlock.svelte';
 export { default as Figure } from './Figure.svelte';
 export { default as KeyValueList, type KeyValueItem } from './KeyValueList.svelte';
 export { default as LinkButton } from './LinkButton.svelte';

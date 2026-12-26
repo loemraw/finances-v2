@@ -563,6 +563,10 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	.ui-kv-list__figure {
+		white-space: nowrap;
+	}
+
 	/* =========================================================================
 	 * Fields
 	 * ========================================================================= */
@@ -594,6 +598,13 @@
 		border-radius: var(--field-radius);
 		font-size: var(--field-font-size);
 		line-height: var(--leading-tight);
+	}
+
+	/* Lines from the books, where an amount belongs next to its account. */
+	textarea.ui-field__control--mono {
+		overflow-x: auto;
+		overflow-wrap: normal;
+		white-space: pre;
 	}
 
 	.ui-field__control--mono {
@@ -818,6 +829,13 @@
 		border: var(--border-thin) solid currentcolor;
 		font-size: var(--text-xs);
 		white-space: nowrap;
+	}
+
+	/* Takes no room, so that no row changes its height for it. */
+	.ui-table__tag--over {
+		position: absolute;
+		z-index: 1;
+		background-color: var(--table-bg);
 	}
 
 	.ui-table__comment {
@@ -1083,6 +1101,12 @@
 			grid-template-columns: minmax(10rem, var(--kv-term-width)) minmax(0, 1fr);
 			gap: var(--space-4);
 			align-items: baseline;
+		}
+
+		.ui-kv-list__figure {
+			display: inline-block;
+			min-width: 16ch;
+			text-align: right;
 		}
 
 		.ui-page-back a {
@@ -1392,12 +1416,10 @@
 		gap: var(--space-4);
 	}
 
-	/* Next to a field, which wraps its text as well. */
 	.ui-code.ui-compare__now {
-		overflow-wrap: anywhere;
-		white-space: pre-wrap;
+		--code-bg: var(--table-group-bg);
+
 		padding: var(--space-2) var(--space-3);
-		background-color: var(--table-group-bg);
 		border: var(--border-thin) solid var(--table-border-color);
 	}
 
@@ -1430,7 +1452,18 @@
 	}
 
 	/* Lines that mark places in each other. They scroll sideways instead of wrapping. */
+	/*
+	 * A rule at the right edge says that there's more to scroll to. The first layer moves with the
+	 * text, so it covers the rule at its end.
+	 */
 	.ui-code {
+		--code-bg: var(--notice-bg);
+
+		background:
+			linear-gradient(var(--code-bg), var(--code-bg)) right / var(--border-strong) 100% no-repeat
+				local,
+			linear-gradient(currentcolor, currentcolor) right / var(--border-strong) 100% no-repeat
+				var(--code-bg);
 		min-width: 0;
 		margin: 0;
 		overflow-x: auto;
@@ -1544,6 +1577,22 @@
 	}
 
 	/* It can come at any time, so it stays in view wherever the page is scrolled to. */
+	/* Under the list, and at the bottom of the window as long as that goes on below it. */
+	.ui-said {
+		position: sticky;
+		z-index: 2;
+		bottom: var(--space-2);
+	}
+
+	.ui-said > * {
+		margin-top: var(--space-3);
+	}
+
+	/* What gets the focus isn't under it. */
+	html:has(.ui-said > *) {
+		scroll-padding-bottom: 5rem;
+	}
+
 	.ui-unsaved {
 		position: sticky;
 		z-index: 2;

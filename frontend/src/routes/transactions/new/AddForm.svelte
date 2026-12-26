@@ -1,8 +1,10 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { navigating } from '$app/state';
 	import { api, unwrap } from '$lib/api/client';
 	import { NUMBER_MESSAGE, parseAmount, today } from '$lib/input';
 	import { goOn } from '$lib/moves';
+	import { searchAddress, transactionSearch } from '$lib/navigation';
 	import {
 		Button,
 		focusFirstInvalid,
@@ -10,18 +12,12 @@
 		Reason,
 		SavingNote,
 		SelectField,
+		startOn,
 		TextField
 	} from '$lib/ui';
 	import type { Account } from '../../accounts/data';
-	import {
-		describeOutcome,
-		groupCategories,
-		nameOf,
-		readFailure,
-		titleOf,
-		type Names
-	} from '../data';
-	import { refreshAfter } from '../shown';
+	import { groupCategories, nameOf, outcomeOf, readFailure, titleOf, type Names } from '../data';
+	import { comeBackWith, refreshAfter, type Outcome } from '../shown';
 	import { tellFailure } from '../unsaved.svelte';
 
 	interface Props {
@@ -30,10 +26,15 @@
 		names: Names;
 		/** The accounts that aren't archived. */
 		active: Account[];
+		/** The address of the list. */
+		back: string;
 	}
 
-	let { main, names, active }: Props = $props();
+	let { main, names, active, back }: Props = $props();
 
+	/** Trying again could add it twice, so this doesn't say to. */
+	const UNCLEAR =
+		"The app didn't answer, so it isn't clear whether this was saved. Look for it before you add it again.";
 	const CHOOSE = { value: '', label: 'Choose…' };
 
 	const accounts = $derived(active.map(({ id }) => ({ value: id, label: nameOf(id, names) })));
@@ -53,6 +54,8 @@
 		{}
 	);
 	let error = $state<string | null>(null);
+	/** The search for one that may have been added. */
+	let doubtful = $state<string | null>(null);
 	let saving = $state(false);
 	let form: HTMLFormElement | undefined = $state();
 	let isGone = false;
@@ -107,7 +110,8 @@
 			return;
 		}
 		saving = true;
-		error = null;
+		error = doubtful = null;
+		const search = transactionSearch({ date, payee: payee.trim() });
 		const title = titleOf({ payee: payee.trim(), date });
 		try {
 			await unwrap(
@@ -124,20 +128,34 @@
 			);
 		} catch (err) {
 			const failure = readFailure(err);
-			tellFailure(isGone, { title, done: 'added' }, failure, (reason) => (error = reason));
 			if (failure.isUnclear) {
-				void refreshAfter(describeOutcome(failure));
+				failure.reason = UNCLEAR;
+				void refreshAfter(outcomeOf(failure));
 			}
+			tellFailure(isGone, { title, done: 'added' }, failure, ({ reason }) => {
+				error = reason;
+				doubtful = failure.isUnclear ? search : null;
+			});
 			saving = false;
 			return;
 		}
 		// For someone who has gone to the list already.
-		void refreshAfter(`${title} is added.`);
+		const outcome: Outcome = { text: `Added ${title}`, isSaved: true, search };
+		void refreshAfter(outcome);
 		// Still saving until the next page opens, so another click cannot add it again.
 		if (!isGone) {
-			await goOn('/transactions');
+			await leave(outcome);
 		}
 	}
+
+	async function leave(outcome: Outcome | null) {
+		if (!navigating.to) {
+			comeBackWith(outcome);
+		}
+		await goOn(back);
+	}
+
+	onMount(() => startOn(form?.querySelector('input')));
 
 	onDestroy(() => {
 		isGone = true;
@@ -181,11 +199,19 @@
 	</div>
 	<TextField label="Note" qualifier="optional" maxlength={500} bind:value={note} />
 	{#if error}
-		<Notice tone="error"><Reason reason={error} /></Notice>
+		<Notice tone="error">
+			<Reason reason={error} />
+			{#if doubtful}
+				<!-- Next to this page, which keeps what was typed. -->
+				<p>
+					<a class="ui-inline-link" href={searchAddress(doubtful)} target="_blank">Look for it</a>
+				</p>
+			{/if}
+		</Notice>
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary">Add</Button>
-		<Button disabled={saving} onclick={() => goOn('/transactions')}>Cancel</Button>
+		<Button disabled={saving} onclick={() => leave(null)}>Cancel</Button>
 		<SavingNote {saving} />
 	</div>
 </form>

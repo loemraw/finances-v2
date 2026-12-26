@@ -2,6 +2,8 @@
 	export interface KeyValueItem {
 		term: string;
 		value: string;
+		/** An amount before the value. Those of a list end below each other. */
+		figure?: string;
 		mono?: boolean;
 	}
 </script>
@@ -26,6 +28,8 @@
 				data-ui="kv-value"
 				data-mono={item.mono ? 'true' : undefined}
 			>
+				{#if item.figure}<span class="ui-kv-list__figure" data-ui="kv-figure">{item.figure}</span
+					>{/if}
 				{item.value}
 			</dd>
 		</div>
