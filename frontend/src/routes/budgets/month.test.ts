@@ -121,7 +121,7 @@ describe('a month', () => {
 		expectAmount(words('Food'), '−$480.25');
 		expect(words('Food')).toMatch(/119\.75 left/);
 		const targets = textOf(table('Targets'));
-		for (const part of ['Snacks', 'Restaurants']) expect(targets).toContain(part);
+		for (const part of ['Food itself', 'Snacks', 'Restaurants']) expect(targets).toContain(part);
 		for (const amount of ['−$10.25', '−$300.00', '−$170.00']) expectAmount(targets, amount);
 
 		expectAmount(words('Home: Mortgage'), '−$1,550.00');

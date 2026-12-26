@@ -41,12 +41,12 @@ export async function openBudget(path = '/budgets', month = 'December 2026'): Pr
 
 export const table = (name: 'Targets' | 'Everything else') => screen.getByRole('table', { name });
 
-/** The row of a line, which starts with its name. */
+/** The row of a line, which starts with its name. "Food itself" is a part of Food. */
 export function line(name: string): HTMLElement {
 	const rows = screen
 		.getAllByRole('row')
 		.filter(
-			(row) => textOf(row).startsWith(name) && !/^[:\w]/.test(textOf(row).slice(name.length))
+			(row) => textOf(row).startsWith(name) && !/^([:\w]| itself)/.test(textOf(row).slice(name.length))
 		);
 	expect(rows, `the row of ${name}`).toHaveLength(1);
 	return rows[0]!;
