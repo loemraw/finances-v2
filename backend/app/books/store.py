@@ -69,7 +69,8 @@ class Store:
     @property
     def is_unused(self) -> bool:
         """Whether the folder is empty, or was left behind by a creation that didn't get far."""
-        names = {path.name for path in self.folder.iterdir()} - {UNFINISHED}
+        # macOS puts a .DS_Store in every folder that someone looks at.
+        names = {path.name for path in self.folder.iterdir()} - {UNFINISHED, ".DS_Store"}
         return not names or (
             names == {".git"} and self._private.is_dir() and not self.has_pending_write
         )
@@ -220,7 +221,7 @@ class Store:
                 self._publish(start, commit, details.parent, scratch)
             else:
                 with suppress(GitError, OSError):
-                    self.git.update_index(head, None, scratch)
+                    self.git.update_index(head, scratch)
         self._clear_pending()
 
     def _publish(self, start: str, commit: str, parent: str | None, scratch: Path) -> str:
@@ -239,7 +240,7 @@ class Store:
                 self.git.advance(commit, head)
         # The commit counts by now, so nothing may fail any more. The next one fills the index too.
         with suppress(GitError, OSError):
-            self.git.update_index(commit, parent, scratch)
+            self.git.update_index(commit, scratch)
         return commit
 
     def _replace_files(self, before: Snapshot, after: Snapshot, scratch: Path) -> None:

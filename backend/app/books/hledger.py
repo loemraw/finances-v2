@@ -7,7 +7,6 @@ import io
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 from collections import Counter
@@ -29,6 +28,15 @@ _BREAK = "=== next ==="
 _EXACT_PLACES = 18
 _PRICE_LINE_RE = re.compile(
     r'P (\S+) (?:"([^"]*)"|(\S+)) [^"\w]*[\d.,\s]*(?:"([^"]*)"|([^\s\d.,"+-]+))[-\d.,\s]*'
+)
+
+# A quote groups words at the start of a term or right after a prefix like `desc:`. Elsewhere it's
+# an ordinary character, and an apostrophe between two letters is one inside single quotes too.
+_QUERY_TERM_RE = re.compile(
+    r"""(?P<prefix>(?:[a-z]+:)*+)
+        (?: "(?P<double>[^"]*)" | '(?P<single>(?:[^']|(?<=\w)'(?=\w))*+)' | (?P<open>["']) )?
+        (?P<rest>\S*)""",
+    re.VERBOSE,
 )
 
 
@@ -89,7 +97,7 @@ class Hledger:
         return frozenset(files)
 
     def check(self, folder: Path) -> list[Transaction]:
-        """Every transaction of the books, in reading order. Raises if hledger refuses them."""
+        """Every transaction of the books, by date. Raises if hledger refuses them."""
         return _transactions(json.loads(self._run_all(folder, _CHECK, _LIST)), folder)
 
     def check_some(self, folder: Path, ids: Set[str]) -> tuple[list[Transaction], Counter[str]]:
@@ -105,6 +113,31 @@ class Hledger:
         listed, end = json.JSONDecoder().raw_decode(output)
         values = Counter(value.lower() for value in output[end:].split("\n") if value)
         return _transactions(listed, folder), values
+
+    def undeclared(self, folder: Path) -> set[tuple[str, ...]]:
+        """The accounts and assets that are used without a declaration, as in `Block.key`.
+
+        The rules of a budget count as well, and prices.
+        """
+        output = self.run(
+            folder,
+            # What's wrong with the books is for `check` to say.
+            "--ignore-assertions",
+            # Rules count once they've made a transaction.
+            "--auto",
+            "--forecast=1970..2100",
+            "run",
+            *("--", "accounts", "--undeclared", "--directives"),
+            # As directives, these would come out wrong when a symbol has a digit in it.
+            *("--", "commodities", "--undeclared"),
+        )
+        account = "account "
+        return {
+            ("account", line.removeprefix(account))
+            if line.startswith(account)
+            else ("commodity", line)
+            for line in output.splitlines()
+        }
 
     def _run_all(self, folder: Path, *commands: Sequence[str], also: str = "") -> str:
         """Several commands in one process, which reads the files only once."""
@@ -204,14 +237,13 @@ def exact_name(name: str) -> str:
 
 def query_terms(text: str) -> list[str]:
     """Search text from a person, as arguments for a report."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=False)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    lexer.escape = ""  # a backslash belongs to the regular expression it's in
-    try:
-        terms = [term for term in lexer if term]
-    except ValueError as exc:
-        raise DomainValidationError("That search has a quote that isn't closed.") from exc
+    terms = []
+    for found in _QUERY_TERM_RE.finditer(text):
+        if found["open"]:
+            raise DomainValidationError("That search has a quote that isn't closed.")
+        words = found["double"] or found["single"] or ""
+        if term := found["prefix"] + words + found["rest"]:
+            terms.append(term)
     if any(term[0] in "-@" for term in terms):
         raise DomainValidationError(
             "A search can't contain options: no word may start with - or @."

@@ -15,7 +15,6 @@ from .journal import (
     ACCOUNTS,
     Document,
     declared,
-    encode,
     new_id,
     single_transaction,
     transaction_id,
@@ -171,7 +170,9 @@ class Draft:
         """Replace the text of one of the books' files, or start the file of a new year."""
         if file not in self._documents and not _YEAR_FILE_RE.fullmatch(file):
             raise DomainValidationError(f"{file} isn't one of the books' files.")
-        self._documents[file] = Document(writable(text))
+        old = self._documents.get(file)
+        new = self._documents[file] = Document(writable(text))
+        new.has_mark = new.has_mark or (old is not None and old.has_mark)
         self._changed.add(file)
         self._declared.clear()
 
@@ -239,8 +240,8 @@ class Draft:
         for name in self._changed:
             document = self._documents[name]
             # Left as it was, it isn't written, and so doesn't need a line break at its end.
-            if name not in files or encode(document.text()) != files[name]:
-                files[name] = encode(document.saved())
+            if name not in files or document.content() != files[name]:
+                files[name] = document.saved()
         return files
 
     def _run(self, *args: str) -> str:

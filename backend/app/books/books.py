@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from sys import getsizeof
 from threading import Lock
 from typing import Any
 
@@ -24,7 +25,7 @@ from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
 from .records import Change, Entry, Snapshot
 from .store import Store
-from .undo import undo
+from .undo import added_declarations, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -34,8 +35,10 @@ include transactions/*.journal
 """
 _FIRST_MESSAGE = "New books"
 _ATTEMPTS = 5
-_KEPT_REPORTS = 200
 _PROCESSES = 4
+# In bytes. A list of every transaction can take 2 kB for each.
+_MOST_KEPT = 16 * 2**20
+_MOST_KEPT_OF_ONE = 2 * 2**20
 
 type _Question = tuple[str | tuple[str, ...], ...]
 
@@ -49,6 +52,16 @@ class _Seen:
     problem: str
 
 
+@dataclass
+class _Outputs:
+    """What hledger said about these files on this day, by what it was asked."""
+
+    files: Snapshot
+    day: date  # part of what a report with "this month" depends on
+    texts: dict[_Question, list[str]] = field(default_factory=dict)
+    size: int = 0
+
+
 class Books:
     def __init__(self, store: Store, hledger: Hledger) -> None:
         """Use `create` or `open` instead."""
@@ -56,7 +69,7 @@ class Books:
         self._hledger = hledger
         self._seen: _Seen | None = None
         self._last_accepted: Accepted | None = None
-        self._outputs: tuple[Snapshot, date, dict[_Question, list[str]]] = ({}, date.min, {})
+        self._outputs = _Outputs({}, date.min)
         self._asking: dict[_Question, Lock] = {}
 
     @classmethod
@@ -184,8 +197,15 @@ class Books:
             before, after = git.files(commit.parent), git.files(commit.id)
             files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
+                workspace = Workspace(scratch, self._hledger)
                 try:
-                    result = accept(files, Workspace(scratch, self._hledger), start)
+                    added = added_declarations(before, after)
+                    if added and start.files != after:
+                        # What a later change uses as well has to stay declared.
+                        workspace.show(files)
+                        if keep := added & workspace.undeclared():
+                            files = undo(before, after, start.files, start.documents, keep)
+                    result = accept(files, workspace, start)
                 except DomainValidationError as exc:
                     raise ConflictError(
                         f"The books wouldn't be right any more without this change: {exc}"
@@ -279,20 +299,25 @@ class Books:
         self._notice_changes()
         # Two pages may want the same report at once. The second one gets what the first one asked.
         with self._asking.setdefault(question, Lock()), self._store.reading() as files:
-            today = date.today()  # part of what a report with "this month" depends on
-            seen_files, day, outputs = self._outputs
-            if seen_files != files or day != today or len(outputs) >= _KEPT_REPORTS:
-                outputs = {}
-                self._outputs = (files, today, outputs)
+            today = date.today()
+            kept = self._outputs
+            if kept.files != files or kept.day != today:
+                kept = self._outputs = _Outputs(files, today)
                 self._asking = {}
-            if question in outputs:
-                return outputs[question]
+            if question in kept.texts:
+                return kept.texts[question]
             output = ask()
+            size = sum(map(getsizeof, (*output, *question)))
+            if size > _MOST_KEPT_OF_ONE:
+                return output
             seen = self._seen
             # Someone may have saved a file while hledger was reading. And of files that aren't
             # accepted, there's no telling what else they include.
             if seen and seen.accepted and seen.files == files == self._store.files():
-                outputs[question] = output
+                if kept.size + size > _MOST_KEPT:
+                    kept = self._outputs = _Outputs(files, today)
+                kept.texts[question] = output
+                kept.size += size
             return output
 
     def _position(self, ids: Sequence[str], change_id: str) -> int:
