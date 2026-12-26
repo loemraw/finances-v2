@@ -14,7 +14,12 @@ export class AccountChoice {
 	owed = $state<'' | 'yes' | 'no'>('');
 	errors = $state<{ account?: string; owed?: string }>({});
 
-	constructor(at: BankAccount, banks: string[]) {
+	constructor(
+		at: BankAccount,
+		banks: string[],
+		/** The bank says what's owed always the same way, so nobody has to. */
+		private readonly saysOwed: boolean
+	) {
 		this.at = at;
 		const bank = withoutMarks(at.bank, /[:;,]/g);
 		const known = banks.find((name) => name.toLowerCase() === bank.toLowerCase()) ?? bank;
@@ -25,7 +30,9 @@ export class AccountChoice {
 		// Many banks end it with the account's last digits.
 		const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
 		this.draft.name = start ?? name;
-		this.draft.last4 = last4 ?? '';
+		this.draft.bankLast4 = at.last4;
+		this.draft.last4 = at.last4 ?? last4 ?? '';
+		this.draft.kind = at.kind ?? '';
 		if (this.draft.bank === NEW_BANK) {
 			this.draft.newBank = known;
 		} else {
@@ -35,6 +42,9 @@ export class AccountChoice {
 
 	/** Whether to ask if its balance is what's owed. */
 	asksOwed(accounts: Account[]): boolean {
+		if (this.saysOwed) {
+			return false;
+		}
 		const kind =
 			this.way === 'new'
 				? this.draft.kind

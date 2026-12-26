@@ -7,8 +7,17 @@ export type BankAccount = Schemas['BankAccountOut'];
 export type Problem = Schemas['ProblemOut'];
 export type SyncResult = Schemas['SyncOut'];
 
+/** What something that was done led to. */
+export interface Result {
+	/** The connection it's about, or null if it's about the page. */
+	at: string | null;
+	text: string;
+	failed?: boolean;
+}
+
 export interface Banks {
 	connections: Connection[];
+	plaid: Schemas['PlaidOut'];
 	/** Every account in the books. */
 	accounts: Account[];
 	/** The banks that accounts are at already. */
@@ -21,19 +30,23 @@ export type BanksPage = { problem: string | null } & (
 
 export async function loadBanksPage(fetch?: Fetch): Promise<BanksPage> {
 	try {
-		const [{ connections }, { accounts }, { banks, problem }] = await Promise.all([
+		const [{ connections, plaid }, { accounts }, { banks, problem }] = await Promise.all([
 			unwrap(api.GET('/api/connections', { fetch })),
 			loadAccounts(fetch),
 			loadBook(fetch)
 		]);
-		return { state: 'ready', problem, connections, accounts, banks };
+		return { state: 'ready', problem, connections, plaid, accounts, banks };
 	} catch (err) {
 		return { state: 'failed', problem: await loadProblem(fetch), reason: reasonFor(err) };
 	}
 }
 
-/** What a sync did, "1 new transaction, 3 balances". */
-export function describeSync({ added, moves, balances }: SyncResult): string {
+/** What a sync did, "1 new transaction, 3 balances". Null if the connection says why it didn't. */
+export function describeSync(before: Connection, synced: SyncResult): string | null {
+	if (synced.connection.synced === before.synced) {
+		return null;
+	}
+	const { added, moves, balances } = synced;
 	const parts = [
 		[added, 'new transaction'],
 		[moves, 'move'],
@@ -44,6 +57,17 @@ export function describeSync({ added, moves, balances }: SyncResult): string {
 		.map(([count, what]) => `${count} ${what}${count === 1 ? '' : 's'}`)
 		.join(', ');
 	return text || 'Nothing new';
+}
+
+/** What came of someone's visit to Plaid's page. */
+export function describeVisit(before: Connection | undefined, now: Connection): string {
+	if (before) {
+		return before.problem?.needs_login
+			? `${now.name} works again.`
+			: `The accounts at ${now.name} are up to date.`;
+	}
+	const isLeft = now.accounts.some((at) => at.account === null);
+	return `${now.name} is connected.${isLeft ? ' Choose what to bring in.' : ''}`;
 }
 
 interface Named {

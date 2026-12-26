@@ -28,9 +28,6 @@
 
 	async function use(event: SubmitEvent) {
 		event.preventDefault();
-		if (busy || connecting) {
-			return;
-		}
 		error = null;
 		missing = token.trim() ? undefined : 'Paste the setup token';
 		if (missing) {

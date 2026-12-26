@@ -13,20 +13,22 @@
 	interface Props {
 		/** The accounts at the bank that are left out. */
 		left: BankAccount[];
-		/** The accounts in the books that no bank keeps. */
+		/** The accounts in the books that no bank lists. */
 		free: Account[];
 		banks: string[];
+		/** The bank says itself what's owed. */
+		saysOwed: boolean;
 		busy: boolean;
 		/** Raises if it's refused, and then everything stays as it was chosen. */
 		onbring: (body: Schemas['BankAccountsIn']) => Promise<void>;
 	}
 
-	let { left, free, banks, busy, onbring }: Props = $props();
+	let { left, free, banks, saysOwed, busy, onbring }: Props = $props();
 
 	const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
 
 	// The page makes a new form when other accounts are left out.
-	const choices = untrack(() => left.map((account) => new AccountChoice(account, banks)));
+	const choices = untrack(() => left.map((account) => new AccountChoice(account, banks, saysOwed)));
 	let since = $state(dayOf(new Date(Date.now() - NINETY_DAYS)));
 	let sinceError = $state<string | undefined>();
 	let error = $state<string | null>(null);
@@ -109,7 +111,7 @@
 							<ProblemNotice problem={at.problem} />
 						{/if}
 						{#if choice.way === 'new'}
-							<AccountFields {draft} asksLast4={false} />
+							<AccountFields {draft} />
 						{:else if choice.way === 'here'}
 							<SelectField
 								label="Which account?"
