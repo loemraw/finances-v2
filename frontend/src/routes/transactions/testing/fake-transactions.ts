@@ -57,6 +57,7 @@ interface Stored {
 /** What hledger says about a search with a date that isn't one. */
 export const BAD_DATE = 'hledger: Error: This query is invalid: date:nonsense. Expected a date.';
 /** What hledger says about a text that doesn't add up. */
+export const NO_MOVE = "This isn't a move that a sync made out of two transactions.";
 export const UNBALANCED = 'This transaction is unbalanced.';
 /** What is said when something else needs a look than what the list showed. */
 export const LIST_CHANGED = 'What there is to review changed since you opened it.';
@@ -149,6 +150,8 @@ export class FakeTransactions {
 	private declared = new Set<string>();
 	/** Everything there was to review in some list. Its version is its place here. */
 	private versions: string[] = [];
+	/** The two transactions behind each move that a sync recognized. */
+	private halves = new Map<string, [string, string]>();
 	private lastId = 0;
 
 	constructor(private readonly backend: FakeBackend) {
@@ -157,6 +160,7 @@ export class FakeTransactions {
 			['GET', /^\/api\/categories$/, () => ({ status: 200, body: this.categories() })],
 			['POST', /^\/api\/transactions$/, (_, body) => this.create(body)],
 			['POST', /^\/api\/transactions\/review$/, (_, body) => this.markAll(body)],
+			['POST', /^\/api\/transactions\/([^/]+)\/apart$/, (_, body, id) => this.takeApart(id, body)],
 			['PATCH', /^\/api\/transactions\/([^/]+)$/, (_, body, id) => this.change(id, body)],
 			['GET', /^\/api\/entries\/([^/]+)$/, (_, __, id) => this.entry(id)],
 			['PUT', /^\/api\/entries\/([^/]+)$/, (_, body, id) => this.replace(id, body)],
@@ -171,6 +175,13 @@ export class FakeTransactions {
 		const id = `t${++this.lastId}`;
 		this.stored.push({ id, text: '' });
 		this.edit(id, entry);
+		return id;
+	}
+
+	/** Adds a move that a sync made out of two transactions. */
+	addRecognized(move: string, halves: [string, string]): string {
+		const id = this.add(move);
+		this.halves.set(id, halves);
 		return id;
 	}
 
@@ -365,7 +376,22 @@ export class FakeTransactions {
 
 	private entry(id: string): Answer | null {
 		if (!this.has(id)) return null;
-		return { status: 200, body: { id, text: this.textOf(id), file: '2026.journal', line: 12 } };
+		const place = { file: '2026.journal', line: 12 };
+		const recognized_move = this.halves.has(id);
+		return { status: 200, body: { id, text: this.textOf(id), ...place, recognized_move } };
+	}
+
+	private takeApart(id: string, body: Body): Answer {
+		only(body, []);
+		this.find(id);
+		const halves = this.halves.get(id);
+		if (!halves) throw new Refusal(409, NO_MOVE);
+		return this.backend.write(`Take apart ${this.get(id).payee}`, () => {
+			this.halves.delete(id);
+			this.edit(id, halves[0]);
+			this.add(halves[1]);
+			return { status: 204 };
+		});
 	}
 
 	private replace(id: string, body: Body): Answer {
