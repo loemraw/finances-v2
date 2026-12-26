@@ -315,7 +315,9 @@ class _Month:
         return self._search(pattern)
 
     def _search(self, accounts: str) -> str:
-        days = month_text(self._month) if self._is_over else f"{self._start}..tomorrow"
+        # What `tomorrow` means would depend on when and where the search is used. In a month to
+        # come this range ends before it starts, so hledger finds nothing.
+        days = month_text(self._month) if self._is_over else f"{self._start}..{self._until}"
         everyday = (
             "any:tag:^everyday$" if self._is_tag_exact else f"any:{_in_quotes(self._everyday)}"
         )
