@@ -28,7 +28,7 @@ def generate_schema(output_path: Path) -> None:
                 "import json; "
                 "from app.config import Settings; "
                 "from app.main import create_app; "
-                "app = create_app(Settings(database_url='sqlite:///:memory:')); "
+                "app = create_app(Settings()); "
                 "print(json.dumps(app.openapi(), sort_keys=True))"
             ),
         ],

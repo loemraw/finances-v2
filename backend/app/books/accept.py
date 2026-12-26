@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -51,6 +51,9 @@ class Workspace:
 
     def run(self, *args: str) -> str:
         return self._hledger.run(self._folder, *args)
+
+    def outputs(self, commands: Sequence[Sequence[str]], also: str) -> list[str]:
+        return self._hledger.outputs(self._folder, commands, also)
 
     def included_files(self) -> frozenset[str]:
         return self._hledger.included_files(self._folder)

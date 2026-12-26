@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from ..services.errors import (
@@ -18,7 +20,8 @@ from .accept import Accepted, Workspace, accept
 from .draft import Draft, find_entry
 from .git import Commit
 from .hledger import MAIN, Hledger, parse_report
-from .journal import Document, decode
+from .journal import ACCOUNTS, Document, declared, decode
+from .names import account_name
 from .records import Change, Entry, Snapshot
 from .store import Store
 from .undo import undo
@@ -32,6 +35,9 @@ include transactions/*.journal
 _FIRST_MESSAGE = "New books"
 _ATTEMPTS = 5
 _KEPT_REPORTS = 200
+_PROCESSES = 4
+
+type _Question = tuple[str | tuple[str, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -50,11 +56,15 @@ class Books:
         self._hledger = hledger
         self._seen: _Seen | None = None
         self._last_accepted: Accepted | None = None
-        self._outputs: tuple[Snapshot, date, dict[tuple[str, ...], str]] = ({}, date.min, {})
+        self._outputs: tuple[Snapshot, date, dict[_Question, list[str]]] = ({}, date.min, {})
+        self._asking: dict[_Question, Lock] = {}
 
     @classmethod
-    def create(cls, folder: Path, *, hledger: str) -> Books:
-        """Start new, empty books in a folder that doesn't exist yet or is empty."""
+    def create(cls, folder: Path, *, hledger: str, accounts: Sequence[str] = ()) -> Books:
+        """Start new, empty books in a folder that doesn't exist yet or is empty.
+
+        `accounts` are declared from the start, so no undo can remove them.
+        """
         program = Hledger(hledger)
         if folder.exists() and not folder.is_dir():
             raise ConflictError("There's already a file where the books should go.")
@@ -74,7 +84,7 @@ class Books:
             store.folder.chmod(0o700)
             files = {
                 MAIN: _MAIN_TEXT,
-                "accounts.journal": b"",
+                ACCOUNTS: "".join(f"account {account_name(name)}\n" for name in accounts).encode(),
                 "prices.journal": b"",
                 "budget.journal": b"",
                 f"transactions/{date.today().year}.journal": b"",
@@ -97,6 +107,10 @@ class Books:
 
     # Reading
 
+    @property
+    def hledger_version(self) -> str:
+        return self._hledger.version
+
     def report(self, *args: str) -> Any:
         """What `hledger ARGS -O json` says about the files as they are now.
 
@@ -108,17 +122,31 @@ class Books:
         """The lines of `hledger ARGS` that aren't empty."""
         return [line for line in self._output(*args).splitlines() if line.strip()]
 
-    def entry(self, entry_id: str) -> Entry:
+    def outputs(self, *commands: Sequence[str], also: str = "") -> list[str]:
+        """What each of several commands says about the same state of the books.
+
+        A few of them run at once, and each run reads the files only once, so this is much faster
+        than one after the other. `also` is journal text to read as if it were in the books.
+        """
+        return list(
+            self._answer((*map(tuple, commands), also), lambda: self._run_some(commands, also))
+        )
+
+    def problem(self) -> str | None:
+        """hledger's message, if a change made by hand doesn't pass its check."""
         self._notice_changes()
-        with self._store.reading() as files:
-            seen = self._seen
-            accepted = seen.accepted if seen and seen.files == files else None
-            documents = (
-                accepted.documents
-                if accepted
-                else {name: Document(decode(content)) for name, content in files.items()}
-            )
-            return find_entry(documents, entry_id)[2]
+        return (self._seen.problem if self._seen else "") or None
+
+    def entry(self, entry_id: str) -> Entry:
+        return find_entry(self._documents(), entry_id)[2]
+
+    def accounts(self) -> dict[str, dict[str, str]]:
+        """The accounts declared in accounts.journal, with their tags."""
+        return declared(self._documents(), "account")
+
+    def assets(self) -> dict[str, dict[str, str]]:
+        """The assets declared in accounts.journal, with their tags."""
+        return declared(self._documents(), "commodity")
 
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""
@@ -226,23 +254,45 @@ class Books:
 
     # Details
 
-    def _output(self, *args: str) -> str:
-        """hledger's answer, from before if nothing has changed since then."""
+    def _documents(self) -> dict[str, Document]:
         self._notice_changes()
         with self._store.reading() as files:
+            seen = self._seen
+            if seen and seen.accepted and seen.files == files:
+                return seen.accepted.documents
+            return {name: Document(decode(content)) for name, content in files.items()}
+
+    def _output(self, *args: str) -> str:
+        [output] = self._answer(args, lambda: [self._hledger.run(self._store.folder, *args)])
+        return output
+
+    def _run_some(self, commands: Sequence[Sequence[str]], also: str) -> list[str]:
+        count = min(_PROCESSES, len(commands))
+        with ThreadPoolExecutor(count) as pool:
+            folder = self._store.folder
+            shares = [commands[start::count] for start in range(count)]
+            answers = list(pool.map(lambda s: self._hledger.outputs(folder, s, also), shares))
+        return [answers[index % count][index // count] for index in range(len(commands))]
+
+    def _answer(self, question: _Question, ask: Callable[[], list[str]]) -> list[str]:
+        """hledger's answer, from before if nothing has changed since then."""
+        self._notice_changes()
+        # Two pages may want the same report at once. The second one gets what the first one asked.
+        with self._asking.setdefault(question, Lock()), self._store.reading() as files:
             today = date.today()  # part of what a report with "this month" depends on
             seen_files, day, outputs = self._outputs
             if seen_files != files or day != today or len(outputs) >= _KEPT_REPORTS:
                 outputs = {}
                 self._outputs = (files, today, outputs)
-            if args in outputs:
-                return outputs[args]
-            output = self._hledger.run(self._store.folder, *args)
+                self._asking = {}
+            if question in outputs:
+                return outputs[question]
+            output = ask()
             seen = self._seen
             # Someone may have saved a file while hledger was reading. And of files that aren't
             # accepted, there's no telling what else they include.
             if seen and seen.accepted and seen.files == files == self._store.files():
-                outputs[args] = output
+                outputs[question] = output
             return output
 
     def _position(self, ids: Sequence[str], change_id: str) -> int:

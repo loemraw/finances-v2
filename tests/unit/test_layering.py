@@ -21,7 +21,6 @@ FRONTEND_SRC = ROOT / "frontend" / "src"
 
 PYTHON_SUPPRESSION_DIRS = (
     ROOT / "backend" / "app",
-    ROOT / "backend" / "migrations",
     ROOT / "dev",
     ROOT / "scripts",
     ROOT / "tests" / "unit",
@@ -88,26 +87,12 @@ def test_backend_module_boundaries() -> None:
         parts = rel.parts
         imports = _iter_python_imports(py_file)
 
-        if parts[0] == "models":
-            for lineno, mod in imports:
-                if any(bad in mod for bad in ("services", "routers", "fastapi")):
-                    violations.append(
-                        f"{py_file.relative_to(ROOT)}:{lineno} imports '{mod}'. "
-                        "Fix: models must stay pure ORM definitions without service/router imports."
-                    )
-        elif parts[0] == "services":
+        if parts[0] == "services":
             for lineno, mod in imports:
                 if any(bad in mod for bad in ("routers", "fastapi")):
                     violations.append(
                         f"{py_file.relative_to(ROOT)}:{lineno} imports '{mod}'. "
                         "Fix: keep FastAPI HTTP concerns in app/routers/ and raise domain errors in app/services/."
-                    )
-        elif parts[0] == "routers":
-            for lineno, mod in imports:
-                if ".models" in mod or mod.startswith("app.models"):
-                    violations.append(
-                        f"{py_file.relative_to(ROOT)}:{lineno} imports '{mod}'. "
-                        "Fix: routers must delegate queries and mutations to app/services/ instead of importing ORM models."
                     )
 
     assert violations == [], "Backend module boundary violations:\n" + "\n".join(
@@ -116,7 +101,7 @@ def test_backend_module_boundaries() -> None:
 
 
 def find_books_import_violations(rel: str, package: str, source: str) -> list[str]:
-    """Imports in app.books that tie the engine to the web framework or the database."""
+    """Imports in app.books that tie the engine to the web framework."""
     violations: list[str] = []
     for node in ast.walk(ast.parse(source, filename=rel)):
         if isinstance(node, ast.Import):
@@ -131,14 +116,14 @@ def find_books_import_violations(rel: str, package: str, source: str) -> list[st
         violations += [
             f"{rel}:{node.lineno} imports '{name}'. "
             "Fix: app.books works on files, hledger and git only. "
-            "Keep HTTP in app/routers/ and the database in app/models/ and app/services/."
+            "Keep HTTP in app/routers/."
             for name in names
-            if f"{name}.".startswith(("fastapi.", "sqlalchemy.", "app.models."))
+            if f"{name}.".startswith("fastapi.")
         ]
     return violations
 
 
-def test_books_engine_stays_free_of_web_and_database() -> None:
+def test_books_engine_stays_free_of_web() -> None:
     files = [*APP_DIR.glob("books.py"), *sorted(APP_DIR.glob("books/**/*.py"))]
     assert files, "app.books is missing, so this checks nothing. Fix: update the path."
 
@@ -157,12 +142,6 @@ def test_books_engine_stays_free_of_web_and_database() -> None:
     [
         "import fastapi\n",
         "from fastapi.responses import Response\n",
-        "import sqlalchemy.orm as orm\n",
-        "from sqlalchemy import select\n",
-        "from app.models import Account\n",
-        "from app import models\n",
-        "from .. import models\n",
-        "from ..models.account import Account\n",
         "def f():\n    from fastapi import Request\n",
     ],
 )
@@ -350,8 +329,7 @@ def test_no_unapproved_skipped_or_focused_tests() -> None:
 def test_guardrail_scans_cover_expected_files() -> None:
     scanned = {_rel(p) for p in _python_files(PYTHON_SUPPRESSION_DIRS)}
     assert {
-        "backend/app/ledger.py",
-        "backend/migrations/versions/0001_initial_schema.py",
+        "backend/app/books/books.py",
         "dev/stack",
         "dev/fakes/plaid.py",
         "scripts/gen-api-client",

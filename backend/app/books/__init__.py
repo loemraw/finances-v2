@@ -2,8 +2,21 @@
 
 from .books import Books
 from .draft import Draft
-from .hledger import quantity, query_terms
+from .hledger import amount_of, exact_name, exactly, priced, quantity, query_terms, table
 from .names import asset_name
 from .records import Change, Entry
 
-__all__ = ["Books", "Change", "Draft", "Entry", "asset_name", "quantity", "query_terms"]
+__all__ = [
+    "Books",
+    "Change",
+    "Draft",
+    "Entry",
+    "amount_of",
+    "asset_name",
+    "exact_name",
+    "exactly",
+    "priced",
+    "quantity",
+    "query_terms",
+    "table",
+]

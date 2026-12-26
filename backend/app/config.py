@@ -12,7 +12,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore")
 
     app_version: str = "0.1.0-dev"
-    database_url: str = "sqlite:///./.local/dev/app.db"
+    # The folder of the journal files. New books start there if it's missing or empty.
+    books_dir: Path = Path(".local/dev/books")
     fernet_key_file: Path | None = None
 
     # The hledger program behind app.books: a name on the PATH, or a path.

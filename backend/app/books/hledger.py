@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -9,7 +11,7 @@ import shlex
 import shutil
 import subprocess
 from collections import Counter
-from collections.abc import Mapping, Set
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +24,12 @@ _TIMEOUT_SECONDS = 120
 _CHECK = ["check", "commodities", "accounts"]
 _LIST = ["print", "-O", "json"]
 _LIST_IDS = ["tags", "^id$", "--values", "--parsed"]
+# Stands between the output of two commands. No line of a report is just this.
+_BREAK = "=== next ==="
+_EXACT_PLACES = 18
+_PRICE_LINE_RE = re.compile(
+    r'P (\S+) (?:"([^"]*)"|(\S+)) [^"\w]*[\d.,\s]*(?:"([^"]*)"|([^\s\d.,"+-]+))[-\d.,\s]*'
+)
 
 
 @dataclass(frozen=True)
@@ -45,18 +53,28 @@ class Hledger:
             )
         self._program = os.path.abspath(found)
         version = self._run("--version").stdout.strip()
-        if not re.match(r"hledger 2\b", version):
+        found_version = re.match(r"hledger (2\b[\d.]*)", version)
+        if not found_version:
             raise ServiceUnavailableError(f"The books need hledger 2, and this is: {version}")
+        self.version = found_version[1]
 
-    def run(self, folder: Path, *args: str) -> str:
+    def run(self, folder: Path, *args: str, also: str = "") -> str:
+        """What hledger says about the books, and about the journal text in `also` with them."""
         if any("\0" in arg for arg in args):
             raise DomainValidationError("Text for hledger can't contain a null character.")
         # -n: the person's own hledger config must not change what a report says.
-        result = self._run("-n", "-f", str(folder / MAIN), *args)
+        files = ["-f", str(folder / MAIN), *(["-f", "-"] if also else [])]
+        result = self._run("-n", *files, *args, also=also)
         if result.returncode:
             message = result.stderr.strip().removeprefix("hledger: ").removeprefix("Error: ")
             raise DomainValidationError(without_folder(message, folder))
         return result.stdout
+
+    def outputs(self, folder: Path, commands: Sequence[Sequence[str]], also: str) -> list[str]:
+        """What each of several commands says, from one process that reads the files once."""
+        steps = [part for command in commands for part in (command, ["echo", _BREAK])]
+        output = self._run_all(folder, *steps, also=also)
+        return output.split(f"{_BREAK}\n")[: len(commands)]
 
     def included_files(self, folder: Path) -> frozenset[str]:
         """The files the books consist of. This runs none of the commands a file may name."""
@@ -88,18 +106,19 @@ class Hledger:
         values = Counter(value.lower() for value in output[end:].split("\n") if value)
         return _transactions(listed, folder), values
 
-    def _run_all(self, folder: Path, *commands: list[str]) -> str:
+    def _run_all(self, folder: Path, *commands: Sequence[str], also: str = "") -> str:
         """Several commands in one process, which reads the files only once."""
-        return self.run(folder, "run", *(part for command in commands for part in ("--", *command)))
+        parts = [part for command in commands for part in ("--", *command)]
+        return self.run(folder, "run", *parts, also=also)
 
-    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def _run(self, *args: str, also: str = "") -> subprocess.CompletedProcess[str]:
         kept = ("PATH", "HOME", "TMPDIR", "TZ")
         env = {name: os.environ[name] for name in kept if name in os.environ}
         env = {"PATH": os.defpath, **env, "LC_ALL": "C.UTF-8"}
         try:
             return subprocess.run(
                 [self._program, *args],
-                stdin=subprocess.DEVNULL,
+                input=also,
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
@@ -151,6 +170,36 @@ def _decimal(number: Mapping[str, Any]) -> Decimal:
 def quantity(amount: Mapping[str, Any]) -> Decimal:
     """The exact quantity of an amount in a JSON report."""
     return _decimal(amount["aquantity"])
+
+
+def table(output: str) -> list[dict[str, str]]:
+    """The rows of a report made with `-O csv`, by the names of its columns."""
+    return list(csv.DictReader(io.StringIO(output, newline="")))
+
+
+def amount_of(text: str) -> Decimal:
+    """The number of an amount in a CSV report made with `exactly`, such as 1.50 USD."""
+    return Decimal(text.partition(" ")[0])
+
+
+def priced(output: str) -> list[tuple[str, str, str]]:
+    """What `hledger prices` lists: for each price its day, the asset, and what it's given in."""
+    found = map(_PRICE_LINE_RE.fullmatch, output.splitlines())
+    return [(m[1], m[2] or m[3], m[4] or m[5]) for m in found if m]
+
+
+def exactly(symbols: Iterable[str]) -> list[str]:
+    """Options that keep a CSV report from rounding amounts of these assets to how they're shown.
+
+    18 decimals are what a token on a blockchain has. hledger rounds anything smaller.
+    """
+    number = f"1.{'0' * _EXACT_PLACES}"
+    return [part for symbol in symbols for part in ("-c", f'{number} "{symbol}"')]
+
+
+def exact_name(name: str) -> str:
+    """A pattern for a query that only this account or asset fits, capitals aside."""
+    return f"^{re.sub(r'([][\\^$.|?*+(){}])', r'\\\1', name)}$"
 
 
 def query_terms(text: str) -> list[str]:

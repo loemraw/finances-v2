@@ -9,8 +9,8 @@ step() {
 }
 
 step "Backend lint & formatting (ruff)"
-uv run --project backend ruff check backend/app backend/migrations dev tests/unit tests/acceptance
-uv run --project backend ruff format --check backend/app backend/migrations dev tests/unit tests/acceptance
+uv run --project backend ruff check backend/app dev tests/unit tests/acceptance
+uv run --project backend ruff format --check backend/app dev tests/unit tests/acceptance
 
 step "Backend strict typecheck (mypy)"
 uv run --project backend mypy --config-file backend/pyproject.toml backend/app
@@ -30,7 +30,7 @@ step "Frontend production SPA build"
 npm --prefix frontend run build
 
 step "Backend & architecture unit tests"
-PYTHONPATH="$ROOT:$ROOT/backend" uv run --project backend pytest -q tests/unit
+PYTHONPATH="$ROOT:$ROOT/backend" uv run --project backend pytest -q -n auto tests/unit
 
 step "Black-box acceptance tests (real isolated stack)"
 PYTHONPATH="$ROOT:$ROOT/backend" uv run --project backend pytest -q tests/acceptance
