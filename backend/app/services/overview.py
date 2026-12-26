@@ -184,8 +184,6 @@ class _Reports:
         for found in read_unmoved(self._said["unmoved"]):
             holding = found.account, found.asset
             self._quantities[found.account].setdefault(found.asset, Decimal(0))
-            if self.main is not None:
-                self._values.setdefault(holding, Decimal(0))
             self.last_moved[holding] = max(found.day, self.last_moved.get(holding, ""))
 
         ones = self.amounts("prices")
@@ -267,6 +265,8 @@ class _Reports:
         holdings = []
         for asset in sorted(quantities, key=self._by_name):
             value = self._values.get((identity.id, asset))
+            if self.main is not None and not quantities[asset]:
+                value = Decimal(0)  # nothing of it is worth nothing, also without a price
             holdings.append(
                 HoldingOut(
                     asset=asset,

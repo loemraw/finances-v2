@@ -1197,14 +1197,6 @@
 }
 
 @layer patterns {
-	.ui-surface {
-		background-color: var(--surface-bg);
-		color: var(--surface-ink);
-		border: var(--border-thin) solid var(--surface-border-color);
-		border-radius: var(--surface-radius);
-		padding: var(--surface-padding);
-	}
-
 	.ui-stack {
 		display: flex;
 		flex-direction: column;
@@ -1389,6 +1381,11 @@
 		background-color: var(--notice-bg);
 		color: var(--notice-ink);
 		border: var(--border-thin) solid var(--color-ink);
+	}
+
+	/* A bank or account can have a name of two letters. */
+	.ui-page-back a {
+		min-width: var(--layout-touch-min);
 	}
 
 	.ui-inline-link {
