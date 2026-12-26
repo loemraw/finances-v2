@@ -35,7 +35,7 @@ export function clearUnsaved(): void {
 export function tellFailure(
 	isGone: boolean,
 	{ title, done }: Attempt,
-	{ reason, isUnclear }: Failure,
+	{ reason, isUnclear }: Pick<Failure, 'reason' | 'isUnclear'>,
 	showHere: (reason: string) => void
 ): void {
 	if (isGone || navigating.to) {
