@@ -130,6 +130,10 @@ def test_each_kind_of_transaction(app: App, books: Folder) -> None:
     {CHECKING}  -10 USD
     {CHECKING}  -20 USD
 
+{day(-9)} ! Sort out  ; id:sorted
+    {HOME}  5 USD
+    {GROCERIES}
+
 {day(0)} * Today  ; id:today
     {FOOD}  1 USD
     {CHECKING}
@@ -148,11 +152,11 @@ def test_each_kind_of_transaction(app: App, books: Folder) -> None:
 
     everything = {t["id"]: t for t in page["transactions"]}
     assert ids(page) == [
-        *("rent", "today", "split", "twice", "tiny", "purses", "abroad", "shares"),
-        *("buy", "fee", "move", "refund", "pay", "opening"),
+        *("rent", "today", "split", "sorted", "twice", "tiny", "purses"),
+        *("abroad", "shares", "buy", "fee", "move", "refund", "pay", "opening"),
     ]
     assert page["next"] is None
-    assert (page["to_review"], page["to_review_found"]) == (3, 3)
+    assert (page["to_review"], page["to_review_found"]) == (4, 4)
 
     assert {
         t["id"]: (t["kind"], amounts(t["change"]), sorted(t["accounts"]))
@@ -161,6 +165,7 @@ def test_each_kind_of_transaction(app: App, books: Folder) -> None:
         "rent": ("spending", {"USD": Decimal(-900)}, [CHECKING]),
         "today": ("spending", {"USD": Decimal(-1)}, [CHECKING]),
         "split": ("spending", {"USD": Decimal(-50)}, [CHECKING]),
+        "sorted": ("other", {}, []),  # touches no own account
         "twice": ("spending", {"USD": Decimal(-30)}, [CHECKING]),
         "tiny": ("income", {"ETH": Decimal("0.123456789012345678")}, [WALLET]),
         "purses": (
@@ -183,6 +188,7 @@ def test_each_kind_of_transaction(app: App, books: Folder) -> None:
     assert {i: found for i, found in categories.items() if found != [FOOD]} == {
         "rent": [HOME],
         "split": [GROCERIES, HOME],
+        "sorted": [GROCERIES, HOME],
         "tiny": [SALARY],
         "shares": [],
         "buy": [],
@@ -195,6 +201,7 @@ def test_each_kind_of_transaction(app: App, books: Folder) -> None:
     reviews = {i: t["review"] for i, t in everything.items()}
     assert {i: mark for i, mark in reviews.items() if mark != "reviewed"} == {
         "rent": "to_review",
+        "sorted": "to_review",
         "abroad": "to_review",
         "refund": "to_review",
         "twice": None,
@@ -217,6 +224,7 @@ def test_each_kind_of_transaction(app: App, books: Folder) -> None:
         part(CHECKING, "-10"),
         part(CHECKING, "-20"),
     ]
+    assert parts(everything["sorted"]) == [part(HOME, "5"), part(GROCERIES, "-5")]
     assert parts(everything["buy"]) == [
         (BROKERAGE, "VTI", Decimal("0.8191"), ("USD", Decimal(300)), None),
         part(CHECKING, "-300"),
@@ -269,13 +277,13 @@ def through_the_pages(
 
 
 def many(books: Folder, *, mark: str = "*") -> list[str]:
-    """130 transactions, three a day, so that pages end in the middle of one. Returns
-    their ids, newest first."""
+    """130 transactions, three a day, so that pages end in the middle of one. Every
+    fifth only moves an amount between categories. Returns their ids, newest first."""
     books.fill(
         accounts=ACCOUNTS,
         entries="\n\n".join(
             f"{books.day(-60 + n // 3)} {mark} Shop {n}  ; id:e{n}\n"
-            f"    {FOOD}  {n + 1} USD\n    {CHECKING}"
+            f"    {FOOD}  {n + 1} USD\n    {CHECKING if n % 5 else HOME}"
             for n in range(130)
         ),
     )
@@ -286,7 +294,8 @@ def test_pages_have_every_transaction_once(app: App, books: Folder) -> None:
     expected = many(books)
 
     assert through_the_pages(app, None) == [expected[:100], expected[100:]]
-    # 65 fits exactly twice, and leaves no empty page.
+    # 65 fits exactly twice, and leaves no empty page. With each size, some page ends
+    # with one that touches no own account, and with 7 some also start with one.
     for limit in (7, 65):
         pages = through_the_pages(app, limit)
         assert len(pages) == (19 if limit == 7 else 2)
@@ -300,6 +309,9 @@ def test_pages_have_every_transaction_once(app: App, books: Folder) -> None:
         ["e49", "e39", "e29", "e19"],
         ["e9"],
     ]
+    # By the category of those that touch no own account.
+    pages = through_the_pages(app, 10, q="home")
+    assert pages == [expected[4:50:5], expected[54:100:5], expected[104::5]]
 
 
 def test_pages_while_transactions_are_added_and_reviewed(
@@ -317,8 +329,9 @@ def test_pages_while_transactions_are_added_and_reviewed(
             body |= {"account": CHECKING, "category": FOOD}
             app.send("POST", "/api/transactions", body)
 
+    # Each page ends with one that touches no own account.
     # Those above what's already shown don't move anything below it.
-    pages = through_the_pages(app, 31, between=add)
+    pages = through_the_pages(app, 30, between=add)
     assert [i for page in pages for i in page] == expected
 
     def review(page: int, last: str) -> None:
@@ -327,7 +340,7 @@ def test_pages_while_transactions_are_added_and_reviewed(
             body = {"expected": app.text(last), "review": "reviewed"}
             app.send("PATCH", f"/api/transactions/{last}", body)
 
-    pages = through_the_pages(app, 31, between=review, q="status:!")
+    pages = through_the_pages(app, 30, between=review, q="status:!")
     assert [i for page in pages for i in page] == expected
     assert app.transactions(q="status:!")["to_review"] == 128
 

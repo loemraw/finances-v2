@@ -16,7 +16,7 @@ FOOD = "Expenses:Food"
 GROCERIES = "Expenses:Food:Groceries"
 
 
-TO_REVIEW = {"milk", "mcdonalds", "next"}
+TO_REVIEW = {"milk", "mcdonalds", "sorted", "next"}
 
 
 def start(books: Folder) -> list[str]:
@@ -32,6 +32,7 @@ account {BROKERAGE}  ; kind:investments, bank:Vanguard
 account {CARD}  ; kind:credit_card, bank:Chase, everyday:
 account {FOOD}
 account {GROCERIES}
+account Expenses:Gifts
 account Expenses:Seafood
 account Income:Salary
 account Equity:Start
@@ -85,6 +86,10 @@ account Equity:Start
     {SAVINGS}  50 USD
     {CHECKING}
 
+{books.day(-140)} ! Sort out  ; id:sorted
+    Expenses:Gifts  6 USD
+    {FOOD}
+
 {books.day(1)} ! Whole Foods  ; id:next
     {GROCERIES}  70 USD
     {CARD}
@@ -98,7 +103,9 @@ def found(app: App, q: str) -> list[str]:
     page: dict[str, Any] = app.transactions(q=q)
     ids = [t["id"] for t in page["transactions"]]
     assert page["next"] is None
-    assert page["to_review"] == 3, "it counts all of them, whatever was searched"
+    assert page["to_review"] == len(TO_REVIEW), (
+        "it counts all of them, whatever was searched"
+    )
     assert page["to_review_found"] == len(TO_REVIEW & set(ids)), q
     return ids
 
@@ -117,6 +124,7 @@ def test_plain_words(app: App, books: Folder) -> None:
         ("weekly", ["weekly"], {"whole"}),  # note
         ("savings", ["savings"], {"move"}),  # account
         ("salary", ["salary"], {"salary"}),  # category
+        ("gifts", ["gifts"], {"sorted"}),  # touches no own account
         # Part of a word, in the payee or in a category.
         ("food", ["food"], everything - {"opening", "salary", "move"}),
         ("mcdonald", ["mcdonald"], {"mcdonalds", "hardware"}),
@@ -169,7 +177,7 @@ def test_hledgers_own_terms(app: App, books: Folder) -> None:
         (f'acct:"^{SAVINGS}$"', [f"acct:^{SAVINGS}$"], {"move"}),
         (
             *(f"acct:^{FOOD}$", [f"acct:^{FOOD}$"]),
-            {"milk", "mcdonalds", "salt", "cafe"},
+            {"milk", "mcdonalds", "salt", "cafe", "sorted"},
         ),
         # About whole transactions, not about each of their lines.
         ("not:acct:food", ["not:acct:food"], {"opening", "buy", "salary", "move"}),
