@@ -26,9 +26,10 @@ from ..schemas import (
     BookOut,
     HoldingOut,
     Kind,
+    ProblemOut,
     TotalOut,
 )
-from .connections import KeptAccount
+from .connections import KeptAccount, Problem
 from .errors import DomainValidationError, NotFoundError
 from .unmoved import read_unmoved, unmoved_command
 
@@ -46,8 +47,22 @@ _PRICE_PLACES = 40
 NO_ACCOUNT = "There's no such account. It may have been renamed."
 
 Tags = Mapping[str, str]
-# What the banks last said about each account they keep, by what its `synced:` tag says.
-BanksSaid = Mapping[str, KeptAccount]
+
+
+@dataclass(frozen=True)
+class BankSaid:
+    """What a bank last said about an account, and what's wrong with the connection to it."""
+
+    account: KeptAccount
+    problem: Problem | None
+
+
+# By what the `synced:` tag of each account says.
+BanksSaid = Mapping[str, BankSaid]
+ASKS_OWED = Problem(
+    message="The bank gives a positive balance here. Its balance waits until you say whether "
+    "that's what you owe."
+)
 OWED_KINDS = (Kind.CREDIT_CARD, Kind.LOAN)
 
 
@@ -80,14 +95,23 @@ class Identity:
         return "everyday" in self.tags
 
     @property
+    def is_unopened(self) -> bool:
+        """Whether its opening balance is still to come, from the first sync that works."""
+        return "unopened" in self.tags
+
+    @property
     def owed(self) -> bool | None:
         """Whether its bank gives what's owed as a positive number. None if nobody has said."""
         said = self.tags.get("owed")
         return None if said is None or self.kind not in OWED_KINDS else said != "no"
 
-    def asks_owed(self, balance: Decimal) -> bool:
+    def asks_owed(self, balance: Decimal | None) -> bool:
         """Whether someone has to say so before the bank's balance means anything."""
-        return self.kind in OWED_KINDS and self.owed is None and balance > 0
+        return self.kind in OWED_KINDS and self.owed is None and balance is not None and balance > 0
+
+    def problem_at(self, said: KeptAccount) -> Problem | None:
+        """What keeps it from being as its bank has it."""
+        return said.problem or (ASKS_OWED if self.asks_owed(said.balance) else None)
 
     @property
     def closed(self) -> str | None:
@@ -183,7 +207,7 @@ def foresee[T](draft: Draft, answer: Callable[[Overview], T], said: BanksSaid) -
     return lambda: found[0]
 
 
-def _bank_says(accounts: Mapping[str, Tags], said: BanksSaid) -> dict[str, KeptAccount]:
+def _bank_says(accounts: Mapping[str, Tags], said: BanksSaid) -> dict[str, BankSaid]:
     """What its bank says about each account, by the account's own tag, not one from above it."""
     return {
         name: said[tags["synced"]] for name, tags in accounts.items() if tags.get("synced") in said
@@ -258,12 +282,12 @@ class _Questions:
     """What to ask hledger about these assets, as of today."""
 
     def __init__(
-        self, symbols: Sequence[str], main: str | None, bank_says: Mapping[str, KeptAccount]
+        self, symbols: Sequence[str], main: str | None, bank_says: Mapping[str, BankSaid]
     ) -> None:
         self.symbols = symbols
         self.main = main
         self.bank_says = bank_says
-        self.bank_days = {account.day for account in bank_says.values() if account.day}
+        self.bank_days = {said.account.day for said in bank_says.values() if said.account.day}
         today = date.today()
         tomorrow = str(today + timedelta(days=1))
         until = ["-e", tomorrow]
@@ -395,11 +419,22 @@ class _Reports:
             total=self.total(holdings),
             holdings=holdings,
             bank_says=self._bank_balance(identity),
+            bank_problem=self._bank_problem(identity),
         )
+
+    def _bank_problem(self, identity: Identity) -> ProblemOut | None:
+        said = self._bank_says.get(identity.id)
+        if said is None:
+            return None
+        problem = identity.problem_at(said.account)
+        if problem is None and identity.is_unopened:
+            problem = said.problem  # nothing else says why there's nothing in it
+        return shown_problem(problem)
 
     def _bank_balance(self, identity: Identity) -> BankSaysOut | None:
         """What the bank says an account has, with its sign as in the books."""
-        said = self._bank_says.get(identity.id)
+        known = self._bank_says.get(identity.id)
+        said = known.account if known else None
         if said is None or said.balance is None or said.day is None:
             return None
         balance = -said.balance if identity.owed else said.balance
@@ -411,6 +446,7 @@ class _Reports:
             balance=AmountOut(asset=asset, quantity=plain(balance)),
             date=said.day,
             differs=identity.is_everyday
+            and not identity.is_unopened
             and not identity.asks_owed(said.balance)
             and all(quantities.get(asset, 0) != balance for quantities in had),
         )
@@ -443,6 +479,10 @@ class _Reports:
             for asset in sorted(shares, key=self._by_name)
         ]
         return sorted(totals, key=lambda t: (t.value is None, -Decimal(t.value or 0)))
+
+
+def shown_problem(problem: Problem | None) -> ProblemOut | None:
+    return ProblemOut(message=problem.message, url=problem.url) if problem else None
 
 
 def _rounded(number: Decimal) -> Decimal:

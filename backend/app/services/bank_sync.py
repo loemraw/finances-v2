@@ -17,7 +17,6 @@ from ..schemas import (
     BankAccountsIn,
     ConnectionOut,
     ConnectionsOut,
-    ProblemOut,
     SyncOut,
 )
 from . import simplefin
@@ -31,14 +30,10 @@ from .errors import (
     NotFoundError,
     ServiceUnavailableError,
 )
-from .overview import OWED_KINDS, BanksSaid, identities
+from .overview import OWED_KINDS, BankSaid, BanksSaid, identities, shown_problem
 
 # More than any sum of what a bank says has.
 _DIGITS = 100
-_ASKS_OWED = Problem(
-    message="The bank gives a positive balance here. Its balance waits until you say whether "
-    "that's what you owe."
-)
 
 # What accounts.journal says about each account.
 type TagsOf = Mapping[str, Mapping[str, str]]
@@ -54,9 +49,10 @@ class Banks:
     def said(self) -> BanksSaid:
         """What the banks last said about each account, by what its `synced:` tag says."""
         return {
-            f"{_prefix(connection_id)}{account_id}": account
+            f"{_prefix(connection_id)}{account_id}": BankSaid(account, kept.problem)
             for connection_id in self._connections.ids()
-            for account_id, account in self._connections.kept(connection_id).accounts.items()
+            for kept in [self._connections.kept(connection_id)]
+            for account_id, account in kept.accounts.items()
         }
 
     def list(self, books: Books) -> ConnectionsOut:
@@ -213,7 +209,7 @@ class Banks:
         kept_by = {
             tags["synced"]: name
             for name, tags in books.accounts().items()
-            if (known := said.get(tags.get("synced", ""))) and known.is_listed
+            if (known := said.get(tags.get("synced", ""))) and known.account.is_listed
         }
         for item in asked:
             if name := kept_by.get(f"{_prefix(connection_id)}{item.id}"):
@@ -317,7 +313,7 @@ def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
             quantity = plain(-account.balance if owed else account.balance)
             balance = AmountOut(asset=account.asset, quantity=quantity)
             asks_owed = identity is not None and identity.asks_owed(account.balance)
-        problem = account.problem or (_ASKS_OWED if asks_owed else None)
+        problem = identity.problem_at(account) if identity else account.problem
         accounts.append(
             BankAccountOut(
                 id=key,
@@ -327,7 +323,7 @@ def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
                 balance_date=account.day,
                 holdings=account.holdings,
                 account=name,
-                problem=_problem(problem),
+                problem=shown_problem(problem),
                 owed=owed,
                 asks_owed=asks_owed,
             )
@@ -337,10 +333,6 @@ def _shown(connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
         provider="simplefin",
         name=kept.name,
         synced=kept.synced,
-        problem=_problem(kept.problem),
+        problem=shown_problem(kept.problem),
         accounts=accounts,
     )
-
-
-def _problem(problem: Problem | None) -> ProblemOut | None:
-    return ProblemOut(message=problem.message, url=problem.url) if problem else None
