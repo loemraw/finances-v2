@@ -1,7 +1,9 @@
 /** The books most tests start from, and how to find and do things on the transactions pages. */
 
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { expect } from 'vitest';
+import { textIn, typeOver } from '$lib/ui/testing/editor';
 import {
 	address,
 	backend,
@@ -171,11 +173,23 @@ export async function fillInCategory(name: string, direction: Direction) {
 	return form!;
 }
 
-/** Opens a transaction, and returns the field with its text once it is there. */
-export async function openText(who: string, id: string): Promise<HTMLInputElement> {
+/** The field with the text of a transaction. */
+export const editor = () => screen.getByRole('textbox', { name: 'hledger text' });
+
+/** What is typed there. */
+export const written = () => textIn(editor());
+
+/** Types something else over all of it. */
+export async function write(text: string): Promise<void> {
+	typeOver(editor(), text);
+	await tick();
+}
+
+/** Opens a transaction, and returns its text once it is there. */
+export async function openText(who: string, id: string): Promise<string> {
 	await fireEvent.click(detailsOf(who));
-	await waitFor(() => expect(field('hledger text')).toHaveValue(transactions.textOf(id)));
-	return field('hledger text');
+	await waitFor(() => expect(written()).toBe(transactions.textOf(id)));
+	return written();
 }
 
 /** Goes from the list to the form for a new transaction, and fills in what is given. */

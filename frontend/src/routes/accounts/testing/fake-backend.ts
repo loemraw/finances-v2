@@ -457,7 +457,9 @@ export class FakeBackend {
 			this.mistakes.push(`${method} ${path} isn't sent as JSON`);
 		}
 		const write = { method, path, body: this.tidy(body) };
-		if (method === 'GET') this.reads.push(path);
+		// This one only asks how hledger reads a text.
+		const isRead = method === 'GET' || path === '/api/entries/read';
+		if (isRead) this.reads.push(path);
 		else this.sent.push(write);
 
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -472,7 +474,7 @@ export class FakeBackend {
 		if (this.offline) throw new TypeError('Failed to fetch');
 
 		const answer = this.answer(method, path, url, body);
-		if (method !== 'GET' && answer.status < 300) {
+		if (!isRead && answer.status < 300) {
 			this.saved.push(write);
 			this.offline = this.offlineAfterSave;
 			if (this.losesAnswer) {

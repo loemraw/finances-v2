@@ -72,6 +72,8 @@ export const LIST_CHANGED = 'What there is to review changed since you opened it
 
 const isOwn = (account: string) => /^(Assets|Liabilities):/.test(account);
 const isCategory = (account: string) => /^(Income|Expenses):/.test(account);
+const isPosting = (line: string) => /^\s+[^\s;]/.test(line);
+const isCalled = (name: string) => (account: { id: string }) => account.id === name;
 const unique = (names: string[]) => [...new Set(names)];
 
 function refuse(why: string): never {
@@ -136,7 +138,7 @@ function read({ id, text: whole }: Stored): Transaction {
 	if (!header) refuse(`unexpected '${first.slice(0, 1)}'`);
 	const [, date = '', mark, description = ''] = header;
 	const [payee = '', ...note] = description.split('|').map((part) => part.trim());
-	const postings = readPostings(lines.filter((line) => /^\s+[^\s;]/.test(line)));
+	const postings = readPostings(lines.filter(isPosting));
 	const own = postings.filter(({ account }) => isOwn(account));
 	const change = sum(own.map(({ amount }) => amount));
 	const names = unique(postings.map(({ account }) => account));
@@ -151,7 +153,23 @@ function read({ id, text: whole }: Stored): Transaction {
 	};
 }
 
+/** What hledger makes of a text, as the spec has it. */
+export interface Reading {
+	review: Transaction['review'];
+	parts: {
+		/** In the text, from 1. */
+		line: number;
+		account: string;
+		amounts: Amount[];
+		is_rest: boolean;
+		is_new: boolean;
+	}[];
+	problem: { message: string; line: number | null } | null;
+}
+
 export class FakeTransactions {
+	/** Every text that hledger was asked about without saving it. */
+	readonly asked: string[] = [];
 	/** In the order of the books. */
 	private stored: Stored[] = [];
 	/** Every category in `accounts.journal`. */
@@ -167,6 +185,7 @@ export class FakeTransactions {
 			['POST', /^\/api\/transactions$/, (_, body) => this.create(body)],
 			['POST', /^\/api\/transactions\/review$/, (_, body) => this.markAll(body)],
 			['PATCH', /^\/api\/transactions\/([^/]+)$/, (_, body, id) => this.change(id, body)],
+			['POST', /^\/api\/entries\/read$/, (_, body) => this.readUnsaved(body)],
 			['GET', /^\/api\/entries\/([^/]+)$/, (_, __, id) => this.entry(id)],
 			['PUT', /^\/api\/entries\/([^/]+)$/, (_, body, id) => this.replace(id, body)],
 			['DELETE', /^\/api\/entries\/([^/]+)$/, (_, body, id) => this.remove(id, body)]
@@ -385,6 +404,34 @@ export class FakeTransactions {
 			for (const { id } of found) this.edit(id, this.textOf(id).replace(' ! ', ' * '));
 			return { status: 204 };
 		});
+	}
+
+	/** Reads a text without saving it, and answers also if it can't be read. */
+	private readUnsaved(body: Body): Answer {
+		only(body, ['text', 'id']);
+		if (typeof body.text !== 'string') throw new Refusal(422, 'text must be given');
+		this.asked.push(body.text);
+		return { status: 200, body: this.readingOf(body.text) };
+	}
+
+	private readingOf(whole: string): Reading {
+		let found: Transaction;
+		try {
+			found = read({ id: '', text: whole });
+		} catch (refusal) {
+			if (!(refusal instanceof Refusal)) throw refusal;
+			const problem = { message: String(refusal.detail), line: null };
+			return { review: null, parts: [], problem };
+		}
+		const lines = whole.split('\n').flatMap((line, index) => {
+			return index > 0 && isPosting(line) ? [{ line: index + 1, said: line.split(';')[0]! }] : [];
+		});
+		const parts = found.postings.map(({ account, amount }, index) => {
+			const { line, said } = lines[index]!;
+			const is_new = !this.declared.has(account) && !this.backend.accounts.some(isCalled(account));
+			return { line, account, amounts: [amount], is_rest: !/\S {2,}\S/.test(said), is_new };
+		});
+		return { review: found.review, parts, problem: null };
 	}
 
 	private entry(id: string): Answer | null {
