@@ -906,6 +906,16 @@
 		grid-area: 3 / 1 / 4 / 4;
 	}
 
+	.ui-table__left .ui-amount {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+	}
+
+	/* An amount in a sentence stays in one piece. */
+	.ui-amount {
+		white-space: nowrap;
+	}
+
 	/* A word about the thing in the row. */
 	.ui-table__tag {
 		margin-left: var(--space-1);

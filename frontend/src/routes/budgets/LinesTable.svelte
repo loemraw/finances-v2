@@ -49,13 +49,13 @@
 
 	const hasTargets = $derived(lines.some((line) => line.target !== null));
 
-	function wordsFor({ direction }: Line, left: string): string {
+	/** What the amount that's left is. */
+	function wordFor({ direction }: Line, left: string): string {
 		const isBelow = left.startsWith('-');
-		const amount = formatMoney(size(left), main);
 		if (direction === 'out') {
-			return `${amount} ${isBelow || left === '0' ? 'left' : 'over'}`;
+			return isBelow || left === '0' ? 'left' : 'over';
 		}
-		return `${amount} ${isBelow ? 'extra' : 'to come'}`;
+		return isBelow ? 'extra' : 'to come';
 	}
 
 	/** How far along a line is. Money that went the other way doesn't count. */
@@ -85,7 +85,7 @@
 			{#if value.value === null}
 				No price
 			{:else}
-				Worth {formatMoney(value.value, main)}
+				Worth <span class="ui-amount">{formatMoney(value.value, main)}</span>
 			{/if}
 		</span>
 	{/if}
@@ -132,7 +132,8 @@
 						{#if idle}
 							This is an everyday account now, so nothing counts toward it.
 						{:else if left.value !== null && value.value !== null}
-							{wordsFor(line, left.value)}
+							<span class="ui-amount">{formatMoney(size(left.value), main)}</span>
+							{wordFor(line, left.value)}
 							<ProgressBar
 								label="{name}, compared with its target"
 								value={progressOf(line)}

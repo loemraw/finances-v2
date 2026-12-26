@@ -132,9 +132,17 @@ class _Month:
         self._main = main
         names = books.names()
         self._places = Places(names.accounts, books.accounts())
-        self._rules = [
-            rule for rule in books.rules() if isinstance(rule, MonthlyRule) and month in rule.months
-        ]
+        rules = [rule for rule in books.rules() if month in rule.months]
+        self._rules = [rule for rule in rules if isinstance(rule, MonthlyRule)]
+        # Everyday accounts with a target from before they were one. In a rule together with a place
+        # they're only the other side of its target.
+        self._former = {
+            name
+            for names in map(_accounts_of, rules)
+            if not any(map(self._places.is_place, names))
+            for name in names
+            if name in self._places.everyday
+        }
         self._start, self._end = _first_day(month), _first_day(month + 1)
         # Later transactions don't count yet.
         self._is_over = self._end <= str(today)
@@ -180,12 +188,8 @@ class _Month:
         for name in happened:
             members.setdefault(self._places.line_of(name, targets), []).append(name)
 
-        # A target from before an account became an everyday one. Nothing counts toward it.
-        idle = {
-            name
-            for name in (*amounts, *(rule.account for rule in self._rules))
-            if name in self._places.everyday
-        }
+        # Nothing counts toward these any more.
+        idle = self._former & {*amounts, *(rule.account for rule in self._rules)}
 
         ins = [name for name, found in happened.items() if self._sign(found) > 0]
         outs = [name for name in happened if name not in ins]

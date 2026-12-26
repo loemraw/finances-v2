@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { formatMoney, formatMonth, formatMonthName } from '$lib/format';
-	import { Button, focusLost, Notice, SavingNote } from '$lib/ui';
+	import { Button, focusLost, Notice, SavingNote, showErrors } from '$lib/ui';
 	import SaveFailure from '../transactions/SaveFailure.svelte';
 	import SaveOutcome from '../transactions/SaveOutcome.svelte';
 	import { show, type Outcome } from '../transactions/shown';
@@ -110,9 +110,11 @@
 			months: line.target?.only_month ? `only in ${monthName}` : `from ${monthName} on`
 		});
 		// A button that can't be pressed loses the focus.
-		await focusLost(() =>
-			body?.querySelector<HTMLElement>(`[data-target="${CSS.escape(line.id)}"]`)
-		);
+		const find = () => body?.querySelector<HTMLElement>(`[data-target="${CSS.escape(line.id)}"]`);
+		await focusLost(find);
+		if (draft?.failed) {
+			showErrors(find()?.closest('tbody'));
+		}
 	}
 
 	/** Close the form and return to the button that opened it. */
@@ -153,6 +155,9 @@
 		await tick();
 		if (from && !from.element.isConnected && document.activeElement === document.body) {
 			returnTo(from);
+		} else if (isStale && from?.element.matches(':disabled')) {
+			// It can't be pressed until the page has loaded.
+			result?.querySelector('button')?.focus();
 		}
 	}
 
@@ -290,7 +295,7 @@
 					Your everyday accounts also changed in a way that nothing explains.
 				{:else}
 					Your everyday accounts also {value.startsWith('-') ? 'lost' : 'gained'}
-					{formatMoney(size(value), loaded.main)} that nothing explains.
+					<span class="ui-amount">{formatMoney(size(value), loaded.main)}</span> that nothing explains.
 				{/if}
 				<MissingPrices {missing} assets={loaded.assets} />
 				<a href={searchAddress(budget.unexplained_query)}>See what changed</a>
@@ -305,7 +310,9 @@
 				{#if value === null || value === '0'}
 					There's more that
 				{:else}
-					{formatMoney(size(value), loaded.main)} that {value.startsWith('-')
+					<span class="ui-amount">{formatMoney(size(value), loaded.main)}</span> that {value.startsWith(
+						'-'
+					)
 						? 'went out'
 						: 'came in'}
 				{/if}

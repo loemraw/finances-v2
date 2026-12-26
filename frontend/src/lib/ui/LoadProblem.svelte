@@ -8,9 +8,16 @@
 		reason: string;
 		disabled?: boolean;
 		onretry: () => Promise<void>;
+		/** Where the focus goes when it has loaded: the title of the page, if this stands for all of it. */
+		findLoaded?: () => HTMLElement | null | undefined;
 	}
 
-	let { reason, disabled = false, onretry }: Props = $props();
+	let {
+		reason,
+		disabled = false,
+		onretry,
+		findLoaded = () => document.querySelector('h1')
+	}: Props = $props();
 
 	let attempts = $state(0);
 	let trying = $state(false);
@@ -22,7 +29,7 @@
 		trying = false;
 		attempts += 1;
 		// The button is a new one, or gone with the problem.
-		await focusLost(() => element?.querySelector('button') ?? document.querySelector('h1'));
+		await focusLost(() => element?.querySelector('button') ?? findLoaded());
 	}
 </script>
 
