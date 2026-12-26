@@ -5,15 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from ..money import plain
-from ..schemas import AmountOut, BankAccountOut, ConnectionOut, ProblemOut
+from ..schemas import AmountOut, BankAccountOut, ConnectionOut
 from .bank_answers import Answer, BankAccount
-from .connections import Kept, KeptAccount, Problem
-from .overview import identities
-
-_ASKS_OWED = Problem(
-    message="The bank gives a positive balance here. Its balance waits until you say whether "
-    "that's what you owe."
-)
+from .connections import Kept, KeptAccount
+from .overview import identities, shown_problem
 
 # What accounts.journal says about each account.
 type TagsOf = Mapping[str, Mapping[str, str]]
@@ -78,7 +73,7 @@ def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> Conne
                 has = identity.has(has, is_signed=is_signed)
                 asks_owed = identity.asks_owed(account.balance, is_signed=is_signed)
             balance = AmountOut(asset=account.asset, quantity=plain(has))
-        problem = account.problem or (_ASKS_OWED if asks_owed else None)
+        problem = identity.problem_at(account) if identity else account.problem
         accounts.append(
             BankAccountOut(
                 id=key,
@@ -88,7 +83,7 @@ def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> Conne
                 balance_date=account.day,
                 holdings=account.holdings,
                 account=name,
-                problem=_problem(problem),
+                problem=shown_problem(problem),
                 listed=account.is_listed,
                 owed=identity.owed if identity and not account.is_signed else None,
                 asks_owed=asks_owed,
@@ -101,13 +96,9 @@ def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> Conne
         provider=kept.provider,
         name=kept.name,
         synced=kept.synced,
-        problem=_problem(kept.problem),
+        problem=shown_problem(kept.problem),
         accounts=accounts,
     )
-
-
-def _problem(problem: Problem | None) -> ProblemOut | None:
-    return ProblemOut(**problem.model_dump()) if problem else None
 
 
 def _holdings(account: BankAccount, before: KeptAccount | None) -> int:

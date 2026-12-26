@@ -116,6 +116,12 @@ class BankSaysOut(BaseModel):
     differs: bool
 
 
+class ProblemOut(BaseModel):
+    message: str
+    url: str | None
+    needs_login: bool  # which the app can ask for, at Plaid
+
+
 class HoldingOut(BaseModel):
     asset: str
     quantity: str
@@ -136,6 +142,7 @@ class AccountOut(BaseModel):
     total: TotalOut
     holdings: list[HoldingOut]
     bank_says: BankSaysOut | None
+    bank_problem: ProblemOut | None  # why it may not be as its bank has it
 
 
 class BankTotalOut(BaseModel):
@@ -229,12 +236,6 @@ class EntryDeleteIn(_Input):
 
 
 type Provider = Literal["simplefin", "plaid"]
-
-
-class ProblemOut(BaseModel):
-    message: str
-    url: str | None
-    needs_login: bool  # which the app can ask for, at Plaid
 
 
 class BankAccountOut(BaseModel):

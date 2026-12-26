@@ -27,7 +27,7 @@ from .bank_answers import Answer, can_be_here
 from .bank_books import Choice, Counts, Source, bring_in, find_refused, say_owed, try_out
 from .bank_service import Asked, BankService, BankTroubleError
 from .bank_shown import TagsOf, remember, shown
-from .connections import Connection, Connections, Kept, KeptAccount, Links, OpenLink, Problem
+from .connections import Connection, Connections, Kept, Links, OpenLink, Problem
 from .errors import (
     ConflictError,
     DomainError,
@@ -35,7 +35,7 @@ from .errors import (
     NotFoundError,
     ServiceUnavailableError,
 )
-from .overview import OWED_KINDS, BanksSaid, identities
+from .overview import OWED_KINDS, BankSaid, BanksSaid, identities
 from .plaid import Connected, LinkOverError, Plaid
 from .simplefin import SimpleFin
 
@@ -57,11 +57,12 @@ class Banks:
 
     def said(self) -> BanksSaid:
         """What the banks last said about each account, by what its `synced:` tag says."""
-        said: dict[str, KeptAccount] = {}
+        said: dict[str, BankSaid] = {}
         for connection_id in self._connections.ids():
             kept = self._connections.kept(connection_id)
             prefix = self._source(connection_id, kept).prefix
-            said |= {f"{prefix}{key}": account for key, account in kept.accounts.items()}
+            for key, account in kept.accounts.items():
+                said[f"{prefix}{key}"] = BankSaid(account, kept.problem)
         return said
 
     def overview(self, books: Books) -> ConnectionsOut:
@@ -340,7 +341,7 @@ class Banks:
         kept_by = {
             tags["synced"]: name
             for name, tags in books.accounts().items()
-            if (known := said.get(tags.get("synced", ""))) and known.is_listed
+            if (known := said.get(tags.get("synced", ""))) and known.account.is_listed
         }
         for item in asked:
             if name := kept_by.get(f"{prefix}{item.id}"):

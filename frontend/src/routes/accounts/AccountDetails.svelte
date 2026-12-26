@@ -235,7 +235,7 @@
 		}
 		if (holding) {
 			openForm = { kind: 'update', asset: holding.asset, startOnPrice: holding.price === null };
-		} else if (account.holdings.length === 0 && !account.bank_says) {
+		} else if (account.holdings.length === 0 && !account.bank_says && !account.bank_problem) {
 			openAdd();
 		}
 	}
@@ -410,6 +410,15 @@
 				</p>
 			{/if}
 		</Figure>
+	{/if}
+
+	{#if account.bank_problem && !isArchived}
+		<div class="ui-section">
+			<Notice>
+				<p>{account.bank_problem.message}</p>
+				<a class="ui-inline-link" href="/banks">Banks</a>
+			</Notice>
+		</div>
 	{/if}
 
 	{#if account.bank_says?.differs && !isArchived}

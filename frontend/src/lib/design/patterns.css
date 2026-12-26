@@ -939,6 +939,16 @@
 			margin-left: auto;
 		}
 
+		/* Next to when it was updated. */
+		.ui-table__note--line {
+			max-width: none;
+			white-space: nowrap;
+		}
+
+		.ui-table--accounts [data-fold='figure']:has(> .ui-table__note--line) {
+			grid-row: 1 / 3;
+		}
+
 		/* More lines than elsewhere: the payee, when and where, the category, and the buttons. */
 		.ui-table--transactions tr {
 			/* Room for both sides of a trade. */
