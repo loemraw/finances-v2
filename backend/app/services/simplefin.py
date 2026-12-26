@@ -14,17 +14,18 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
-from .bank_answers import Answer, BankAccount, BankHolding, BankTransaction
+from ..money import canonicalize_quantity
+from .bank_answers import Answer, BankAccount, BankHolding, BankTransaction, UnreadableAccount
 from .bank_text import for_a_name, one_line
-from .connections import KeptAccount, Problem
+from .connections import Problem
 from .errors import ConflictError, DomainError, DomainValidationError, UpstreamProviderError
 
 _MOST_BYTES = 20 * 2**20
@@ -36,6 +37,9 @@ _STEP = timedelta(days=45)
 _NEWEST_STEP = timedelta(days=40)
 # As far back as the requests of a day reach.
 FURTHEST = _NEWEST_STEP + 18 * _STEP
+
+# What reading a part of an answer raises if it's nonsense.
+_NOT_READ = (KeyError, TypeError, ValueError, OverflowError, OSError)
 
 logging.getLogger("httpx").disabled = True
 logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -166,27 +170,33 @@ def fetch(
     else:
         answer = ask({"balances-only": 1})
     banks = {_text(bank, "conn_id"): bank for bank in _dicts(answer, "connections")}
-    accounts = _read_accounts(answer, banks)
+    accounts, unreadable = _read_accounts(answer, banks)
+    listed = accounts.keys() | unreadable.keys()
+    concerned = {*listed, *known}
 
     # An account with a problem waits until that's solved, so nothing more is asked for it.
-    problems = _assign(errors, accounts.keys() | known, door)[0]
+    problems = _assign(errors, concerned, door)[0]
     steps = older_steps({*problems, *(starts.keys() - accounts.keys())})
     for number, (since, until) in enumerate(steps):
         older = ask(
             {"start-date": _epoch(since), "end-date": _epoch(until)}, needed=len(steps) - number
         )
-        _add_older(accounts, _read_accounts(older, banks))
+        _add_older(accounts, _read_accounts(older, banks)[0])
 
-    problems, general = _assign(errors, accounts.keys() | known, door)
+    problems, general = _assign(errors, concerned, door)
     for key, account in accounts.items():
-        if can_be_here(account):
+        if can_be_here(account.asset):
             account.problem = problems.get(key) or account.problem
     gone = Problem(message="SimpleFIN doesn't list this account any more.")
     names = [_bank_name(bank) for bank in banks.values()]
     return Answer(
         name=", ".join(dict.fromkeys(filter(None, names))),
         accounts=accounts,
-        missing={key: problems.get(key, gone) for key in known if key not in accounts},
+        unreadable={
+            key: replace(account, problem=problems.get(key, account.problem))
+            for key, account in unreadable.items()
+        },
+        missing={key: problems.get(key, gone) for key in known if key not in listed},
         problem=general,
     )
 
@@ -194,46 +204,58 @@ def fetch(
 # What SimpleFIN says
 
 
-def _read_accounts(answer: _Json, banks: Mapping[str, _Json]) -> dict[str, BankAccount]:
+def _read_accounts(
+    answer: _Json, banks: Mapping[str, _Json]
+) -> tuple[dict[str, BankAccount], dict[str, UnreadableAccount]]:
+    """The accounts, and those for which there's not even a balance to read."""
     found: dict[str, BankAccount] = {}
+    unreadable: dict[str, UnreadableAccount] = {}
+    nonsense = Problem(
+        message="SimpleFIN says something about this account that the app can't read."
+    )
     for item in _dicts(answer, "accounts"):
         bank = _text(item, "conn_id")
         bank_name = _bank_name(banks.get(bank, {})) or _text(item, "conn_name") or "SimpleFIN"
+        name = one_line(_text(item, "name")) or "Account"
         try:
             key = account_id(bank, _id(item))
-            currency = _text(item, "currency")
-            account = BankAccount(
-                name=one_line(_text(item, "name")) or "Account",
-                bank=bank_name,
-                asset=currency if "://" in currency else currency.upper(),
-                balance=_number(item, "balance"),
-                day=min(_day(item["balance-date"]), date.today()),
-            )
-        except (KeyError, ValueError, OverflowError, OSError):
+        except ValueError:
             raise _unreadable() from None
-        found[key] = account
-        if not can_be_here(account):
+        currency = _text(item, "currency")
+        asset = currency if "://" in currency else currency.upper()
+        problem = None
+        if not can_be_here(asset):
             message = f"The app can't keep an account in this currency: {one_line(currency)}"
-            account.problem = Problem(message=message)
+            problem = Problem(message=message)
+        try:
+            balance = _number(item, "balance")
+            day = min(_day(item["balance-date"]), date.today())
+        except _NOT_READ:
+            unreadable[key] = UnreadableAccount(name, bank_name, asset, problem or nonsense)
+            continue
+        account = found[key] = BankAccount(name, bank_name, asset, balance, day, problem=problem)
+        if problem:
             continue
         try:
-            account.holdings = _read_holdings(item, account.asset)
+            account.holdings = _read_holdings(item, asset)
             transactions = map(_read_transaction, _dicts(item, "transactions"))
             account.transactions = {t.id: t for t in transactions if t is not None}
-        except (KeyError, ValueError, OverflowError, OSError):
-            message = "SimpleFIN says something about this account that the app can't read."
-            account.problem = Problem(message=message)
-    return found
+        except (*_NOT_READ, UpstreamProviderError):
+            account.problem = nonsense
+    return found, unreadable
 
 
 def _add_older(accounts: dict[str, BankAccount], older: Mapping[str, BankAccount]) -> None:
+    left_out = Problem(
+        message="SimpleFIN left this account out of a part of its answer. Try again later."
+    )
     for key, account in accounts.items():
-        if key in older:
-            account.transactions = older[key].transactions | account.transactions
-            account.problem = account.problem or older[key].problem
-        elif account.problem is None:
-            message = "SimpleFIN left this account out of a part of its answer. Try again later."
-            account.problem = Problem(message=message)
+        if account.problem is None:
+            account.problem = older[key].problem if key in older else left_out
+        # If something is missing, none of it comes in.
+        account.transactions = (
+            {} if account.problem else older[key].transactions | account.transactions
+        )
 
 
 def _read_transaction(item: _Json) -> BankTransaction | None:
@@ -268,13 +290,9 @@ def _read_holdings(item: _Json, currency: str) -> list[BankHolding]:
     return holdings
 
 
-def can_be_here(account: BankAccount | KeptAccount) -> bool:
-    """Whether its currency can. SimpleFIN lets a bank make one up, with a web address as name."""
-    return (
-        bool(account.asset)
-        and for_a_name(account.asset) == account.asset
-        and "://" not in account.asset
-    )
+def can_be_here(asset: str) -> bool:
+    """Whether a currency can. SimpleFIN lets a bank make one up, with a web address as name."""
+    return bool(asset) and for_a_name(asset) == asset and "://" not in asset
 
 
 def _bank_name(bank: _Json) -> str:
@@ -298,13 +316,9 @@ def _number(item: _Json, key: str, *, missing: str | None = None) -> Decimal:
     given = item.get(key)
     if given in (None, "") and missing is not None:
         given = missing
-    try:
-        number = Decimal(str(given).strip())
-    except InvalidOperation:
-        raise ValueError from None
-    if not number.is_finite():
-        raise ValueError
-    return number
+    text = str(given).strip()
+    canonicalize_quantity(text)  # raises for what isn't one, or has more digits than the app keeps
+    return Decimal(text)
 
 
 def _text(item: _Json, key: str) -> str:
@@ -428,6 +442,8 @@ def _ask(door: _Access, params: Mapping[str, int]) -> _Json:
     except (ValueError, RecursionError):
         raise _unreadable() from None
     if not isinstance(answer, dict):
+        raise _unreadable()
+    if not all(isinstance(answer.get(key), list) for key in ("accounts", "connections")):
         raise _unreadable()
     return answer
 

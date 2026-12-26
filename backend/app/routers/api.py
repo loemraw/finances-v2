@@ -123,7 +123,7 @@ def add_transaction(books: OpenBooks, body: TransactionCreateIn) -> TransactionO
 
 @router.post("/transactions/review", status_code=status.HTTP_204_NO_CONTENT, tags=["transactions"])
 def review_all(books: OpenBooks, body: ReviewAllIn) -> Response:
-    transaction_edits.review_all(books, q=body.q, count=body.count)
+    transaction_edits.review_all(books, q=body.q, version=body.version)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

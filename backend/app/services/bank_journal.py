@@ -2,7 +2,8 @@
 
 Each line is a comment with JSON in it. One with an `id` is a transaction at the bank. One without
 says how far an account is: from which day on it takes transactions (`since`), when its last
-complete sync was (`synced`), and which accounts at the bank it was before (`before`).
+complete sync was (`synced`), which accounts at the bank it was before (`before`), and whether it
+was in the books already, where someone may have entered what posts later (`continues`).
 
 `account` is what the `synced:` tag of an account in the books says. As all of this is in the
 books, undoing a sync also undoes what the app knows about it.
@@ -32,6 +33,14 @@ class Progress:
     since: date
     synced: date | None = None
     before: tuple[str, ...] = ()
+    continues: bool = False
+
+    def takes(self, sent: BankTransaction) -> bool:
+        """Whether it's from the time that the bank keeps the account."""
+        # What posted before is in the opening balance of a new account. Another one may have it
+        # from the day it happened, entered by hand.
+        first = min(sent.day, sent.posted) if self.continues else sent.posted
+        return first >= self.since
 
 
 @dataclass(frozen=True)
@@ -79,12 +88,19 @@ class BankJournal:
                 since=date.fromisoformat(line["since"]),
                 synced=datetime.fromisoformat(synced).astimezone().date() if synced else None,
                 before=tuple(line.get("before", ())),
+                continues=bool(line.get("continues")),
             )
         except (KeyError, TypeError, ValueError):
             return None  # someone has changed the line by hand
 
     def set_progress(
-        self, account: str, *, since: date, synced: datetime | None, before: Iterable[str]
+        self,
+        account: str,
+        *,
+        since: date,
+        synced: datetime | None,
+        before: Iterable[str],
+        continues: bool,
     ) -> None:
         line: _Line = {
             "account": account,
@@ -93,6 +109,8 @@ class BankJournal:
         }
         if before := list(before):
             line["before"] = before
+        if continues:
+            line["continues"] = True
         self._put(self._progress.setdefault(account, len(self._lines)), line)
 
     def names_of(self, account: str) -> tuple[str, ...]:

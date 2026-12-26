@@ -5,15 +5,17 @@ Nothing here knows which service it came through.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import cached_property
 
-from ..books import Books, Draft, Entry, exact_account, table, without_lot
+from ..books import EXACT_PLACES, Books, Draft, Entry, exact_account, table, without_lot
+from ..money import plain
 from ..schemas import BankAccountIn
 from .accounts import (
     MONEY_DECIMALS,
@@ -26,7 +28,8 @@ from .accounts import (
 from .bank_answers import BankAccount, BankHolding
 from .bank_journal import FILE, BankJournal, Progress, Sent, fingerprint
 from .bank_text import for_a_line, for_a_name
-from .errors import ConflictError, DomainValidationError, NotFoundError
+from .connections import Problem
+from .errors import ConflictError, DomainError, DomainValidationError, NotFoundError
 from .figures import Question, ask_worth, confirm, read_prices, read_quantity, read_worth
 from .overview import OWNED, UNEXPLAINED, Identity, quantities_command, read_quantities
 
@@ -38,8 +41,10 @@ REVIEWED = ["register", "-O", "csv", "status:*", "^(Income|Expenses):"]
 # Banks may still add transactions to days that a sync has covered.
 _OVERLAP = timedelta(days=14)
 _MOST_DAYS_OF_A_MOVE = 5
-# A market value has two decimals, so this is enough to get back to it from the price.
-_PRICE = Decimal("1e-10")
+_PRICE_PLACES = 10
+_CENT = Decimal("0.01")
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -92,9 +97,6 @@ def try_out(
     Raises if one of them can't be made. That's better known before asking the bank.
     """
 
-    class Done(Exception):
-        pass
-
     starts: dict[str, date] = {}
 
     def work(draft: Draft) -> None:
@@ -102,11 +104,66 @@ def try_out(
         _choose(draft, journal, since, choices)
         for reference, link in _links(draft, journal, prefix).items():
             starts[reference] = _start(link.progress)
-        raise Done  # so that nothing is saved
+
+    _only_try(books, work)
+    return starts
+
+
+def find_refused(
+    books: Books, accounts: Sequence[str], work: Callable[[Draft, Collection[str]], object]
+) -> dict[str, Problem]:
+    """Which of these accounts can't be brought in, and why. `work` brings some of them in.
+
+    It's for when all of them together failed. There are none if it isn't about an account.
+    """
+
+    def failure(some: Sequence[str]) -> Exception | None:
+        def try_some(draft: Draft) -> None:
+            work(draft, some)
+            draft.finish()
+
+        try:
+            _only_try(books, try_some)
+        except Exception as exc:
+            if isinstance(exc, DomainError) and not isinstance(exc, DomainValidationError):
+                raise
+            return exc
+        return None
+
+    def among(some: Sequence[str]) -> dict[str, Problem]:
+        if not some or (exc := failure(some)) is None:
+            return {}
+        if len(some) == 1:
+            return {some[0]: _failed(exc)}
+        half = len(some) // 2
+        return among(some[:half]) | among(some[half:])
+
+    return among(accounts) if failure([]) is None else {}
+
+
+def _failed(exc: Exception) -> Problem:
+    if isinstance(exc, DomainValidationError):
+        return Problem(message=f"This account couldn't be brought in. {exc}")
+    # A mistake in the app. The other accounts are no reason to keep quiet about it.
+    _log.error("An account couldn't be brought in", exc_info=exc)
+    return Problem(
+        message="This account couldn't be brought in, because of a mistake in the app. "
+        "Its log says more."
+    )
+
+
+def _only_try(books: Books, work: Callable[[Draft], None]) -> None:
+    """Do this with a draft that's never saved."""
+
+    class Done(Exception):
+        pass
+
+    def try_it(draft: Draft) -> None:
+        work(draft)
+        raise Done
 
     with suppress(Done):
-        books.prepare_and_write("Try out", work)
-    return starts
+        books.prepare_and_write("Try out", try_it)
 
 
 def _start(progress: Progress) -> date:
@@ -126,7 +183,8 @@ def _links(draft: Draft, journal: BankJournal, prefix: str) -> dict[str, Link]:
             progress = journal.progress(reference)
             if progress is None:
                 # Someone took the line out. What's there already mustn't come again.
-                progress = Progress(since=_after_latest(draft, name) or date.today())
+                first = _after_latest(draft, name) or date.today()
+                progress = Progress(since=first, continues=True)
             links.setdefault(reference, Link(identities[name], reference, progress))
     return links
 
@@ -159,7 +217,9 @@ def _choose(
             raise type(exc)(f"{for_a_line(choice.name)}: {exc}") from exc
         is_turned = asked.owed and kind in OWED_KINDS
         draft.tag_account(account_id, {"synced": reference, "owed": "" if is_turned else None})
-        journal.set_progress(reference, since=first, synced=None, before=before)
+        journal.set_progress(
+            reference, since=first, synced=None, before=before, continues=asked.new is None
+        )
 
 
 def _after_latest(draft: Draft, account_id: str) -> date | None:
@@ -225,6 +285,7 @@ def bring_in(
                     since=link.progress.since,
                     synced=started,
                     before=link.progress.before,
+                    continues=link.progress.continues,
                 )
         draft.put(FILE, journal.text())
     summary = str(work.counts)
@@ -272,7 +333,7 @@ class _Work:
         new = [
             sent
             for sent in at.transactions.values()
-            if sent.posted >= link.progress.since and not self._journal.has(link.reference, sent.id)
+            if link.progress.takes(sent) and not self._journal.has(link.reference, sent.id)
         ]
         for sent in sorted(new, key=lambda sent: (sent.day, sent.posted)):
             noted = self._journal.add(link.reference, sent, self._money(at.asset))
@@ -422,9 +483,9 @@ class _Work:
         return {
             key: {
                 # Several accounts may round it differently, and there's one price a day.
-                asset: abs(sum(h.value for h in same) / shares).quantize(_PRICE).normalize()
+                asset: _price(asset, shares, sum((h.value for h in same), Decimal(0)))
                 for asset, same in by_asset.items()
-                if (shares := sum(h.shares for h in same))
+                if (shares := sum((h.shares for h in same), Decimal(0)))
             }
             for key, by_asset in held.items()
         }
@@ -499,6 +560,18 @@ class _Work:
 
 def _signed(link: Link, at: BankAccount) -> Decimal:
     return -at.balance if link.account.is_owed_as_positive else at.balance
+
+
+def _price(asset: str, shares: Decimal, value: Decimal) -> Decimal:
+    """What one is worth, with enough decimals for this many to have this value."""
+    places = min(max(_PRICE_PLACES, shares.adjusted() + 4), EXACT_PLACES)
+    price = (value / shares).quantize(Decimal(1).scaleb(-places)).normalize()
+    if price < 0 or abs(price * shares - value) >= _CENT:
+        raise DomainValidationError(
+            f"The bank says that {plain(shares)} {asset} are worth {plain(value)}, and no price "
+            "fits that."
+        )
+    return price
 
 
 def _decimals(number: Decimal) -> int:
