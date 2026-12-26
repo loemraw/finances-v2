@@ -79,7 +79,8 @@ def create_repository(folder: Path, private: str) -> None:
     _checked(_start(["init", "--quiet", "--template=", str(aside)]), (0,), folder)
     (aside / ".git" / private).mkdir(0o700)
     (aside / ".git").rename(folder / ".git")
-    aside.rmdir()  # a kill just before this leaves it empty, for `Store` to remove
+    # `Store` removes it as well, after a kill just before this.
+    shutil.rmtree(aside, ignore_errors=True)
 
 
 class Git:

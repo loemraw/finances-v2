@@ -8,11 +8,15 @@ How a write survives being killed at any point:
 
 Whoever finds a `pending` that nobody is working on finishes step 3 before doing anything else.
 
-Two locks, both released by the system when a process dies:
+Three locks, all released by the system when a process dies. Take them in this order:
 
+- On `.git`: held by a writer from start to end.
+- On `.git/books`, the gate: held only while waiting for the next one. Reports that start while a
+  write waits queue up behind it, so steady reading can't hold it up. The same goes the other way
+  around.
 - On the folder: shared while reading the files, exclusive during steps 2 and 3. So a report never
-  sees half a write.
-- On `.git`: held by a writer from start to end. Take it before the other one.
+  sees half a write. Never take it twice in a thread, not even shared: a write that waits in
+  between would stop both.
 """
 
 from __future__ import annotations
@@ -55,7 +59,7 @@ class Store:
 
     def begins_with(self, message: str) -> bool:
         """Whether a killed process left the very first entry of the history unfinished."""
-        with _locked(self.folder, fcntl.LOCK_SH):
+        with self._files_locked(fcntl.LOCK_SH):
             if not self.has_pending_write:
                 return False
             commit = json.loads(self._pending.read_bytes())["commit"]
@@ -94,11 +98,11 @@ class Store:
     def reading(self) -> Iterator[Snapshot]:
         """The files, which no write of the engine changes inside the block."""
         while True:
-            with _locked(self.folder, fcntl.LOCK_SH):
+            with self._files_locked(fcntl.LOCK_SH):
                 if not self.has_pending_write:
                     yield self.files()
                     return
-            with _locked(self.folder, fcntl.LOCK_EX):
+            with self._files_locked(fcntl.LOCK_EX):
                 self._recover()
 
     # Writing
@@ -130,7 +134,6 @@ class Store:
     @contextmanager
     def scratch(self) -> Iterator[Path]:
         """A folder for work in progress. A later write cleans up after a killed process."""
-        self._private.mkdir(0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self._private, prefix=_SCRATCH_PREFIX) as name:
             yield Path(name)
 
@@ -143,7 +146,7 @@ class Store:
                 start = head
             else:
                 start = self.git.tree(head, before, scratch)
-            with _locked(self.folder, fcntl.LOCK_EX):
+            with self._files_locked(fcntl.LOCK_EX):
                 if self.files() != before:
                     raise ConflictError(
                         "A file of the books was changed by hand in the meantime, so nothing was "
@@ -173,19 +176,33 @@ class Store:
                 "The books need a git repository of their own, but the .git in their folder "
                 "points to one somewhere else."
             )
+        self._private.mkdir(0o700, exist_ok=True)
+
+    @contextmanager
+    def _files_locked(self, operation: int) -> Iterator[None]:
+        with _opened(self.folder) as folder:
+            if self._private.is_dir():
+                with _locked(self._private, fcntl.LOCK_EX):
+                    fcntl.flock(folder, operation)
+            else:  # someone removed the repository, and the next write makes a new one
+                fcntl.flock(folder, operation)
+            yield
 
     def _prepare(self) -> None:
         """Leave the repository usable and without remains of a killed write."""
-        with _locked(self.folder, fcntl.LOCK_EX):
-            self._recover()
-            try:
-                self.head = self.git.head()
-            except GitError:
-                self.git.complete()
-                self.head = self.git.head()
-            shutil.rmtree(self.folder / UNFINISHED, ignore_errors=True)
-            for path in self._private.glob(f"{_SCRATCH_PREFIX}*"):
-                shutil.rmtree(path, ignore_errors=True)
+        # Only a writer leaves a `pending`, and there's no other one now. So without it there's
+        # nothing to finish, no report is finishing anything, and no need to wait for reports.
+        if self.has_pending_write:
+            with self._files_locked(fcntl.LOCK_EX):
+                self._recover()
+        try:
+            self.head = self.git.head()
+        except GitError:
+            self.git.complete()
+            self.head = self.git.head()
+        shutil.rmtree(self.folder / UNFINISHED, ignore_errors=True)
+        for path in self._private.glob(f"{_SCRATCH_PREFIX}*"):
+            shutil.rmtree(path, ignore_errors=True)
 
     def _recover(self) -> None:
         """Finish a write whose process died. Needs the exclusive lock on the folder."""
@@ -276,14 +293,20 @@ def _explained() -> Iterator[None]:
 @contextmanager
 def _locked(folder: Path, operation: int, *, wait: bool = True) -> Iterator[bool]:
     """Gives False, without the lock, if it's taken and `wait` is off."""
-    descriptor = os.open(folder, os.O_RDONLY)
-    try:
+    with _opened(folder) as descriptor:
         try:
             fcntl.flock(descriptor, operation if wait else operation | fcntl.LOCK_NB)
             locked = True
         except BlockingIOError:
             locked = False
         yield locked
+
+
+@contextmanager
+def _opened(folder: Path) -> Iterator[int]:
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        yield descriptor
     finally:
         os.close(descriptor)
 
@@ -296,8 +319,5 @@ def _read(path: Path) -> bytes | None:
 
 
 def _sync_folder(folder: Path) -> None:
-    descriptor = os.open(folder, os.O_RDONLY)
-    try:
+    with _opened(folder) as descriptor:
         os.fsync(descriptor)
-    finally:
-        os.close(descriptor)

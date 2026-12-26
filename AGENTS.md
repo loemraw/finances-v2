@@ -84,7 +84,7 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 - **hledger books (`backend/app/books/`):** The engine that will replace the SQLite ledger. Nothing in the app uses it yet. Its data is a folder of hledger journal files, with git as the history.
   - **Only `Books` touches the folder.** Read with `report`, `lines` and `entry`, and write inside `with books.write("message") as draft:`. Take every number from an hledger report instead of adding up in Python, and pass search text from people through `query_terms`.
   - **Every new state goes through `accept.py`**, which has hledger check a copy and gives each transaction its `id:` tag. Nothing may reach the files without it. It has hledger confirm only what differs from the last accepted state, because listing everything takes seconds with years of data; its docstring says what must hold for that to be safe.
-  - **Only `store.py` changes files, and only in `apply`.** Its docstring explains how a write survives a kill at any point, and the order of the two locks. Keep that true when you change it.
+  - **Only `store.py` changes files, and only in `apply`.** Its docstring explains how a write survives a kill at any point, and the order of the three locks. Keep that true when you change it.
   - **git runs only through `git.py`**, with plumbing commands, a named repository and none of the person's own git settings. hledger runs only through `hledger.py`, always with `-n`.
   - **People edit the files by hand.** Never overwrite text the engine hasn't just read, and never reformat what wasn't edited.
   - The package imports nothing from FastAPI, SQLAlchemy or `app.models`.
