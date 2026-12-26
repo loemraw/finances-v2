@@ -12,7 +12,6 @@ import {
 	findAlert,
 	findField,
 	hrefOf,
-	kindPicker,
 	linkAbove,
 	linksAbove,
 	noField,
@@ -85,13 +84,25 @@ describe('editing an account', () => {
 		const account = backend.addAccount({ name: 'Brokerage', kind: 'investments' });
 		await openEditOf(account);
 		expect(screen.getByRole('checkbox', { name: 'Everyday account' })).not.toBeChecked();
-		expect(kindPicker(), 'what it is stays').toBeUndefined();
+		expect(noField('What is it?'), 'what it is stays').toBe(true);
 
 		await type(field('Last 4 digits (optional)'), '1102');
 		await press('Save changes');
 
 		await waitFor(() => expect(destinations).toEqual([pathTo(account)]));
 		expect(account).toMatchObject({ last4: '1102', everyday: false, kind: 'investments' });
+	});
+
+	it('changes only what was touched, and leaves what was changed elsewhere', async () => {
+		const account = await openEdit();
+		account.last4 = '1102';
+		account.everyday = false;
+		await type(field('Name'), 'Checking');
+		await press('Save changes');
+
+		await waitFor(() => expect(destinations).toEqual([pathTo('Assets:Mercury:Checking')]));
+		expect(backend.sent.map((write) => write.body)).toEqual([{ name: 'Checking' }]);
+		expect(account).toMatchObject({ last4: '1102', everyday: false });
 	});
 
 	it('links back to the account, by its name', async () => {

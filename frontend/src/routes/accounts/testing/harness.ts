@@ -389,13 +389,6 @@ export function optionsOf(select: HTMLElement): string[] {
 		.map((option) => option.textContent?.trim() ?? '');
 }
 
-/** The picker for what an account is, which is the one that offers these. */
-export function kindPicker(): HTMLElement | undefined {
-	return screen
-		.queryAllByRole('combobox')
-		.find((select) => within(select).queryByRole('option', { name: 'Credit card' }));
-}
-
 /**
  * The form to choose the main asset, which may be on the page already or behind a button of the
  * same name.
@@ -408,14 +401,12 @@ export async function openMainForm(): Promise<HTMLElement> {
 	return screen.findByRole('form', { name });
 }
 
-export const mainSymbol = (form: HTMLElement) => findField(/code|symbol|ticker/i, form);
-
 /** Chooses something new in the form for the main asset, which asks for its code and its name. */
-export async function fillInMain(form: HTMLElement, symbol: string, name: string): Promise<void> {
+export async function fillInMain(form: HTMLElement, code: string, name: string): Promise<void> {
 	const picker = within(form).queryByRole('combobox');
 	if (picker) await choose(picker, 'Something new…');
-	await type(await mainSymbol(form), symbol);
-	await type(await findField(/name|what is it/i, form), name);
+	await type(await findField('Code', form), code);
+	await type(await findField('Name (optional)', form), name);
 }
 
 /** The button that sends a form. */
@@ -439,10 +430,8 @@ export async function pick(name: Label): Promise<void> {
 	await settle();
 }
 
-/** What leads to the next page of a long list. */
-export const OLDER = /\b(older|more|next)\b/i;
-export const offersOlder = () =>
-	CONTROLS.some((role) => screen.queryAllByRole(role, { name: OLDER }).length > 0);
+/** Whether a long list has a next page. */
+export const offersOlder = () => screen.queryByRole('button', { name: 'Show older' }) !== null;
 
 const OWE_HINT = 'Use a minus sign for money you owe.';
 

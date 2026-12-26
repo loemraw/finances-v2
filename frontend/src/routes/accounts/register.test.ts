@@ -12,11 +12,9 @@ import {
 	findField,
 	noField,
 	offersOlder,
-	OLDER,
 	open,
 	optionsOf,
 	pathTo,
-	pick,
 	press,
 	rowOf,
 	settle,
@@ -176,14 +174,14 @@ describe('what happened in an account', () => {
 		// The oldest one shown is a change from an entry that isn't.
 		expectAmount(textOf(rowOf(await historyTable(), 'Entry 106.')), '1');
 
-		await pick(OLDER);
+		await press('Show older');
 		await waitFor(async () => expect(await entriesShown()).toContain(6));
 		const second = await entriesShown();
 		expect(second).toEqual(Array.from({ length: second.length }, (_, i) => second[0]! - i));
 		expect(second).toContain(105);
 		expect(second).not.toContain(5);
 
-		await pick(OLDER);
+		await press('Show older');
 		await waitFor(async () => expect((await entriesShown()).at(-1)).toBe(1));
 		expect(offersOlder(), 'nothing is older').toBe(false);
 	});
@@ -199,11 +197,11 @@ describe('what happened in an account', () => {
 		await openMany(101);
 		backend.failNext('GET', /register\?.*before=/, 'The database is locked');
 
-		await pick(OLDER);
+		await press('Show older');
 		await findAlert('The database is locked');
 		expect(await entriesShown()).toHaveLength(100);
 
-		await pick(OLDER);
+		await press('Show older');
 		await waitFor(async () => expect(await entriesShown()).toContain(1));
 	});
 });

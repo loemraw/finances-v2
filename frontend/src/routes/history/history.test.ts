@@ -6,9 +6,7 @@ import {
 	findAlert,
 	linksAbove,
 	offersOlder,
-	OLDER,
 	open,
-	pick,
 	prepare,
 	press,
 	settle,
@@ -175,7 +173,7 @@ describe('the history', () => {
 		expect(document.body).toHaveTextContent('Change 10.');
 		expect(document.body).not.toHaveTextContent('Change 9.');
 
-		await pick(OLDER);
+		await press('Show older');
 
 		await waitFor(() => expect(document.body).toHaveTextContent('Change 9.'));
 		expect(document.body).toHaveTextContent('New books');

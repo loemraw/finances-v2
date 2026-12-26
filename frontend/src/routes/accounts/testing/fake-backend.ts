@@ -483,7 +483,8 @@ export class FakeBackend {
 			/^\/api\/book\/main$/,
 			(_, body) => {
 				only(body, ['symbol', 'name']);
-				const symbol = required(body, 'symbol');
+				const typed = required(body, 'symbol');
+				const symbol = this.known(typed)?.symbol ?? typed.toUpperCase();
 				if (this.main !== null) throw new Refusal(409, `${this.main} is already the main asset`);
 				return this.write(`Make ${symbol} the main asset`, () => {
 					this.declare(symbol, text(body, 'name'));
@@ -619,8 +620,9 @@ export class FakeBackend {
 		]
 	];
 
-	/** Changes the books, as one entry in the history. */
+	/** Changes the books, as one entry in the history, unless they have a problem already. */
 	private write(message: string, change: () => Answer): Answer {
+		if (this.problem !== null) throw new Refusal(409, this.problem);
 		const before = {
 			main: this.main,
 			assets: this.assets.map((asset) => ({ ...asset, prices: [...asset.prices] })),
@@ -640,6 +642,12 @@ export class FakeBackend {
 		const end = start + Number(query.get('limit') ?? size);
 		const page = items.slice(start, end);
 		return { page, next: end < items.length ? `after-${page.at(-1)!.id}` : null };
+	}
+
+	/** The asset with this code, however it is typed. */
+	private known(code: string): StoredAsset | undefined {
+		const isSame = (asset: StoredAsset) => asset.symbol.toLowerCase() === code.toLowerCase();
+		return this.assets.find((asset) => asset.symbol === code) ?? this.assets.find(isSame);
 	}
 
 	private declare(symbol: string, name: string | null): StoredAsset {

@@ -10,7 +10,6 @@ import {
 	field,
 	findAlert,
 	findField,
-	kindPicker,
 	linkAbove,
 	noField,
 	open,
@@ -34,8 +33,7 @@ const KINDS = [
 async function openForm(kind = 'Checking'): Promise<void> {
 	await open('/accounts/new');
 	await findField('Name');
-	await waitFor(() => expect(kindPicker()).toBeDefined());
-	await choose(kindPicker()!, kind);
+	await choose(field('What is it?'), kind);
 }
 
 async function expectOpened(name: string): Promise<void> {
@@ -80,12 +78,30 @@ describe('adding an account', () => {
 		]);
 	});
 
-	it('can be any of six kinds', async () => {
+	it('can be any of six kinds, and is none of them until one is chosen', async () => {
 		backend.addDollar();
-		await openForm();
+		await open('/accounts/new');
 
-		const kinds = optionsOf(kindPicker()!).filter((option) => !/^choose/i.test(option));
-		expect(kinds).toEqual(KINDS.map(([name]) => name));
+		const kind = await findField('What is it?');
+		expect(optionsOf(kind)).toEqual(['Choose…', ...KINDS.map(([name]) => name)]);
+		expect(kind).toHaveDisplayValue('Choose…');
+	});
+
+	it('has to be told what it is', async () => {
+		backend.addDollar();
+		await open('/accounts/new');
+		await type(await findField('Name'), 'Everyday');
+		await press('Add account');
+
+		await expectFieldError('What is it?', 'Choose what it is');
+		await settle();
+		expect(backend.sent).toEqual([]);
+		expect(field('Name')).toHaveValue('Everyday');
+
+		await choose(field('What is it?'), 'Savings');
+		await press('Add account');
+		await expectOpened('Everyday');
+		expect(backend.sent).toEqual([post({ name: 'Everyday', kind: 'savings' })]);
 	});
 
 	it.each(KINDS)('sends "%s" as %s, and opens it in %s', async (name, kind, root) => {
@@ -249,13 +265,13 @@ describe('adding an account', () => {
 		await openWithBanks();
 		await type(field('Name'), 'Visa');
 		await choose(field('Bank (optional)'), 'Chase');
-		await choose(kindPicker()!, 'Savings');
+		await choose(field('What is it?'), 'Savings');
 		backend.accountCalled('Visa')!.kind = 'savings';
 		await press('Add account');
 
 		await findAlert('There is already an account called Visa at Chase');
 		expect(field('Name')).toHaveValue('Visa');
-		expect(kindPicker()).toHaveDisplayValue('Savings');
+		expect(field('What is it?')).toHaveDisplayValue('Savings');
 		expect(destinations).toEqual([]);
 	});
 

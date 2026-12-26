@@ -9,7 +9,6 @@ import {
 	field,
 	findAlert,
 	findField,
-	kindPicker,
 	linkAbove,
 	open,
 	openMainForm,
@@ -118,7 +117,7 @@ const SAVES: Save[] = [
 		from: '/accounts/new',
 		fill: async () => {
 			await type(await findField('Name'), 'Everyday');
-			await choose(kindPicker()!, 'Checking');
+			await choose(field('What is it?'), 'Checking');
 		},
 		method: 'POST',
 		path: /\/accounts$/,

@@ -1,7 +1,26 @@
 import { screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import { PAGES } from './testing/fake-kit.svelte';
-import { backend, expectAmount, open, pathTo, rowOf, settle, textOf } from './testing/harness';
+import {
+	backend,
+	choose,
+	destinations,
+	expectAmount,
+	field,
+	fillInMain,
+	findAlert,
+	findField,
+	open,
+	openMainForm,
+	pathTo,
+	press,
+	rowOf,
+	settle,
+	statusText,
+	submitOf,
+	textOf,
+	type
+} from './testing/harness';
 
 /** Books that were edited by hand and don't pass hledger's check. */
 
@@ -78,5 +97,85 @@ describe('when the books have a problem', () => {
 		backend.problem = null;
 		await open('/accounts', true);
 		await waitFor(noProblem);
+	});
+});
+
+describe('a save while the books have a problem', () => {
+	const ACCOUNT = pathTo('Assets:Ally Bank:Everyday');
+
+	const SAVES: { what: string; path: string; button: string; fill: () => Promise<void> }[] = [
+		{
+			what: 'an update',
+			path: ACCOUNT,
+			button: 'Save',
+			fill: async () => {
+				await press('Update USD');
+				await type(await findField('Quantity'), '45');
+				await type(field('Note (optional)'), 'Statement');
+			}
+		},
+		{
+			what: 'a new holding',
+			path: ACCOUNT,
+			button: 'Save holding',
+			fill: async () => {
+				await press('Add holding');
+				await choose(await findField("What's in it?"), 'Something new…');
+				await type(await findField('What is it?'), 'Boat');
+				await type(field('Price of one (USD, optional)'), '12,000');
+			}
+		},
+		{
+			what: 'a new account',
+			path: '/accounts/new',
+			button: 'Add account',
+			fill: async () => {
+				await type(await findField('Name'), 'Rainy day');
+				await choose(field('What is it?'), 'Savings');
+			}
+		},
+		{
+			what: 'a changed account',
+			path: `${ACCOUNT}/edit`,
+			button: 'Save changes',
+			fill: async () => type(await findField('Name'), 'Checking')
+		}
+	];
+
+	const typed = () =>
+		[...document.querySelectorAll<HTMLInputElement>('input, select')].map((input) => input.value);
+
+	/** Runs into a problem that came up after the page was opened, so nothing else shows it. */
+	async function expectRefused(save: () => Promise<void>): Promise<void> {
+		const before = typed();
+		noProblem();
+		backend.problem = PROBLEM;
+		await save();
+
+		await findAlert('2026.journal:12');
+		await findAlert('This transaction is unbalanced.');
+		await settle();
+		expect(typed()).toEqual(before);
+		expect(backend.sent).toHaveLength(1);
+		expect(backend.saved).toEqual([]);
+		expect(destinations).toEqual([]);
+		expect(statusText()).not.toMatch(/saved/i);
+	}
+
+	it.each(SAVES)('is refused with what hledger says, for $what', async ({ path, button, fill }) => {
+		addAccount();
+		await open(path);
+		await fill();
+		await settle();
+
+		await expectRefused(() => press(button));
+	});
+
+	it('is refused with what hledger says, for the main asset', async () => {
+		await open('/accounts');
+		const form = await openMainForm();
+		await fillInMain(form, 'EUR', 'Euro');
+
+		await expectRefused(async () => submitOf(form).click());
 	});
 });

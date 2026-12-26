@@ -8,7 +8,6 @@ import {
 	fillInMain,
 	findAlert,
 	findField,
-	mainSymbol,
 	noField,
 	open,
 	openMainForm,
@@ -192,14 +191,43 @@ describe('choosing the main asset', () => {
 		else expect(textOutsideTables()).toContain('No price');
 	});
 
-	it('needs to know what something new is called in the books', async () => {
+	it.each([
+		{ typed: 'usd', isThere: true, main: 'USD', called: 'US Dollar' },
+		{ typed: 'eur', isThere: false, main: 'EUR', called: 'Euro' }
+	])('ends up on $main when "$typed" is typed', async ({ typed, isThere, main, called }) => {
+		if (isThere) addHoldings();
+		await open('/accounts');
+		const form = await openMainForm();
+		await fillInMain(form, typed, called);
+		submitOf(form).click();
+
+		await waitFor(() => expect(backend.main).toBe(main));
+		await settle();
+		expect(backend.assets.filter(({ symbol }) => symbol.toUpperCase() === main)).toEqual([
+			expect.objectContaining({ symbol: main, name: called })
+		]);
+		expect(document.body).not.toHaveTextContent('Choose your main asset');
+		if (isThere) expectAmount(textOutsideTables(), '$1,400.75');
+	});
+
+	it('takes something new without a name', async () => {
+		await open('/accounts');
+		const form = await openMainForm();
+		await fillInMain(form, 'EUR', '');
+		submitOf(form).click();
+
+		await waitFor(() => expect(backend.main).toBe('EUR'));
+		expect(backend.sent.map((write) => write.body)).toEqual([{ symbol: 'EUR' }]);
+	});
+
+	it('needs the code of something new', async () => {
 		await open('/accounts');
 		const form = await openMainForm();
 		await fillInMain(form, '', 'Euro');
 		submitOf(form).click();
 
 		await waitFor(async () => {
-			expect(await mainSymbol(form)).toHaveAttribute('aria-invalid', 'true');
+			expect(await findField('Code', form)).toHaveAttribute('aria-invalid', 'true');
 		});
 		await settle();
 		expect(backend.sent).toEqual([]);
@@ -224,7 +252,7 @@ describe('choosing the main asset', () => {
 		submitOf(form).click();
 
 		await findAlert(reason);
-		expect(await mainSymbol(form)).toHaveValue('EUR');
+		expect(field('Code', form)).toHaveValue('EUR');
 		expect(backend.saved).toEqual([]);
 	});
 
