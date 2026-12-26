@@ -76,6 +76,8 @@ def test_a_name_can_be_used_once_per_bank(app: App, books: Folder) -> None:
     app.refused("POST", "/api/accounts", body, status=409)
     # Also when hledger would keep it somewhere else.
     app.refused("POST", "/api/accounts", {**body, "kind": "loan"}, status=409)
+    # hledger's queries ignore capitals, so these two would mix.
+    app.refused("POST", "/api/accounts", {**body, "name": "mAIN"}, status=409)
 
     app.send("POST", "/api/accounts", {**body, "bank": "Chase"})
     app.send("POST", "/api/accounts", {"name": "Main", "kind": "checking"})
@@ -306,13 +308,27 @@ def test_a_debt_stays_a_debt_when_renamed(app: App, books: Folder) -> None:
 def test_a_rename_never_merges_two_accounts(app: App, books: Folder) -> None:
     filled_for_rename(books)
 
-    for body in ({"name": "Savings Joint"}, {"bank": "Ally Bank Two"}):
+    taken = ({"name": "Savings Joint"}, {"name": "savings JOINT"})
+    for body in (*taken, {"bank": "Ally Bank Two"}):
         app.refused("PATCH", "/api/account", body, status=409, id=SAVINGS)
 
     # Its own name isn't taken, and saving without a change records none.
     before = app.changes()
     app.send("PATCH", "/api/account", {"name": "Savings"}, id=SAVINGS)
     assert app.changes() == before
+
+    # Nor is it taken with other capitals.
+    balances = books.balances()
+    renamed = app.send("PATCH", "/api/account", {"name": "SAVINGS"}, id=SAVINGS)
+    capitals = "Assets:Ally Bank:SAVINGS"
+    assert (renamed["id"], renamed["name"]) == (capitals, "SAVINGS")
+    assert SAVINGS not in app.accounts()
+    assert books.balances() == {
+        capitals + name.removeprefix(SAVINGS)
+        if name in (SAVINGS, f"{SAVINGS}:Goals")
+        else name: amounts
+        for name, amounts in balances.items()
+    }
 
 
 # Each would end the line, start a comment, end the name, or make another level.
@@ -370,11 +386,11 @@ def test_assets_that_would_break_the_file_are_refused(app: App, books: Folder) -
 
 
 def test_unusual_names_work_everywhere(app: App, books: Folder) -> None:
-    """Names with characters that mean something in a search, and ones that differ in case."""
+    """Names with characters that mean something in a search, and ones that start the same."""
     books.fill(accounts=ASSETS)
     names = [
         *("Savings (joint)", "C++ [old] fund?", "50/50", "Day.to$day", "Dayxto$day"),
-        *("jar", "Jar", "Für später, 日本", "* star", "a|b", "-e 2020"),
+        *("jar", "jar 2", "Für später, 日本", "* star", "a|b", "-e 2020"),
     ]
 
     ids = {}
