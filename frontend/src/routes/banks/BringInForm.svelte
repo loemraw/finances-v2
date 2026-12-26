@@ -109,7 +109,7 @@
 							<ProblemNotice problem={at.problem} />
 						{/if}
 						{#if choice.way === 'new'}
-							<AccountFields {draft} asksLast4={false} />
+							<AccountFields {draft} />
 						{:else if choice.way === 'here'}
 							<SelectField
 								label="Which account?"

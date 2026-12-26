@@ -209,6 +209,33 @@ describe('"Add it"', () => {
 		});
 	});
 
+	it.each([
+		{ given: 'Everyday Checking (4821)', name: 'Everyday Checking', last4: '4821' },
+		{ given: 'Freedom Card®(4821)', name: 'Freedom Card', last4: '4821' },
+		{ given: 'Total Checking™ \uFFFD\uFFFD', name: 'Total Checking', last4: '' },
+		{ given: 'Savings (482)', name: 'Savings (482)', last4: '' },
+		{ given: 'Savings (48213)', name: 'Savings (48213)', last4: '' },
+		{ given: '(4821) Savings', name: '(4821) Savings', last4: '' },
+		{ given: '(4821)', name: '(4821)', last4: '' }
+	])('makes of $given what a person would', async ({ given, name, last4 }) => {
+		backend.addDollar();
+		const checking = banks.accountAt('Citi™', given, '5.00');
+		banks.addConnection([checking]);
+		await openBanks();
+		const place = await addAs(given, 'Checking');
+
+		expect(field('Name', place)).toHaveValue(name);
+		expect(field('Last 4 digits (optional)', place)).toHaveValue(last4);
+		expect(bankIn(place)).toBe('Citi');
+
+		await bringIn('Citi™');
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+		const digits = last4 ? { last4 } : {};
+		expect(askedFor().accounts).toEqual([
+			as(checking, { new: { name, bank: 'Citi', kind: 'checking', ...digits } })
+		]);
+	});
+
 	it('brings in what was chosen and typed, and says what came with it', async () => {
 		const { twoBanks, listed } = addBanks();
 		await openBanks();
