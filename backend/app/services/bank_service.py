@@ -53,5 +53,8 @@ class BankService(Protocol):
     def fetch(self, access: str, asked: Asked) -> Answer:
         """What every account holds, and the transactions of those in `starts`."""
 
-    def end(self, access: Callable[[], str]) -> None:
-        """Give up the access, so that nobody can use it any more. Raises if that didn't work."""
+    def end(self, access: Callable[[], str]) -> str | None:
+        """Give up the access, so that nobody can use it any more. Raises if that didn't work.
+
+        Says what the person has to know about it, if there's anything.
+        """

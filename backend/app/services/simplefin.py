@@ -79,8 +79,9 @@ class SimpleFin:
     def source(self, connection_id: str, name: str) -> Source:
         return Source(prefix=f"simplefin/{connection_id}/", title="SimpleFIN", changes_ids=False)
 
-    def end(self, access: Callable[[], str]) -> None:
+    def end(self, access: Callable[[], str]) -> str | None:
         """Only its owner can end it, at SimpleFIN."""
+        return None
 
     def claim_address(self, token: str) -> str:
         """The address in a setup token, however it was pasted."""

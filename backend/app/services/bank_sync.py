@@ -91,10 +91,12 @@ class Banks:
             connection.store_access(self._claim(token))
             return self._look(connection, tags_of)
 
-    def disconnect(self, connection_id: str) -> None:
+    def disconnect(self, connection_id: str) -> str | None:
+        """Forget a connection. Says what the person has to know, if there's anything."""
         with self._connections.using(connection_id) as connection:
-            self._services[connection.kept.provider].end(connection.access)
+            note = self._services[connection.kept.provider].end(connection.access)
             connection.remove()
+        return note
 
     # Plaid's page
 

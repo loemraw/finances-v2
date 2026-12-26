@@ -16,6 +16,7 @@ from ..schemas import (
     CategoriesOut,
     ConnectionOut,
     ConnectionsOut,
+    DisconnectedOut,
     EntryDeleteIn,
     EntryOut,
     EntryUpdateIn,
@@ -216,10 +217,14 @@ def use_new_token(
 
 
 @router.delete(
-    "/connections/{connection_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["connections"]
+    "/connections/{connection_id}",
+    response_model=DisconnectedOut,
+    responses={status.HTTP_204_NO_CONTENT: {"description": "There's nothing else to know"}},
+    tags=["connections"],
 )
-def disconnect(banks: OurBanks, connection_id: str) -> Response:
-    banks.disconnect(connection_id)
+def disconnect(banks: OurBanks, connection_id: str) -> DisconnectedOut | Response:
+    if note := banks.disconnect(connection_id):
+        return DisconnectedOut(note=note)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

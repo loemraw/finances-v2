@@ -246,6 +246,7 @@ class BankAccountOut(BaseModel):
     holdings: int
     account: str | None
     problem: ProblemOut | None
+    listed: bool  # whether the bank still has it, so that nothing else can be in its place
     # Whether a positive balance is owed. Null if it's no card or loan, or not known yet.
     owed: bool | None
     asks_owed: bool  # a positive balance waits for that answer
@@ -260,6 +261,10 @@ class ConnectionOut(BaseModel):
     synced: datetime | None
     problem: ProblemOut | None
     accounts: list[BankAccountOut]
+
+
+class DisconnectedOut(BaseModel):
+    note: str  # what the person has to know about it
 
 
 class PlaidOut(BaseModel):

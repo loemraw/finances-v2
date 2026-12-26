@@ -224,13 +224,19 @@ class Plaid:
 
     # A connection
 
-    def end(self, access: Callable[[], str]) -> None:
+    def end(self, access: Callable[[], str]) -> str | None:
         try:
             self._ask("/item/remove", {"access_token": access()})
         except PlaidError as exc:
-            # It has ended already, or it belongs to other keys, so that these can't end it.
-            if exc.code not in ("ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"):
+            if exc.code == "INVALID_ACCESS_TOKEN":
+                # With the keys of now there's nothing to end, and the ones of then may be gone.
+                return (
+                    "It was connected with other Plaid keys, so Plaid couldn't be told, and may "
+                    "still count it."
+                )
+            if exc.code != "ITEM_NOT_FOUND":  # it has ended already
                 raise _failure(exc) from None
+        return None
 
     def fetch(self, access: str, asked: Asked) -> Answer:
         name = asked.name
@@ -418,7 +424,6 @@ def _failure(exc: PlaidError) -> DomainError:
         )
     if exc.code == "INVALID_ACCESS_TOKEN":
         return ServiceUnavailableError(
-            "Plaid doesn't know this connection with the app's keys. Were they, or PLAID_BASE_URL, "
-            "changed since it was made?"
+            "Plaid doesn't know this connection with the app's keys. Check them, or disconnect it."
         )
     return UpstreamProviderError(f"Plaid couldn't do that, so nothing was changed. It says: {exc}")

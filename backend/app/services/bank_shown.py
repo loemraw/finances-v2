@@ -68,6 +68,8 @@ def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> Conne
     accounts = []
     for key, account in kept.accounts.items():
         name = here.get(f"{prefix}{key}")
+        if name is None and not account.is_listed:
+            continue  # nothing can be done with it any more
         identity = known[name] if name is not None else None
         balance, asks_owed = None, False
         if account.balance is not None:
@@ -87,6 +89,7 @@ def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> Conne
                 holdings=account.holdings,
                 account=name,
                 problem=_problem(problem),
+                listed=account.is_listed,
                 owed=identity.owed if identity and not account.is_signed else None,
                 asks_owed=asks_owed,
                 kind=account.kind,

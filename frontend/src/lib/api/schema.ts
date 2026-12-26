@@ -554,6 +554,8 @@ export interface components {
             kind: components["schemas"]["Kind"] | null;
             /** Last4 */
             last4: string | null;
+            /** Listed */
+            listed: boolean;
             /** Name */
             name: string;
             /** Owed */
@@ -649,6 +651,11 @@ export interface components {
             /** Connections */
             connections: components["schemas"]["ConnectionOut"][];
             plaid: components["schemas"]["PlaidOut"];
+        };
+        /** DisconnectedOut */
+        DisconnectedOut: {
+            /** Note */
+            note: string;
         };
         /** EntryDeleteIn */
         EntryDeleteIn: {
@@ -1362,6 +1369,15 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisconnectedOut"];
+                };
+            };
+            /** @description There's nothing else to know */
             204: {
                 headers: {
                     [name: string]: unknown;
