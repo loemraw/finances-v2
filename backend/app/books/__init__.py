@@ -2,7 +2,16 @@
 
 from .books import Books
 from .draft import Draft
-from .hledger import amount_of, exact_name, exactly, priced, quantity, query_terms, table
+from .hledger import (
+    amount_of,
+    exact_name,
+    exactly,
+    parse_report,
+    priced,
+    quantity,
+    query_terms,
+    table,
+)
 from .names import asset_name
 from .records import Change, Entry
 
@@ -15,6 +24,7 @@ __all__ = [
     "asset_name",
     "exact_name",
     "exactly",
+    "parse_report",
     "priced",
     "quantity",
     "query_terms",

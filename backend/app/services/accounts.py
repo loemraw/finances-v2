@@ -174,11 +174,12 @@ def _confirm_quantity(draft: Draft, entry_id: str, meant: Decimal, asset: str) -
 
     How it reads one depends on how the asset is declared and on `decimal-mark` lines.
     """
-    [entry] = draft.report("print", f"tag:^id$=^{entry_id}$")
-    [read] = [p["pbalanceassertion"] for p in entry["tpostings"] if p["pbalanceassertion"]]
-    # hledger's JSON stops at 10 decimals.
-    if abs(quantity(read["baamount"]) - meant) > Decimal("1e-9"):
-        raise _misread(meant, asset)
+    # Nothing is found if main.journal leaves the file out. Then the books refuse the change.
+    for entry in draft.report("print", f"tag:^id$=^{entry_id}$"):
+        for assertion in filter(None, (p["pbalanceassertion"] for p in entry["tpostings"])):
+            # hledger's JSON stops at 10 decimals.
+            if abs(quantity(assertion["baamount"]) - meant) > Decimal("1e-9"):
+                raise _misread(meant, asset)
 
 
 def _confirm_price(draft: Draft, day: date, meant: Decimal, asset: str, main: str) -> None:
@@ -274,11 +275,13 @@ def _refuse_if_taken(new_id: str, name: str, bank: str | None, others: Iterable[
         if _is_under(taken, wanted):
             raise ConflictError(
                 f"{name} is already the name of a bank, so an account without one can't have it."
+                if bank is None and other.bank
+                else f"There's already an account under that name: {other.name}."
             )
-        if _is_under(wanted, taken) and other.tags:
+        if _is_under(wanted, taken) and other.bank != bank:
             raise ConflictError(
-                f"There's an account without a bank called {other.name}. Rename that one first, "
-                "or put it at the bank."
+                f"There's an account called {other.name} without that bank. Rename it first, or "
+                "put it at the bank."
             )
 
 

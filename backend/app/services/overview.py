@@ -23,6 +23,7 @@ from ..schemas import (
     TotalOut,
 )
 from .errors import DomainValidationError, NotFoundError
+from .unmoved import read_unmoved, unmoved_command
 
 OWNED = "^(Assets|Liabilities):"
 # Where the difference goes when someone says what an account holds.
@@ -178,6 +179,13 @@ class _Reports:
             if holding := self._holding(row["account"].strip("()[]")):
                 self.last_moved[holding] = max(row["date"], self.last_moved.get(holding, ""))
 
+        for found in read_unmoved(self._said["unmoved"]):
+            holding = found.account, found.asset
+            self._quantities[found.account].setdefault(found.asset, Decimal(0))
+            if self.main is not None:
+                self._values.setdefault(holding, Decimal(0))
+            self.last_moved[holding] = max(found.day, self.last_moved.get(holding, ""))
+
         ones = self.amounts("prices")
         named = {symbol: f"{_ONE_OF}:{number}" for number, symbol in enumerate(symbols)}
         self._prices = {
@@ -200,6 +208,7 @@ class _Reports:
         commands = {
             "names": ["accounts", OWNED],
             "moves": ["register", "-E", "-O", "csv", "--pivot", "acct:cur", OWNED, *until],
+            "unmoved": unmoved_command(OWNED, *until),
             "price list": ["prices", f"date:..{tomorrow}"],
             "holdings": by_holding,
             "assets": by_asset,
