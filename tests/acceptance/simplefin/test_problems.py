@@ -16,7 +16,9 @@ from .bank import (
     SAVINGS,
     SPENT,
     Bank,
+    Seen,
     account,
+    midnight,
     moved,
     seen,
     shares,
@@ -89,11 +91,11 @@ def test_one_bank_with_a_problem(bank: Bank) -> None:
     assert bank.connection()["problem"] is None
 
 
-@pytest.mark.parametrize("silent", [True, False], ids=["left out", "with an error"])
+@pytest.mark.parametrize("problem", ["left out", "with an error", "unreadable"])
 def test_nothing_is_missed_while_an_account_has_a_problem(
-    bank: Bank, silent: bool
+    bank: Bank, problem: str
 ) -> None:
-    """The card isn't there in the first sync, or comes empty and with an error."""
+    """The card isn't there in the first sync, comes empty with an error, or makes no sense."""
     day = bank.day
     has = [
         moved("0", day(-70), "-7.00", "Before"),
@@ -105,10 +107,12 @@ def test_nothing_is_missed_while_an_account_has_a_problem(
     bank.reports(checking, account("Card", "-130.00", *has))
     bank.connect()
     choices = bank.choices("Checking", "Card")
-    if silent:
+    if problem == "left out":
         bank.reports(checking)
-    else:
+    elif problem == "with an error":
         bank.reports(checking, account("Card", "-130.00"), errors=[error])
+    else:
+        bank.reports(checking, account("Card", "N/A", *has))
 
     bank.add(choices, since=-60)
 
@@ -132,7 +136,7 @@ def test_nothing_is_missed_while_an_account_has_a_problem(
     assert bank.problems()["Card"] is None
 
 
-HOW = ["500", "network", "halfway", "garbage", "too long"]
+HOW = ["500", "network", "halfway", "garbage", "empty", "too long"]
 
 
 @pytest.mark.parametrize("how", HOW)
@@ -296,6 +300,47 @@ def test_an_account_kept_by_hand_continues(bank: Bank) -> None:
     # The next sync asks for those days again, and still doesn't take them.
     assert bank.sync()["added"] == 0
     assert len(bank.books.entries()) == 3
+
+
+def test_what_was_here_before_it_posted_comes_in_once(bank: Bank) -> None:
+    """By hand, or from an earlier connection. Both date it when it happened."""
+    day = bank.day
+    bank.write(
+        accounts=f"commodity 1,000.00 USD\naccount {CARD}  "
+        "; kind:credit_card, bank:River Bank, everyday:\n"
+        "account Expenses:Food\naccount Equity:Start\n",
+        entries=f"{day(-60)} Start\n    {CARD}  -100 USD\n    Equity:Start\n\n"
+        f"{day(-7)} * Dinner\n    Expenses:Food  20 USD\n    {CARD}\n",
+    )
+    dinner = moved("1", day(-5), "-20.00", "DINNER", transacted_at=midnight(day(-7)))
+    tea = moved("2", day(-3), "-3.00", "Tea", transacted_at=midnight(day(-6)))
+    lunch = moved("3", day(-1), "-9.00", "Lunch", transacted_at=midnight(day(-2)))
+    bank.reports(account("Card", "-123.00", dinner, tea))
+    expected = [
+        Seen(
+            day(-7), "*", "Dinner", {"Expenses:Food": Decimal(20), CARD: -Decimal(20)}
+        ),
+        seen(day(-6), "Tea", "-3", CARD, SPENT),
+    ]
+
+    def continue_it() -> None:
+        bank.connect()
+        [choice] = bank.choices("Card")
+        body = [{"id": choice["id"], "account": CARD}]
+        assert bank.add(body, since=-30)["added"] == 1
+        assert bank.listed() == expected
+        assert bank.sync()["added"] == 0
+        assert bank.listed() == expected
+
+    continue_it()
+    assert bank.books.balance(CARD) == {"USD": Decimal(-123)}
+
+    path = f"/api/connections/{bank.connection()['id']}"
+    bank.app.without_content("DELETE", path, {})
+    bank.reports(account("Card", "-132.00", dinner, tea, lunch))
+    expected.append(seen(day(-2), "Lunch", "-9", CARD, SPENT))
+    continue_it()
+    assert bank.books.balance(CARD) == {"USD": Decimal(-132)}
 
 
 def test_too_many_requests(bank: Bank) -> None:

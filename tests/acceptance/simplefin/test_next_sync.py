@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from decimal import Decimal
 from typing import Any
 
@@ -273,6 +274,33 @@ def test_undoing_a_sync(bank: Bank) -> None:
     assert {a["account"] for a in bank.connection()["accounts"]} == {None}
     bank.add(choices, since=-90)
     assert (bank.listed(), bank.books.balances()) == (everything, balances)
+
+
+def test_an_older_sync_waits_for_the_newer_ones(bank: Bank) -> None:
+    day = bank.day
+    tea, cinema = moved("1", day(-3), "-1", "Tea"), moved("1", day(-2), "-20", "Cinema")
+    bank.reports(account("Checking", "100"), account("Card", "0"))
+    bank.start("Checking", "Card")
+    bank.reports(account("Checking", "99", tea), account("Card", "0"))
+    time.sleep(1)  # nobody syncs twice in a second
+    bank.sync()
+    bank.reports(account("Checking", "99", tea), account("Card", "-20", cinema))
+    time.sleep(1)
+    bank.sync()
+    [third, second, first, *_] = [change["id"] for change in bank.app.changes()]
+    everything = bank.listed()
+
+    # Also when the newer one was about another account.
+    for change in (first, second):
+        bank.app.refused("POST", f"/api/history/{change}/undo", {}, status=409)
+    assert bank.listed() == everything
+
+    bank.app.undo(third)
+    bank.app.refused("POST", f"/api/history/{first}/undo", {}, status=409)
+    bank.app.undo(second)
+    assert bank.listed() == []
+    assert bank.sync()["added"] == 2
+    assert bank.listed() == everything
 
 
 def test_what_the_bank_sent_is_kept(bank: Bank) -> None:

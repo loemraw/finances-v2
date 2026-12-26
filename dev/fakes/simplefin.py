@@ -22,7 +22,7 @@ Control endpoints:
   POST /_control/fail              {"mode", "after"}: how `/accounts` fails, once it has answered
                                    `after` more requests. Mode is an HTTP status, "network" (no
                                    answer), "halfway" (it stops in the middle), "garbage" (not
-                                   JSON), or null to work again.
+                                   JSON), "empty" (JSON with nothing in it), or null to work again.
   POST /_control/set-state         replace any of:
       accounts, connections        what the banks report, as in an answer. An account's
                                    `transactions` are all there are: the dates asked for decide
@@ -30,6 +30,7 @@ Control endpoints:
                                    there if it's asked for.
       errlist                      problems to report: {code, msg, conn_id?, account_id?}
       delay                        seconds until `/accounts` answers. Others are answered meanwhile.
+                                   Set to 0, it lets go of the answers that are still waiting.
       padding                      bytes of spaces to add to an answer
       redirect                     another address that `/accounts` sends people to
       access_url                   what a token is exchanged for, instead of an access to this one
@@ -329,6 +330,8 @@ def accounts(state: dict[str, Any], query: dict[str, str], authorization: str) -
         return Reply(302, "", headers={"Location": state["redirect"]}, delay=delay)
     if fail == "garbage":
         return Reply(200, "<html>We'll be right back</html>", delay=delay)
+    if fail == "empty":
+        return Reply(200, {}, delay=delay)
     if query.get("version") != "2":
         return Reply(400, "This stand-in only knows version=2", delay=delay)
 
@@ -403,6 +406,7 @@ def control(
 
 def build_handler(state_path: Path) -> type[BaseHTTPRequestHandler]:
     lock = threading.Lock()
+    let_go = threading.Event()  # another one each time
 
     class SimpleFINHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -415,13 +419,19 @@ def build_handler(state_path: Path) -> type[BaseHTTPRequestHandler]:
             self._answer("POST")
 
         def _answer(self, method: str) -> None:
+            nonlocal let_go
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)
             with lock:
                 state = load_state(state_path)
                 reply = self._decide(state, method, raw)
                 save_state(state_path, state)
-            time.sleep(reply.delay)
+                if not state["delay"]:
+                    let_go.set()
+                    let_go = threading.Event()
+                waiting = let_go
+            if reply.delay:
+                waiting.wait(reply.delay)
             self._send(reply)
 
         def _decide(self, state: dict[str, Any], method: str, raw: bytes) -> Reply:

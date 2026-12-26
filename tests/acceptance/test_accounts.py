@@ -560,3 +560,46 @@ def test_unusual_names_work_everywhere(app: App, books: Folder) -> None:
     expected[r"\1 & \g<0>"] = expected.pop("jar")
     expected["Elsewhere"] = expected.pop("Day.to$day")
     assert {a["name"]: held(a)["USD"] for a in app.accounts().values()} == expected
+
+
+def test_an_asset_with_an_odd_symbol(app: App, books: Folder) -> None:
+    """Fidelity calls its cash SPAXX**. It works, or it's refused and nothing has changed."""
+    books.fill(accounts=ASSETS)
+    body = {"name": "Brokerage", "bank": "Fidelity", "kind": "investments"}
+    account_id = app.send("POST", "/api/accounts", body)["id"]
+    app.update(account_id, asset="USD", quantity="10")
+    update = {
+        "asset": "SPAXX**",
+        "quantity": "2400.123456",
+        "price": "1",
+        "date": books.day(),
+    }
+
+    response = app.client.post(
+        "/api/account/updates", json=update, params={"id": account_id}
+    )
+
+    expected = {"USD": Decimal(10)}
+    if response.is_success:
+        expected["SPAXX**"] = Decimal("2400.123456")
+    else:
+        assert response.status_code == 422, response.text
+        app.refused("POST", "/api/account/updates", update, id=account_id)
+        assert "SPAXX**" in response.json()["detail"]
+        assert "expression" not in response.json()["detail"]  # that's about a search
+    assert books.balance(account_id) == expected
+
+    # Every page still answers.
+    assert held(app.account(account_id)) == expected
+    assert held(app.accounts()[account_id]) == expected
+    assert total(app.get("/api/accounts")) == (sum(expected.values()), [])
+    for asset, quantity in expected.items():
+        [entry] = app.register(account_id, asset)["entries"]
+        assert number(entry["balance"]) == quantity
+        assert "to_review" in app.transactions(q=f"{asset}")
+    symbols = {asset["symbol"] for asset in app.get("/api/book")["assets"]}
+    assert ("SPAXX**" in symbols) is response.is_success
+    for path in ("/api/transactions", "/api/categories", "/api/history"):
+        app.get(path)
+    assert app.get("/api/connections") == {"connections": []}
+    app.update(account_id, asset="USD", quantity="20")

@@ -31,6 +31,7 @@ def test_in_one_sync(bank: Bank) -> None:
             "500.00",
             moved("1", day(-20), "-200.00", "Card autopay"),
             moved("2", day(-8), "75.00", "From savings"),
+            moved("3", day(-2), "-3.00", "Kiosk"),
         ),
         account("Card", "-10.00", moved("1", day(-15), "200.00", "Thank you")),
         account("Savings", "900.00", moved("1", day(-9), "-75.00", "To checking")),
@@ -38,10 +39,12 @@ def test_in_one_sync(bank: Bank) -> None:
 
     answer = bank.start("Checking", "Card", "Savings")
 
-    [first, second] = bank.listed()
+    [first, second, kiosk] = bank.listed()
     assert first.changes == {CHECKING: Decimal(-200), CARD: Decimal(200)}
     assert second.changes == {SAVINGS: Decimal(-75), CHECKING: Decimal(75)}
-    assert (first.mark, second.mark, answer["moves"]) == ("!", "!", 2)
+    assert first.mark == second.mark == "!"
+    assert kiosk == seen(day(-2), "Kiosk", "-3", CHECKING, SPENT)
+    assert (answer["added"], answer["moves"]) == (1, 2)  # what moved isn't new as well
     assert day(-20) <= first.date <= day(-15) and day(-9) <= second.date <= day(-8)
     for name, held in ((CHECKING, 500), (CARD, -10), (SAVINGS, 900)):
         assert bank.books.balance(name) == {"USD": Decimal(held)}
@@ -63,25 +66,31 @@ def test_in_two_syncs(bank: Bank) -> None:
         seen(day(-3), "To Summit", "-500", CHECKING, SPENT),
     ]
 
+    tea = moved("3", day(-1), "-1.00", "Tea")
     arrived = moved("9", day(-2), "500.00", "Deposit")
     bank.reports(
-        account("Checking", "300.00", paid, invested),
+        account("Checking", "299.00", paid, invested, tea),
         account("Card", "-10.00", moved("9", day(-2), "200.00", "Thank you")),
         account("Brokerage", "1500.00", arrived, bank="Summit Investments"),
     )
     answer = bank.sync()
 
-    assert answer["moves"] == 2
-    [first, second] = bank.listed()
+    assert (answer["added"], answer["moves"]) == (1, 2)
+    message = bank.app.changes()[0]["message"]
+    assert message.startswith("Sync SimpleFIN: 1 new transaction, 2 moves")
+    [first, second, third] = bank.listed()
+    assert third == seen(day(-1), "Tea", "-1", CHECKING, SPENT)
     assert first.changes == {CHECKING: Decimal(-200), CARD: Decimal(200)}
     assert second.changes == {CHECKING: Decimal(-500), BROKERAGE: Decimal(500)}
     assert first.mark == second.mark == "!"
     balances = bank.books.balances()
-    assert balances[CHECKING] == {"USD": Decimal(300)}
+    assert balances[CHECKING] == {"USD": Decimal(299)}
     assert balances[CARD] == {"USD": Decimal(-10)}
     assert balances[BROKERAGE] == {"USD": Decimal(1500)}
-    assert SPENT not in balances
-    assert bank.sync()["moves"] == 0
+    assert balances[SPENT] == {"USD": Decimal(1)}
+    assert EARNED not in balances
+    again = bank.sync()
+    assert (again["added"], again["moves"]) == (0, 0)
 
 
 Side = tuple[str, int, str]  # account, day, amount
