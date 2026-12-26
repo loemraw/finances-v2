@@ -8,6 +8,7 @@ export type Total = Schemas['TotalOut'];
 export type Register = Schemas['RegisterOut'];
 export type RegisterEntry = Schemas['RegisterEntryOut'];
 export type HoldingUpdate = Schemas['HoldingUpdateIn'];
+export type BankSays = Schemas['BankSaysOut'];
 export type Kind = Schemas['Kind'];
 
 export const KINDS: { value: Kind; label: string }[] = [

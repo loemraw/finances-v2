@@ -15,9 +15,10 @@ from ..schemas import (
     TransactionOut,
     TransactionUpdateIn,
 )
-from .accounts import _checked as checked
+from .accounts import checked
 from .errors import ConflictError, DomainValidationError
 from .overview import is_owned, main_asset
+from .register import read_entry
 from .search import TO_REVIEW, search_terms
 from .transactions import (
     categories_among,
@@ -139,8 +140,8 @@ def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> E
         draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
         draft.replace(entry_id, text, expected=expected)
         # Read before the save counts, because nothing may fail after that.
-        entry = draft.entry(entry_id)
-    return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
+        entry = read_entry(draft, entry_id)
+    return entry
 
 
 def review_all(books: Books, *, q: str, version: str) -> None:

@@ -27,6 +27,8 @@
 		main: string | null;
 		/** Start on the price, for someone who came here to add one. */
 		startOnPrice?: boolean;
+		/** What the bank says, to start from instead of what the books have. */
+		said?: { quantity: string; day: string };
 		/** Whether anything on the page is being saved. The page clears it after `onsaved`. */
 		busy: boolean;
 		/** With the day it was saved for, and whether something newer stays current. */
@@ -39,6 +41,7 @@
 		holding,
 		main,
 		startOnPrice = false,
+		said,
 		busy = $bindable(),
 		onsaved,
 		oncancel
@@ -47,9 +50,9 @@
 	// The figures the form opened with. The page may reload the current ones while it is open.
 	const opened = untrack(() => ({ quantity: holding.quantity, price: holding.price ?? '' }));
 
-	let quantity = $state(opened.quantity);
+	let quantity = $state(untrack(() => said?.quantity ?? opened.quantity));
 	let newPrice = $state(opened.price);
-	let day = $state(today());
+	let day = $state(untrack(() => said?.day ?? today()));
 	let note = $state('');
 	let errors = $state<{ quantity?: string; price?: string; day?: string }>({});
 	let error = $state<string | null>(null);

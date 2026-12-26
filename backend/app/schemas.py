@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    model_validator,
 )
 
 from .money import canonicalize_quantity, canonicalize_rate
@@ -109,6 +110,24 @@ class TotalOut(BaseModel):
     missing: list[str]
 
 
+class AmountOut(BaseModel):
+    asset: str
+    quantity: str
+
+
+class BankSaysOut(BaseModel):
+    """What the bank of a synced account last said that it has, with the sign it has here."""
+
+    balance: AmountOut
+    date: str
+    differs: bool
+
+
+class ProblemOut(BaseModel):
+    message: str
+    url: str | None
+
+
 class HoldingOut(BaseModel):
     asset: str
     quantity: str
@@ -129,6 +148,8 @@ class AccountOut(BaseModel):
     updated: str | None
     total: TotalOut
     holdings: list[HoldingOut]
+    bank_says: BankSaysOut | None
+    bank_problem: ProblemOut | None  # why it may not be as its bank has it
 
 
 class BankTotalOut(BaseModel):
@@ -212,10 +233,76 @@ class EntryOut(BaseModel):
     text: str
     file: str
     line: int
+    recognized_move: bool  # a sync made it out of two transactions
 
 
 class EntryDeleteIn(_Input):
     expected: str
+
+
+# Banks
+
+
+class BankAccountOut(BaseModel):
+    id: str
+    name: str
+    bank: str
+    balance: AmountOut | None  # null together with its day, if there never was a readable one
+    balance_date: str | None
+    holdings: int
+    account: str | None
+    problem: ProblemOut | None
+    # Whether a positive balance is owed. Null if it's no card or loan, or not known yet.
+    owed: bool | None
+    asks_owed: bool  # a positive balance waits for that answer
+
+
+class ConnectionOut(BaseModel):
+    id: str
+    provider: Literal["simplefin"]
+    name: str
+    synced: datetime | None
+    problem: ProblemOut | None
+    accounts: list[BankAccountOut]
+
+
+class ConnectionsOut(BaseModel):
+    connections: list[ConnectionOut]
+
+
+class TokenIn(_Input):
+    token: Annotated[str, StringConstraints(max_length=5000)]
+
+
+class BankAccountIn(_Input):
+    """An account at the bank to bring in: as a new one, or into one that's already here."""
+
+    id: str
+    owed: bool | None = None  # whether a positive balance is what's owed
+    new: AccountCreateIn | None = None
+    account: str | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> Self:
+        if (self.new is None) == (self.account is None):
+            raise ValueError("Say for each account whether it's a new one or which one it is.")
+        return self
+
+
+class BankAccountsIn(_Input):
+    since: Day
+    accounts: Annotated[list[BankAccountIn], Field(min_length=1)]
+
+
+class OwedIn(_Input):
+    owed: bool
+
+
+class SyncOut(BaseModel):
+    added: int
+    moves: int
+    balances: int
+    connection: ConnectionOut
 
 
 # Transactions
@@ -234,11 +321,6 @@ class Review(StrEnum):
 
     TO_REVIEW = "to_review"
     REVIEWED = "reviewed"
-
-
-class AmountOut(BaseModel):
-    asset: str
-    quantity: str
 
 
 class PostingOut(BaseModel):
