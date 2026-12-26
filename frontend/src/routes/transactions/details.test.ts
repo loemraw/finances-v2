@@ -49,7 +49,8 @@ describe('the details of a transaction', () => {
 		await openText('Big Store, Dec 5', id);
 
 		const said = ['Food: Groceries', 'Clothes', 'Checking', 'cake', 'hats', 'for the party'];
-		for (const part of [...said, '2026.journal']) expect(pageText()).toContain(part);
+		for (const part of said) expect(pageText()).toContain(part);
+		expect(pageText(), 'the file and the line').toMatch(/2026\.journal\D{1,10}12\b/);
 		for (const amount of ['40.00', '44.25', '84.25']) {
 			// The spec doesn't say which sign the parts have.
 			expect(pageText()).toContain(amount);

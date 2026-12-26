@@ -17,8 +17,10 @@ import {
 import { COUNT_IS_OFF } from './testing/fake-transactions';
 import {
 	addBooks,
+	chooseIn,
 	expectCategory,
 	fillInCategory,
+	groupsOf,
 	HARDWARE,
 	listed,
 	MARKET,
@@ -44,10 +46,13 @@ describe('the category of a transaction', () => {
 	it('is changed in its row, which also marks it as reviewed', async () => {
 		const { wholeFoods, market } = addBooks();
 		const before = transactions.textOf(wholeFoods);
+		transactions.declare('Expenses:Travel', 'Income:Salary');
 		await openList();
-		expect(optionsOf(picker(WHOLE_FOODS))).toEqual(
-			expect.arrayContaining(['Food: Groceries', 'Household', 'Rent', 'Something new…'])
-		);
+		expect(groupsOf(picker(WHOLE_FOODS))).toEqual({
+			'Money out': ['Food: Groceries', 'Household', 'Rent', 'Travel'],
+			'Money in': ['Salary']
+		});
+		expect(optionsOf(picker(WHOLE_FOODS)).at(-1)).toBe('Something new…');
 
 		await choose(picker(WHOLE_FOODS), 'Household');
 		await toReview(2);
@@ -60,6 +65,26 @@ describe('the category of a transaction', () => {
 		await expectCategory({ who: MARKET, id: market }, { ...GROCERIES, toReview: true });
 		expect(backend.saved, 'one change to undo').toHaveLength(1);
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('is the right one of two that are called the same', async () => {
+		const { wholeFoods, market } = addBooks();
+		transactions.declare('Expenses:Gifts', 'Income:Gifts');
+		await openList();
+		await chooseIn(picker(WHOLE_FOODS), 'Money in', 'Gifts');
+		await toReview(2);
+		await chooseIn(picker(MARKET), 'Money out', 'Gifts');
+		await toReview(1);
+		await settle();
+
+		for (const [who, id, account, group] of [
+			[WHOLE_FOODS, wholeFoods, 'Income:Gifts', 'Money in'],
+			[MARKET, market, 'Expenses:Gifts', 'Money out']
+		] as const) {
+			await expectCategory({ who, id }, { account, name: 'Gifts', toReview: false });
+			const chosen = picker(who).selectedOptions[0]!.closest('optgroup');
+			expect(chosen, who).toHaveAccessibleName(group);
+		}
 	});
 
 	it('can be something new, whose name stays when saving it fails', async () => {
@@ -81,7 +106,7 @@ describe('the category of a transaction', () => {
 			{ who: WHOLE_FOODS, id: wholeFoods },
 			{ account: 'Income:Side jobs', name: 'Side jobs', toReview: false }
 		);
-		await waitFor(() => expect(optionsOf(picker(MARKET))).toContain('Side jobs'));
+		await waitFor(() => expect(groupsOf(picker(MARKET))['Money in']).toEqual(['Side jobs']));
 	});
 
 	it('is what it was after giving up on something new', async () => {
@@ -209,9 +234,11 @@ describe('marking as reviewed', () => {
 
 	it('marks all that the search shows, as one change', async () => {
 		const { wholeFoods, market, hardware } = addBooks();
+		await openList();
+		expect(screen.queryByRole('button', { name: /^Mark all/ }), 'without a search').toBeNull();
 		await openList('/transactions?q=status:!');
 		expect(screen.getByRole('button', { name: 'Mark all 3 as reviewed' })).toBeVisible();
-		await openList('/transactions?q=whole+status:!');
+		await openList('/transactions?q=whole');
 
 		await press('Mark all 2 as reviewed');
 		await toReview(1);
@@ -219,7 +246,24 @@ describe('marking as reviewed', () => {
 		const marks = [wholeFoods, market, hardware].map((id) => transactions.get(id).review);
 		expect(marks).toEqual(['reviewed', 'reviewed', 'to_review']);
 		expect(backend.saved).toHaveLength(1);
-		expect(screen.queryByRole('button', { name: 'Mark all 2 as reviewed' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Mark all/ }), 'nothing is left').toBeNull();
+	});
+
+	it('also marks those that a search finds but has not loaded yet', async () => {
+		const { wholeFoods } = addBooks();
+		const kiosks = Array.from({ length: 103 }, (_, index) =>
+			transactions.add(
+				`2026-12-15 ${index < 2 ? '*' : '!'} Kiosk\n    Expenses:Household  ${index + 1}.00 USD\n    Assets:Ally Bank:Checking`
+			)
+		);
+		await openList('/transactions?q=kiosk');
+
+		await press('Mark all 101 as reviewed');
+		await toReview(3);
+
+		expect(kiosks.every((id) => transactions.get(id).review === 'reviewed')).toBe(true);
+		expect(transactions.get(wholeFoods).review).toBe('to_review');
+		expect(backend.saved.map(({ body }) => body)).toEqual([{ q: 'kiosk', count: 101 }]);
 	});
 
 	it('marks none when there are others by now than what was shown', async () => {

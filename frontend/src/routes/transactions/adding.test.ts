@@ -4,20 +4,33 @@ import {
 	backend,
 	field,
 	findAlert,
+	noField,
 	optionsOf,
+	pick,
 	press,
 	settle,
 	transactions
 } from '../accounts/testing/harness';
-import { addBooks, backInList, expectMoney, fill, openAdding, words } from './testing/helpers';
+import {
+	addBooks,
+	backInList,
+	chooseIn,
+	expectMoney,
+	fill,
+	listed,
+	openAdding,
+	openList,
+	words
+} from './testing/helpers';
 
 const CHECKING = 'Assets:Ally Bank:Checking';
 const SAVINGS = 'Assets:Ally Bank:Savings';
+const CHASE = 'Assets:Chase:Checking';
 
 const LUNCH = {
 	Date: '2026-12-21',
 	Payee: 'Lunch place',
-	Amount: '-12.50',
+	Amount: '12.50',
 	Account: 'Checking',
 	'Category or account': 'Food: Groceries',
 	'Note (optional)': 'with Sam'
@@ -34,22 +47,34 @@ const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add'
 describe('adding a transaction', () => {
 	it.each([
 		{
-			what: 'spending',
+			what: 'a plain amount for a category under "Money out"',
 			values: LUNCH,
 			added: { [CHECKING]: '-12.5', 'Expenses:Food:Groceries': '12.5' },
 			shown: '−12.50'
 		},
 		{
-			what: 'a refund, which is money coming in',
-			values: { ...LUNCH, Amount: '12.50' },
+			what: 'the same with a minus sign',
+			values: { ...LUNCH, Amount: '-12.50' },
+			added: { [CHECKING]: '-12.5', 'Expenses:Food:Groceries': '12.5' },
+			shown: '−12.50'
+		},
+		{
+			what: 'a refund, with a plus sign',
+			values: { ...LUNCH, Amount: '+12.50' },
 			added: { [CHECKING]: '12.5', 'Expenses:Food:Groceries': '-12.5' },
 			shown: '12.50'
 		},
 		{
-			what: 'income',
+			what: 'a plain amount for a category under "Money in"',
 			values: { ...LUNCH, Amount: '2,400', 'Category or account': 'Salary' },
 			added: { [CHECKING]: '2400', 'Income:Salary': '-2400' },
 			shown: '2,400.00'
+		},
+		{
+			what: 'pay that is taken back, with a real minus sign',
+			values: { ...LUNCH, Amount: '\u2212100', 'Category or account': 'Salary' },
+			added: { [CHECKING]: '-100', 'Income:Salary': '100' },
+			shown: '−100.00'
 		},
 		{
 			what: 'a move to another account',
@@ -57,21 +82,22 @@ describe('adding a transaction', () => {
 			added: { [CHECKING]: '-500', [SAVINGS]: '500' },
 			shown: '500.00'
 		}
-	])('takes the sign as it is typed: $what', async ({ values, added, shown }) => {
+	])('knows which way the money goes: $what', async ({ values, added, shown }) => {
 		addBooks();
-		transactions.add(`2026-12-02 * Acme\n    ${CHECKING}  100.00 USD\n    Income:Salary`);
+		transactions.declare('Income:Salary');
 		await openAdding({});
 		// In New York it is still the 24th.
 		expect(['', '2026-12-24']).toContain(field('Date').value);
-		expect(optionsOf(field('Category or account'))).toEqual(
-			expect.arrayContaining(['Food: Groceries', 'Salary', 'Savings'])
-		);
+		for (const label of ['Account', 'Category or account']) {
+			expect(field(label)).toHaveDisplayValue('Choose…');
+		}
+		expect(field('Amount'), 'says how to enter a refund').toHaveAccessibleDescription(/\+|plus/i);
 		await fill(values);
 
 		await press('Add');
 		await backInList();
 
-		expect(transactions.all).toHaveLength(6);
+		expect(transactions.all).toHaveLength(5);
 		expect(transactions.all.at(-1)).toMatchObject({
 			date: '2026-12-21',
 			payee: 'Lunch place',
@@ -80,6 +106,56 @@ describe('adding a transaction', () => {
 		});
 		expect(parts()).toEqual(added);
 		expectMoney(words('Lunch place, Dec 21'), shown);
+	});
+
+	it.each([
+		{ group: 'Money out', added: { [CHASE]: '-25', 'Expenses:Gifts': '25' } },
+		{ group: 'Money in', added: { [CHASE]: '25', 'Income:Gifts': '-25' } }
+	] as const)('tells names apart that are used twice, for $group', async ({ group, added }) => {
+		addBooks();
+		backend.addAccount({ name: 'Checking', bank: 'Chase' });
+		transactions.declare('Expenses:Gifts', 'Income:Gifts');
+		await openAdding({});
+		const checking = (picker: HTMLElement) =>
+			optionsOf(picker).filter((option) => option.includes('Checking'));
+		for (const label of ['Account', 'Category or account']) {
+			const banks = checking(field(label)).map((option) => /Ally Bank|Chase/.exec(option)?.[0]);
+			expect(banks.sort(), label).toEqual(['Ally Bank', 'Chase']);
+		}
+
+		const atChase = checking(field('Account')).find((option) => option.includes('Chase'))!;
+		await fill({ Date: '2026-12-21', Payee: 'Sam', Amount: '25', Account: atChase });
+		await chooseIn(field('Category or account'), group, 'Gifts');
+		await press('Add');
+		await waitFor(() => expect(transactions.all).toHaveLength(5));
+
+		expect(parts()).toEqual(added);
+	});
+
+	it('adds nothing when cancelled', async () => {
+		addBooks();
+		await openAdding(LUNCH);
+		await pick('Cancel');
+		await backInList();
+
+		expect(listed()).toHaveLength(4);
+		expect(backend.sent).toEqual([]);
+	});
+
+	it('says that it needs a main asset when there is none', async () => {
+		addBooks();
+		backend.main = null;
+		await openList();
+		await pick('Add transaction');
+		if (!noField('Payee')) {
+			await fill(LUNCH);
+			await press('Add');
+			await settle();
+			expect(field('Payee')).toHaveValue('Lunch place');
+		}
+
+		await waitFor(() => expect(document.body).toHaveTextContent(/main asset/i));
+		expect(transactions.all).toHaveLength(4);
 	});
 
 	it('keeps what was typed when it fails, and adds one however often the button is pressed', async () => {
@@ -106,6 +182,7 @@ describe('adding a transaction', () => {
 
 	it.each([
 		{ what: 'an amount that is no number', wrong: 'Amount', value: '12,5' },
+		{ what: 'no account', wrong: 'Account', value: null },
 		{ what: 'no category', wrong: 'Category or account', value: null },
 		{ what: 'a negative move', wrong: 'Amount', value: '-500' }
 	])('points out $what, and adds nothing', async ({ what, wrong, value }) => {

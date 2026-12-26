@@ -113,6 +113,25 @@ describe('the list', () => {
 		expect(saying('To review')).toEqual([food]);
 	});
 
+	it('tells two accounts of the same name apart', async () => {
+		addAccounts();
+		backend.addAccount({ name: 'Checking', bank: 'Chase' });
+		transactions.add(
+			'2026-12-01 * Whole Foods\n    Expenses:Household  84.20 USD\n    Assets:Chase:Checking'
+		);
+		transactions.add(
+			'2026-12-10 * Corner Hardware\n    Expenses:Household  19.90 USD\n    Assets:Ally Bank:Checking'
+		);
+		transactions.add(
+			'2026-12-20 * To the side\n    Assets:Ally Bank:Checking  -500.00 USD\n    Assets:Chase:Checking'
+		);
+		await openList();
+
+		expect(words(WHOLE_FOODS)).toMatch(/Chase.*Checking|Checking.*Chase/);
+		expect(words(HARDWARE)).toMatch(/Ally Bank.*Checking|Checking.*Ally Bank/);
+		expect(words('To the side, Dec 20')).toMatch(/Ally Bank.* → .*Chase/);
+	});
+
 	it('says when there is nothing yet, which is not the same as nothing found', async () => {
 		addAccounts();
 		await open('/transactions');

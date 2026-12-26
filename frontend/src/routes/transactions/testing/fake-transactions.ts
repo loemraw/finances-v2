@@ -178,6 +178,11 @@ export class FakeTransactions {
 		for (const name of categories.filter(isCategory)) this.declared.add(name);
 	}
 
+	/** Adds categories that no transaction uses. */
+	declare(...categories: string[]): void {
+		for (const category of categories) this.declared.add(category);
+	}
+
 	textOf(id: string): string {
 		return this.find(id).text;
 	}
@@ -191,7 +196,7 @@ export class FakeTransactions {
 		return this.stored.map(read);
 	}
 
-	// Answering. What the writes answer is more than the spec says, which is nothing.
+	// Answering
 
 	private find(id: string): Stored {
 		const found = this.stored.find((stored) => stored.id === id);
@@ -240,9 +245,11 @@ export class FakeTransactions {
 
 	private list(query: URLSearchParams): Answer {
 		only(Object.fromEntries(query), ['q', 'before', 'limit']);
-		const { page, next } = this.backend.page(this.search(query.get('q') ?? ''), query, 100);
-		const toReview = this.all.filter(({ review }) => review === 'to_review').length;
-		return { status: 200, body: { transactions: page, next, to_review: toReview } };
+		const found = this.search(query.get('q') ?? '');
+		const { page, next } = this.backend.page(found, query, 100);
+		const count = (some: Transaction[]) => some.filter((t) => t.review === 'to_review').length;
+		const counts = { to_review: count(this.all), to_review_found: count(found) };
+		return { status: 200, body: { transactions: page, next, ...counts } };
 	}
 
 	private categories() {
@@ -333,7 +340,7 @@ export class FakeTransactions {
 		if (body.count !== found.length) throw new Refusal(409, COUNT_IS_OFF);
 		return this.backend.write(`Mark ${found.length} as reviewed`, () => {
 			for (const { id } of found) this.edit(id, this.textOf(id).replace(' ! ', ' * '));
-			return { status: 200, body: { count: found.length } };
+			return { status: 204 };
 		});
 	}
 
@@ -349,7 +356,7 @@ export class FakeTransactions {
 		read({ id, text: entry });
 		return this.backend.write(`Edit ${this.get(id).payee}`, () => {
 			this.edit(id, entry);
-			return { status: 200, body: { ...this.get(id), ...(this.entry(id)!.body as object) } };
+			return this.entry(id)!;
 		});
 	}
 

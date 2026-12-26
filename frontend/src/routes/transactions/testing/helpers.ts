@@ -32,6 +32,24 @@ export function addAccounts(): void {
 	backend.addAccount({ name: 'Savings', bank: 'Ally Bank', kind: 'savings' });
 }
 
+/** The groups of categories in a picker. */
+export type Direction = 'Money out' | 'Money in';
+
+/** The categories in a picker, in their groups. */
+export function groupsOf(select: HTMLSelectElement): Record<string, string[]> {
+	return Object.fromEntries(
+		[...select.querySelectorAll('optgroup')].map((group) => [
+			group.label,
+			[...group.querySelectorAll('option')].map((option) => option.text.trim())
+		])
+	);
+}
+
+/** Picks a category from one of the groups, for one that is in both. */
+export async function chooseIn(select: HTMLElement, group: Direction, name: string): Promise<void> {
+	await choose(within(select).getByRole('group', { name: group }), name);
+}
+
 /** Four transactions, all but the newest to review. Two are found by "whole". */
 export function addBooks() {
 	addAccounts();
@@ -132,7 +150,7 @@ export async function search(q: string): Promise<void> {
 }
 
 /** The form for a new category, once "Something new…" is chosen, filled in. */
-export async function fillInCategory(name: string, direction: 'Money out' | 'Money in') {
+export async function fillInCategory(name: string, direction: Direction) {
 	await type(await findField('Name'), name);
 	const radio = screen.queryByRole('radio', { name: direction });
 	if (radio) await fireEvent.click(radio);
@@ -154,7 +172,7 @@ export async function openAdding(values: Record<string, string>): Promise<void> 
 	await openList();
 	await pick('Add transaction');
 	await findField('Payee');
-	await waitFor(() => within(field('Account')).getByRole('option', { name: 'Checking' }));
+	await waitFor(() => within(field('Account')).getAllByRole('option', { name: /Checking/ }));
 	await fill(values);
 }
 
