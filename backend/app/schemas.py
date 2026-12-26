@@ -316,6 +316,8 @@ class PostingOut(BaseModel):
 
 
 class TransactionOut(BaseModel):
+    """`text` is how it's written in the books, to give as `expected` with a change."""
+
     id: str
     date: str
     payee: str
@@ -327,13 +329,17 @@ class TransactionOut(BaseModel):
     accounts: list[str]
     categories: list[str]
     postings: list[PostingOut]
+    text: str
 
 
 class TransactionsOut(BaseModel):
+    """`to_review_version` is another one once `q` finds others to review, or one has changed."""
+
     transactions: list[TransactionOut]
     next: str | None
     to_review: int
     to_review_found: int
+    to_review_version: str
 
 
 class TransactionCreateIn(_Input):
@@ -360,7 +366,7 @@ class TransactionUpdateIn(_Input):
 
 class ReviewAllIn(_Input):
     q: str
-    count: Annotated[int, Field(ge=0)]
+    version: str
 
 
 class EntryUpdateIn(_Input):

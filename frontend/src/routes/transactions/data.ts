@@ -1,4 +1,4 @@
-import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
+import { api, ApiError, isUnanswered, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import { loadProblem, type Book, type Fetch } from '$lib/books/book';
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import type { KeyValueItem, SelectGroup } from '$lib/ui';
@@ -41,6 +41,18 @@ export function loadList(
 ): Promise<Transactions> {
 	const query = { q, before, limit: Math.min(Math.max(limit, PAGE), MOST) };
 	return unwrap(api.GET('/api/transactions', { params: { query }, fetch }));
+}
+
+/** As many rows as are shown already, which can be more than the backend sends at once. */
+export async function loadRows(q: string, count: number): Promise<Transactions> {
+	const list = await loadList(q, { limit: count });
+	while (list.next !== null && list.transactions.length < count) {
+		const limit = count - list.transactions.length;
+		const older = await loadList(q, { before: list.next, limit });
+		list.transactions.push(...older.transactions);
+		list.next = older.next;
+	}
+	return list;
 }
 
 export async function loadCategories(fetch?: Fetch): Promise<string[]> {
@@ -208,8 +220,21 @@ export function describeParts({ postings }: Transaction, names: Names): KeyValue
 	}));
 }
 
-/** What to call a failed request, and whether the transaction changed in the meantime. */
-export function readFailure(err: unknown): { reason: string; isStale: boolean } {
+export interface Failure {
+	reason: string;
+	/** The transaction changed in the meantime. */
+	isStale: boolean;
+	/** No answer came, so it may be saved all the same. */
+	isUnclear: boolean;
+}
+
+export function readFailure(err: unknown): Failure {
 	const isStale = err instanceof ApiError && err.status === 409;
-	return { reason: isStale ? 'This changed since you opened it.' : reasonFor(err), isStale };
+	const reason = isStale ? 'This changed since you opened it.' : reasonFor(err);
+	return { reason, isStale, isUnclear: isUnanswered(err) };
+}
+
+/** What a failed save leaves behind, for when the page can't load again to show it. */
+export function describeOutcome({ isUnclear }: Failure): string {
+	return isUnclear ? "It isn't clear whether that was saved." : 'Nothing was saved.';
 }

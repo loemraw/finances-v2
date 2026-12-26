@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { api, reasonFor, unwrap } from '$lib/api/client';
+	import { api, unwrap } from '$lib/api/client';
 	import { NUMBER_MESSAGE, parseAmount, today } from '$lib/input';
 	import { goOn } from '$lib/moves';
 	import {
@@ -13,7 +13,14 @@
 		TextField
 	} from '$lib/ui';
 	import type { Account } from '../../accounts/data';
-	import { groupCategories, nameOf, titleOf, type Names } from '../data';
+	import {
+		describeOutcome,
+		groupCategories,
+		nameOf,
+		readFailure,
+		titleOf,
+		type Names
+	} from '../data';
 	import { refreshAfter } from '../shown';
 	import { tellFailure } from '../unsaved.svelte';
 
@@ -116,8 +123,11 @@
 				})
 			);
 		} catch (err) {
-			const failure = { what: `${title} wasn't added`, reason: reasonFor(err) };
-			tellFailure(isGone, failure, (text) => (error = text));
+			const failure = readFailure(err);
+			tellFailure(isGone, { title, done: 'added' }, failure, (reason) => (error = reason));
+			if (failure.isUnclear) {
+				void refreshAfter(describeOutcome(failure));
+			}
 			saving = false;
 			return;
 		}

@@ -7,6 +7,8 @@
 		groupCategories,
 		loadCategories,
 		loadList,
+		loadRows,
+		readFailure,
 		TO_REVIEW,
 		type ListPage,
 		type Names
@@ -54,7 +56,7 @@
 		done = null;
 		try {
 			const [next, nextCategories] = await Promise.all([
-				loadList(q, { limit: list.transactions.length }),
+				loadRows(q, list.transactions.length),
 				isNewCategory ? loadCategories() : categories
 			]);
 			// Each load has every change from before it started, so an older one adds nothing.
@@ -101,6 +103,9 @@
 
 	async function refreshAgain() {
 		await refresh(stale ?? '', true);
+		if (stale === null) {
+			markError = null;
+		}
 		await focusResult();
 	}
 
@@ -115,17 +120,21 @@
 		if (marking) {
 			return;
 		}
-		const count = list.to_review_found;
+		const { to_review_found: count, to_review_version: version } = list;
 		marking = true;
 		markError = done = null;
 		try {
-			await unwrap(api.POST('/api/transactions/review', { body: { q, count } }));
+			await unwrap(api.POST('/api/transactions/review', { body: { q, version } }));
 			await finish(`Marked ${count} as reviewed.`);
 		} catch (err) {
-			const what = `What “${q}” finds wasn't marked as reviewed`;
-			tellFailure(isGone, { what, reason: reasonFor(err) }, (text) => (markError = text));
+			// Not `readFailure`'s own words: the backend says here that others are to review.
+			const failure = { ...readFailure(err), reason: reasonFor(err) };
+			const attempt = { title: `What “${q}” finds`, done: 'marked as reviewed' };
+			tellFailure(isGone, attempt, failure, (reason) => (markError = reason));
 			// There may be others now, and the number on the button should be right.
-			await refreshAfter('Nothing was marked.');
+			await refreshAfter(
+				failure.isUnclear ? "It isn't clear whether they were marked." : 'Nothing was marked.'
+			);
 		}
 		marking = false;
 	}
@@ -140,7 +149,9 @@
 		try {
 			const older = await loadList(q, { before: list.next });
 			if (list === from) {
-				list = { ...older, transactions: [...from.transactions, ...older.transactions] };
+				// What's to review stays as it was when these rows were loaded, for "Mark all".
+				const transactions = [...from.transactions, ...older.transactions];
+				list = { ...from, next: older.next, transactions };
 			}
 		} catch (err) {
 			olderError = reasonFor(err);
