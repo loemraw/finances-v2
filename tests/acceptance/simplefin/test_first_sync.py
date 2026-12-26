@@ -316,6 +316,18 @@ def test_texts_stay_texts(bank: Bank) -> None:
     assert bank.sync()["added"] == 0
 
 
+def test_nothing_to_review_about_zero(bank: Bank) -> None:
+    """A bank lists such as a check of a card, which changes nothing."""
+    day = bank.day(-3)
+    zeros = [moved("1", day, "0.00", "Check"), moved("2", day, "-0.00", "Check again")]
+    bank.reports(account("Checking", "0.01", *zeros, moved("3", day, "0.01", "Cent")))
+    bank.start("Checking")
+
+    marks = {entry.text: entry.mark for entry in bank.listed()}
+    assert marks == {"Check": "*", "Check again": "*", "Cent": "!"}
+    assert bank.sync()["added"] == 0
+
+
 def test_pending_ones_wait(bank: Bank) -> None:
     waiting = moved("p", bank.day(-1), "-30.00", "Hotel", pending=True, posted=0)
     bank.reports(account("Checking", "100.00", waiting))
