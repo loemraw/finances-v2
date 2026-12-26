@@ -339,17 +339,24 @@ def test_reports_follow_changes_made_by_hand(home: Home, lunch_books: Books) -> 
 
 
 def test_search_text_becomes_query_terms(books: Books) -> None:
+    mcdonalds = "McDonald's"
     with books.write("Add") as draft:
+        draft.declare_account(f"Expenses:{mcdonalds}")
         for description in ("Whole Foods", "Foods, whole", "Bakery"):
             draft.add(tx(description))
+        draft.add(tx("O'Brien").replace("Expenses:Food", f"Expenses:{mcdonalds}"))
     expected = {
         "desc:bakery": ["Bakery"],
         'desc:"whole foods"': ["Whole Foods"],
         "desc:'whole foods'": ["Whole Foods"],
         '"desc:whole foods"': ["Whole Foods"],
         "  desc:whole   acct:checking ": ["Whole Foods", "Foods, whole"],
-        "not:desc:whole": ["Bakery"],
-        "": ["Whole Foods", "Foods, whole", "Bakery"],
+        "not:desc:whole": ["Bakery", "O'Brien"],
+        "not:desc:'whole foods'": ["Foods, whole", "Bakery", "O'Brien"],
+        "McDonald's": ["O'Brien"],
+        "desc:o'brien": ["O'Brien"],
+        "desc:o'brien desc:'whole foods'": ["Whole Foods", "O'Brien"],
+        "": ["Whole Foods", "Foods, whole", "Bakery", "O'Brien"],
     }
 
     found = {
@@ -370,7 +377,8 @@ def test_search_text_becomes_query_terms(books: Books) -> None:
         "@arguments",
         "desc:lunch '@arguments'",
         'desc:"whole foods',
-        "trader joe's",
+        "desc:'whole foods",
+        "bakery 'whole",
     ],
 )
 def test_search_text_with_options_or_an_open_quote_is_refused(search: str) -> None:
@@ -535,7 +543,12 @@ class Child:
         return reports
 
     def start_and_kill(
-        self, folder: Path, moment: float | tuple[str, ...], value: int = 0
+        self,
+        folder: Path,
+        moment: float | tuple[str, ...],
+        value: int = 0,
+        *,
+        at_once: bool = False,
     ) -> list[Any]:
         """Kills it after a delay, or right after the first change to files like these.
 
@@ -558,7 +571,7 @@ class Child:
             limit = time.monotonic() + 30
             while stamps() == before:
                 assert time.monotonic() < limit, "it changes no file"
-            moment = random.choice([0, 0, random.uniform(0, 0.01)])
+            moment = 0 if at_once else random.choice([0, 0, random.uniform(0, 0.01)])
         time.sleep(moment)
         return self.kill()
 
@@ -600,6 +613,14 @@ def many_files(home: Home, books: Books) -> Books:
     return books
 
 
+def numbers_written(home: Home) -> dict[str, set[int]]:
+    return {
+        name: {int(number) for number in re.findall(rb"write (\d+)", content)}
+        for name, content in home.files().items()
+        if name != "main.journal"
+    }
+
+
 def test_a_killed_write_is_all_or_nothing(home: Home, many_files: Books) -> None:
     initial = home.messages()
     children = [Child.prepare(write_all_files, home) for _ in range(14)]
@@ -611,11 +632,7 @@ def test_a_killed_write_is_all_or_nothing(home: Home, many_files: Books) -> None
         interrupted += progress["started"] > progress["finished"]
 
         home.open().history()
-        found = {
-            int(number)
-            for content in home.files().values()
-            for number in re.findall(rb"write (\d+)", content)
-        }
+        found = set().union(*numbers_written(home).values())
         assert len(found) == 1, f"half a write was left behind: {sorted(found)}"
         done = found.pop()
         assert progress["finished"] <= done <= progress["started"]
@@ -625,6 +642,56 @@ def test_a_killed_write_is_all_or_nothing(home: Home, many_files: Books) -> None
 
     home.check()
     assert interrupted >= 5, "too few kills landed inside a write"
+
+
+def test_a_change_by_hand_after_a_kill_is_kept(home: Home, many_files: Books) -> None:
+    """Someone edits a file after a write was killed, before the engine runs again.
+
+    The dangerous moment is when some files have been replaced and others haven't: finishing
+    the write, or taking it back, could overwrite the edit.
+    """
+    children = [Child.prepare(write_all_files, home) for _ in range(12)]
+    done = landed = 0
+    while landed < 6:
+        assert children, "too few kills landed between the first file and the last"
+        child = children.pop()
+        child.start_and_kill(home.path, JOURNALS, value=done + 1, at_once=True)
+        numbers = numbers_written(home)
+        highest = max(set().union(*numbers.values()))
+        replaced = [name for name, found in numbers.items() if found == {highest}]
+        waiting = [name for name in numbers if name not in replaced]
+        if not waiting:
+            home.open().history()
+            done = highest
+            continue
+
+        landed += 1
+        edited = random.choice(waiting if landed % 2 else replaced)
+        line = f"; by hand {landed}"
+        home.append(edited, f"{line}\n")
+        by_hand = (home.path / edited).read_bytes()
+
+        [recorded] = home.open().history(limit=1)
+
+        assert f"{line}\n".encode() in (home.path / edited).read_bytes()
+        assert f"+{line}" in changed_lines(recorded.diff).splitlines()
+        assert not recorded.message.startswith("Write ")
+        # The write itself is still there completely or not at all.
+        numbers = numbers_written(home)
+        del numbers[edited]
+        [number] = set().union(*numbers.values())
+        assert number in (highest - 1, highest)
+        assert home.messages().count(f"Write {highest}") == (number == highest)
+        assert home.is_clean()
+        # The edited file is as the person left it, or has the write as well.
+        assert re.sub(rb"write \d+", b"", by_hand) == re.sub(
+            rb"write \d+", b"", (home.path / edited).read_bytes()
+        )
+        done = highest
+
+    home.check()
+    for child in children:
+        child.process.kill()
 
 
 def test_a_report_never_shows_half_of_a_write(home: Home, many_files: Books) -> None:
@@ -961,6 +1028,25 @@ def test_a_copy_gets_its_own_id(home: Home, books: Books) -> None:
     assert tags(home.transactions()[2]) == tags(original)
 
 
+@pytest.mark.parametrize("place", ["below it", "in a later file"])
+def test_the_original_keeps_its_id_when_the_copy_has_an_earlier_date(
+    home: Home, lunch_books: Books, place: str
+) -> None:
+    original = lunch_books.entry("lunch")
+    copy = original.text.replace("2026-01-05 Lunch", "2025-12-31 Copy")
+    if place == "below it":
+        home.append(original.file, f"\n{copy}\n")
+    else:
+        (home.path / "transactions" / "2027.journal").write_text(f"{copy}\n")
+
+    lunch_books.history()
+
+    ids = {description: entry_id for entry_id, description in home.entries()}
+    assert ids["Lunch"] == "lunch"
+    assert ids["Copy"] != "lunch"
+    assert lunch_books.entry("lunch").text == original.text
+
+
 # Changes made by hand
 
 
@@ -1068,6 +1154,126 @@ def test_changes_committed_by_hand_are_part_of_the_history(
     assert home.is_clean()
 
 
+@pytest.mark.parametrize("where", ["same file", "other file", "new file", "committed"])
+def test_a_change_by_hand_during_a_write_is_kept(
+    home: Home, lunch_books: Books, where: str
+) -> None:
+    file = lunch_books.entry("lunch").file
+    earlier = [change.id for change in lunch_books.history()]
+    date = "2031-01-05" if where == "new file" else "2026-01-05"
+
+    with pytest.raises(ConflictError), lunch_books.write("Add dinner") as draft:
+        draft.add(tx("Dinner", date=date))
+        if where == "other file":
+            home.append("prices.journal", "; by hand\n")
+        elif where == "new file":
+            (home.path / "transactions" / "2031.journal").write_text("; by hand\n")
+        else:
+            home.append(file, "\n; by hand\n")
+        if where == "committed":
+            home.git("commit", "--quiet", "--all", "--message", "My own")
+        by_hand = home.files()
+
+    assert home.files() == by_hand
+    recorded, *rest = lunch_books.history()
+    assert "+; by hand" in changed_lines(recorded.diff)
+    assert [change.id for change in rest] == earlier
+    assert home.files() == by_hand
+    assert home.is_clean()
+
+    add(lunch_books, tx("Dinner", date=date))
+    assert home.descriptions() == ["Lunch", "Dinner"]
+    assert b"".join(home.files().values()).count(b"; by hand\n") == 1
+
+
+@pytest.mark.parametrize("ending", ["comment\n", "comment\nmy notes\n\n"])
+def test_adding_after_an_unfinished_comment_does_not_lose_it(
+    home: Home, lunch_books: Books, ending: str
+) -> None:
+    file = lunch_books.entry("lunch").file
+    home.append(file, f"\n{ending}")
+    lunch_books.history()
+    before = home.files()
+
+    try:
+        added = add(lunch_books, tx("Dinner"))
+    except DomainError:  # refusing is fine
+        assert home.files() == before
+    else:
+        assert (added, "Dinner") in home.entries()
+        assert "Dinner" in lunch_books.entry(added).text
+        remaining = iter(home.files()[file].split(b"\n"))
+        assert all(line in remaining for line in before[file].split(b"\n"))
+
+
+@pytest.mark.parametrize("change", ["commented out", "added"])
+def test_includes_can_be_changed_by_hand(
+    home: Home, abc_books: Books, change: str
+) -> None:
+    main = home.path / "main.journal"
+    if change == "commented out":
+        text, count = re.subn(
+            r"^(include .*budget\.journal)$",
+            r"; \1",
+            main.read_text(),
+            flags=re.MULTILINE,
+        )
+        assert count == 1
+        main.write_text(text)
+    else:
+        (home.path / "extra.journal").write_text("account Expenses:Extra\n")
+        home.append("main.journal", "include extra.journal\n")
+    by_hand = home.files()
+
+    assert len(abc_books.report("print")) == 3
+    [recorded] = abc_books.history(limit=1)
+    assert "include" in changed_lines(recorded.diff)
+    for books in (abc_books, home.open()):
+        account = "Expenses:Extra" if change == "added" else "Expenses:Food"
+        dinner = add(books, tx("Dinner").replace("Expenses:Food", account))
+        assert (dinner, "Dinner") in home.entries()
+        books.undo(books.history()[0].id)
+
+    assert home.files() == by_hand
+    assert home.is_clean()
+
+
+def test_a_file_can_start_with_a_byte_order_mark(
+    home: Home, lunch_books: Books
+) -> None:
+    mark = b"\xef\xbb\xbf"
+    file = lunch_books.entry("lunch").file
+    for name in (file, "accounts.journal"):
+        path = home.path / name
+        path.write_bytes(mark + path.read_bytes().lstrip())
+    home.append(file, f"\n{tx('Snack')}\n")
+
+    def marked() -> list[str]:
+        """Files that start with the mark and have no other one inside."""
+        files = home.files().items()
+        assert all(content.count(mark) <= 1 for _, content in files)
+        return [name for name, content in files if content.startswith(mark)]
+
+    assert len(lunch_books.report("print")) == 2
+    lunch_books.history()
+    assert marked() == ["accounts.journal", file]
+
+    entry = lunch_books.entry("lunch")  # right after the mark
+    assert entry.text.startswith("2026-01-05 Lunch")
+    with lunch_books.write("More") as draft:
+        draft.replace("lunch", tx("Brunch"), expected=entry.text)
+        draft.declare_account("Expenses:Rent")
+        draft.add(tx("Dinner"))
+    assert [name for _, name in home.entries()] == ["Brunch", "Snack", "Dinner"]
+    assert marked() == ["accounts.journal", file]
+
+    delete(lunch_books, "lunch")
+    lunch_books.undo(lunch_books.history()[0].id)
+    assert home.descriptions() == ["Brunch", "Snack", "Dinner"]
+    assert marked() == ["accounts.journal", file]
+    assert home.is_clean()
+
+
 # The repository
 
 
@@ -1106,21 +1312,45 @@ def test_a_repository_around_the_books_is_never_touched(
     elif own == "half made":
         (home.path / ".git" / "HEAD").unlink()
 
-    # What happens to a half made one is open, as long as it isn't mistaken for the outer one.
-    allowed = [DomainError] if own == "half made" else []
-    with suppress(*allowed):
-        books = home.open()
-        home.edit(books.entry("lunch").file, "Lunch", "Brunch")
-        add(books, tx("Dinner"))
-        books.undo(books.history()[0].id)
+    books = home.open()
+    home.edit(books.entry("lunch").file, "Lunch", "Brunch")
+    add(books, tx("Dinner"))
+    books.undo(books.history()[0].id)
 
     assert tree(other.path / ".git") == before
-    if own != "half made":
-        assert home.descriptions() == ["Brunch"]
-        assert home.git("rev-parse", "--show-toplevel").strip() == str(
-            home.path.resolve()
-        )
-        assert home.is_clean()
+    assert home.descriptions() == ["Brunch"]
+    assert home.git("rev-parse", "--show-toplevel").strip() == str(home.path.resolve())
+    assert home.is_clean()
+
+
+@pytest.mark.parametrize("damage", ["locks", "no HEAD"])
+def test_what_a_killed_git_leaves_behind_does_not_block_the_books(
+    home: Home, made: dict[str, Path], damage: str
+) -> None:
+    shutil.copytree(made["lunch"], home.path)
+    git = home.path / ".git"
+    if damage == "locks":
+        branch = home.git("symbolic-ref", "HEAD").strip()
+        for name in ("index", "HEAD", "config", branch):
+            (git / f"{name}.lock").write_text("")
+    else:
+        (git / "HEAD").unlink()
+    [file] = [name for name, text in home.files().items() if b"Lunch" in text]
+    home.append(file, "\n; by hand\n")
+    before = home.files()
+
+    books = home.open()
+    assert "Lunch" in books.entry("lunch").text
+    books.history()
+    assert home.files() == before
+    assert home.is_clean()
+
+    add(books, tx("Dinner"))
+    assert home.descriptions() == ["Lunch", "Dinner"]
+    assert "Dinner" in changed_lines(books.history()[0].diff)
+    books.undo(books.history()[0].id)
+    assert home.files() == before
+    assert home.is_clean()
 
 
 HOSTILE_SETTINGS = """
