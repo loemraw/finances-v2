@@ -168,6 +168,10 @@
 
 	async function ask(isAsking: boolean) {
 		isConfirming = isAsking;
+		if (!isAsking && !isBehind) {
+			// It's kept, and the text is the one in the books, so nothing is wrong any more.
+			problem = null;
+		}
 		await tick();
 		section?.querySelector<HTMLElement>(isAsking ? '[data-confirm]' : '[data-delete]')?.focus();
 	}
