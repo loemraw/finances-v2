@@ -1326,6 +1326,52 @@
 		color: var(--table-aside-ink);
 	}
 
+	/* Things with a figure each, and room for more under them. */
+	.ui-rows {
+		padding: 0;
+		list-style: none;
+	}
+
+	.ui-rows__item {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding-block: var(--space-3);
+		border-top: var(--border-thin) solid var(--table-border-color);
+	}
+
+	.ui-rows__line {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: var(--space-4);
+	}
+
+	.ui-rows__line:has(> .ui-field) {
+		align-items: flex-end;
+	}
+
+	.ui-rows__line > :first-child {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.ui-rows__figure {
+		flex-shrink: 0;
+		max-width: 60%;
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+		overflow-wrap: anywhere;
+	}
+
+	.ui-rows__note {
+		display: block;
+		font-family: var(--font-sans);
+		font-size: var(--text-sm);
+		color: var(--table-aside-ink);
+	}
+
 	.ui-diff {
 		background-color: var(--table-bg);
 		border: var(--border-thin) solid var(--table-border-color);

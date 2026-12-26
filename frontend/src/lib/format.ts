@@ -44,6 +44,17 @@ export function formatQuantity(amount: string): string {
 	return `${negative ? MINUS : ''}${group(whole)}${fraction ? `.${fraction}` : ''}`;
 }
 
+/** Every digit of an amount and its asset, "300.00 USD". Money has all its usual decimals. */
+export function formatAmount(quantity: string, asset: string): string {
+	const [whole = '', fraction = ''] = quantity.split('.');
+	const usual = knownCurrencies.has(asset)
+		? (new Intl.NumberFormat(LOCALE, { style: 'currency', currency: asset }).resolvedOptions()
+				.maximumFractionDigits ?? 2)
+		: 0;
+	const decimals = fraction.padEnd(usual, '0');
+	return `${formatQuantity(decimals ? `${whole}.${decimals}` : whole)} ${asset}`;
+}
+
 /** A moment in the browser's time zone. A day without a time is the same day everywhere. */
 function readDate(text: string): Date {
 	return new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);
@@ -69,6 +80,12 @@ export function formatRecentDate(moment: string): string {
 /** "Dec 24, 2026, 3:05 PM", in the browser's time zone. */
 export function formatMoment(moment: string): string {
 	return new Date(moment).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** "Dec 24, 3:05 PM" this year and "Dec 24, 2025, 3:05 PM" otherwise. */
+export function formatRecentMoment(moment: string): string {
+	const time = new Date(moment).toLocaleTimeString(LOCALE, { timeStyle: 'short' });
+	return `${formatRecentDate(moment)}, ${time}`;
 }
 
 /** "A", "A and B", or "A, B, and C". */

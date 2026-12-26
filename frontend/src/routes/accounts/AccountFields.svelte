@@ -3,7 +3,13 @@
 	import { NEW_BANK, NO_BANK, type AccountDraft } from './account-draft.svelte';
 	import { KINDS, MAX_LENGTH } from './data';
 
-	let { draft }: { draft: AccountDraft } = $props();
+	interface Props {
+		draft: AccountDraft;
+		/** A bank that lists the account tells it apart already. */
+		asksLast4?: boolean;
+	}
+
+	let { draft, asksLast4 = true }: Props = $props();
 
 	const options = $derived([
 		{ value: NO_BANK, label: 'No bank' },
@@ -53,16 +59,18 @@
 			/>
 		{/if}
 	{/if}
-	<TextField
-		label="Last 4 digits"
-		qualifier="optional"
-		class="ui-field--short"
-		mono
-		inputmode="numeric"
-		maxlength={MAX_LENGTH.last4}
-		bind:value={draft.last4}
-		error={draft.errors.last4}
-	/>
+	{#if asksLast4}
+		<TextField
+			label="Last 4 digits"
+			qualifier="optional"
+			class="ui-field--short"
+			mono
+			inputmode="numeric"
+			maxlength={MAX_LENGTH.last4}
+			bind:value={draft.last4}
+			error={draft.errors.last4}
+		/>
+	{/if}
 </div>
 {#if draft.account}
 	<CheckboxField
