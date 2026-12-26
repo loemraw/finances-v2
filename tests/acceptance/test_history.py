@@ -259,6 +259,30 @@ def test_a_new_name_is_not_undone_once_the_account_was_used_under_it(
     }
 
 
+@pytest.mark.parametrize("own", [{"closed": "2026-03-01"}, {"last4": "1234"}])
+def test_undoing_a_rename_says_nothing_about_another_account(
+    app: App, books: Folder, own: dict[str, str]
+) -> None:
+    """With its old name back, it would be above the accounts of a bank with that name."""
+    books.fill(accounts=ASSETS)
+    app.send("POST", "/api/accounts", {"name": "Broker", "kind": "investments"})
+    app.send("PATCH", "/api/account", own, id="Assets:Broker")
+    app.send("PATCH", "/api/account", {"name": "Old broker"}, id="Assets:Broker")
+    renaming = app.changes()[0]["id"]
+    body = {"name": "Joint", "bank": "Broker", "kind": "investments"}
+    joint = app.send("POST", "/api/accounts", body)["id"]
+    app.update(joint, asset="USD", quantity="500")
+    before = app.get("/api/accounts")
+    assert total(before) == (Decimal(500), [])
+
+    app.refused("POST", f"/api/history/{renaming}/undo", {}, status=409)
+
+    assert app.get("/api/accounts") == before
+    account = app.account(joint)
+    assert (account["closed"], account["last4"]) == (None, None)
+    assert held(account) == {"USD": Decimal(500)}
+
+
 def test_changes_made_by_hand_show_up_at_once(app: App, books: Folder) -> None:
     start(books)
     assert total(app.get("/api/accounts")) == (Decimal(100), [])
