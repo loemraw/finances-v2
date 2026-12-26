@@ -130,7 +130,7 @@ class SimpleFin:
         return access
 
     def fetch(self, access: str, asked: Asked) -> Answer:
-        starts, known, troubled = asked.starts, asked.known, asked.troubled
+        starts, known = asked.starts, asked.known
         door = _parse_access(access, self._base_url)
         today = date.today()
         errors: list[Json] = []
@@ -158,7 +158,7 @@ class SimpleFin:
 
         if starts:
             # If the requests won't reach, it's better not to spend the first one either.
-            needed = 1 + len(older_steps(troubled))
+            needed = 1 + len(older_steps(asked.unlikely))
             answer = ask({"start-date": _epoch(newest)}, needed=needed)
         else:
             answer = ask({"balances-only": 1})
@@ -167,9 +167,11 @@ class SimpleFin:
         listed = accounts.keys() | unreadable.keys()
         concerned = {*listed, *known}
 
-        # An account with a problem waits until that's solved, so nothing more is asked for it.
+        # An account with a problem waits until that's solved, so nothing more is asked for it. And
+        # there's nothing more yet if the bank hasn't said anything since the last time.
         problems = _assign(errors, concerned, door)[0]
-        steps = older_steps({*problems, *(starts.keys() - accounts.keys())})
+        behind = {key for key, account in accounts.items() if asked.is_behind(key, account.day)}
+        steps = older_steps({*problems, *behind, *(starts.keys() - accounts.keys())})
         for number, (since, until) in enumerate(steps):
             older = ask(
                 {"start-date": _epoch(since), "end-date": _epoch(until)}, needed=len(steps) - number
@@ -227,7 +229,9 @@ def _read_accounts(
         except NOT_READ:
             unreadable[key] = UnreadableAccount(name, bank_name, asset, problem or nonsense)
             continue
-        account = found[key] = BankAccount(name, bank_name, asset, balance, day, problem=problem)
+        account = found[key] = BankAccount(
+            name, bank_name, asset, balance, day, heard=day, problem=problem
+        )
         if problem:
             continue
         try:

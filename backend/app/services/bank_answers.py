@@ -39,6 +39,8 @@ class BankAccount:
     asset: str
     balance: Decimal
     day: date
+    # When the service last got anything from the bank, if it's known. More may come from before.
+    heard: date | None
     # Whether what's owed is negative here, as in the books. Otherwise that depends on the bank.
     is_signed: bool = False
     kind: Kind | None = None  # if the bank says it

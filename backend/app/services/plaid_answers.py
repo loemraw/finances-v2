@@ -42,9 +42,12 @@ _NONSENSE = Problem(message="Plaid says something about this account that the ap
 
 
 def read_accounts(
-    answer: Json, bank: str, day: date
+    answer: Json, bank: str, heard: date | None
 ) -> tuple[dict[str, BankAccount], dict[str, UnreadableAccount]]:
-    """The accounts, and those for which there's no balance to read. `day` is when it was so."""
+    """The accounts, and those for which there's no balance to read.
+
+    `heard` is when Plaid last got something from the bank.
+    """
     found: dict[str, BankAccount] = {}
     unreadable: dict[str, UnreadableAccount] = {}
     for item in dicts(WHO, answer, "accounts"):
@@ -78,7 +81,8 @@ def read_accounts(
             bank=bank,
             asset=asset,
             balance=-balance if kind in (Kind.CREDIT_CARD, Kind.LOAN) else balance,
-            day=day,
+            day=heard or date.today(),
+            heard=heard,
             is_signed=True,
             kind=kind,
             last4=last4,

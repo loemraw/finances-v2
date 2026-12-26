@@ -256,8 +256,8 @@ class Plaid:
             else:
                 answer, transactions = ask("/accounts/get"), []
                 is_waiting = bool(asked.starts)
-            day = last_heard(about, "transactions") or date.today()
-            accounts, unreadable = read_accounts(answer, name, day)
+            heard = last_heard(about, "transactions")
+            accounts, unreadable = read_accounts(answer, name, heard)
             add_transactions(accounts, transactions)
             if is_waiting:
                 for key in asked.starts.keys() & accounts.keys():
@@ -283,9 +283,8 @@ class Plaid:
                 problem = reason if reason.needs_login else None
                 for account in investments.values():
                     account.problem = reason
-            heard = last_heard(about, "investments") or day
             for account in investments.values():
-                account.day = heard
+                account.day = last_heard(about, "investments") or account.day
 
         gone = Problem(message=f"{name} doesn't list this account any more.")
         listed = accounts.keys() | unreadable.keys()

@@ -29,11 +29,18 @@ class Asked:
     name: str  # what the connection was called last
     # From which day on the transactions are needed, for each account.
     starts: Mapping[str, date]
-    # Accounts that should be in the answer, and those that had a problem last time.
+    # Up to which day each of those has everything.
+    reached: Mapping[str, date]
+    # Accounts that should be in the answer, and those for which older ones are hardly needed.
     known: Set[str]
-    troubled: Collection[str]
+    unlikely: Collection[str]
     # Counts a request before it's made, and raises unless that many are allowed.
     count_request: Callable[[int], None]
+
+    def is_behind(self, key: str, day: date) -> bool:
+        """Whether an account that the bank last spoke of on this day can't have anything new."""
+        reached = self.reached.get(key)
+        return reached is not None and day <= reached
 
 
 class BankService(Protocol):

@@ -24,7 +24,8 @@ from ..schemas import (
     SyncOut,
 )
 from .bank_answers import Answer, can_be_here
-from .bank_books import Choice, Counts, Source, bring_in, find_refused, say_owed, try_out
+from .bank_books import Choice, Counts, Source, bring_in, find_refused, first_day, say_owed, try_out
+from .bank_journal import Progress
 from .bank_service import Asked, BankService, BankTroubleError
 from .bank_shown import TagsOf, remember, shown
 from .connections import Connection, Connections, Kept, Links, OpenLink, Problem
@@ -269,13 +270,12 @@ class Banks:
         if problem := books.problem():
             raise DomainValidationError(problem)
         prefix = self._source(connection.id, connection.kept).prefix
-        starts = try_out(books, prefix, since, choices)
+        progress = try_out(books, prefix, since, choices)
+        starts = {reference: first_day(so_far) for reference, so_far in progress.items()}
         counts = Counts()
         tags_of: TagsOf = books.accounts()
         try:
-            answer = self._ask(
-                connection, tags_of, {ref.removeprefix(prefix): day for ref, day in starts.items()}
-            )
+            answer = self._ask(connection, tags_of, progress)
         except BankTroubleError as exc:
             connection.kept.problem = exc.problem
         else:
@@ -322,15 +322,23 @@ class Banks:
             connection=self._shown(connection.id, connection.kept, tags_of),
         )
 
-    def _ask(self, connection: Connection, tags_of: TagsOf, starts: Mapping[str, date]) -> Answer:
+    def _ask(
+        self, connection: Connection, tags_of: TagsOf, progress: Mapping[str, Progress]
+    ) -> Answer:
         prefix = self._source(connection.id, connection.kept).prefix
         linked = {tags.get("synced", "") for tags in tags_of.values()}
         known = {ref.removeprefix(prefix) for ref in linked if ref.startswith(prefix)}
+        so_far = {ref.removeprefix(prefix): how_far for ref, how_far in progress.items()}
         asked = Asked(
             name=connection.kept.name,
-            starts=starts,
-            known=known | starts.keys(),
-            troubled={key for key, account in connection.kept.accounts.items() if account.problem},
+            starts={key: first_day(how_far) for key, how_far in so_far.items()},
+            reached={key: how_far.synced for key, how_far in so_far.items() if how_far.synced},
+            known=known | so_far.keys(),
+            unlikely={
+                key
+                for key, account in connection.kept.accounts.items()
+                if account.problem or (key in so_far and account.day == str(so_far[key].synced))
+            },
             count_request=lambda needed: connection.count_request(needed=needed),
         )
         return self._services[connection.kept.provider].fetch(connection.access(), asked)

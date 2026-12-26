@@ -1,10 +1,9 @@
 """bank.journal: what the banks sent, so that nothing is ever brought in twice.
 
 Each line is a comment with JSON in it. One with an `id` is a transaction at the bank. One without
-says how far an account is: from which day on it takes transactions (`since`), when its last
-complete sync was (`synced`), which accounts at the bank it was before (`before`), and the day of
-the latest transaction it had already, so that someone may have entered what posts later
-(`continues`).
+says how far an account is: from which day on it takes transactions (`since`), up to which day it
+has everything (`synced`), which accounts at the bank it was before (`before`), and the day of the
+latest transaction it had already, so that someone may have entered what posts later (`continues`).
 
 `account` is what the `synced:` tag of an account in the books says. As all of this is in the
 books, undoing a sync also undoes what the app knows about it.
@@ -97,8 +96,12 @@ class BankJournal:
             return None
         synced, continues = line.get("synced"), line.get("continues")
         try:
+            since = date.fromisoformat(line["since"])
+            if continues is True:  # before Plaid came, it always started on the day after
+                continues = str(since - timedelta(days=1))
             return Progress(
-                since=date.fromisoformat(line["since"]),
+                since=since,
+                # It was a moment then.
                 synced=datetime.fromisoformat(synced).astimezone().date() if synced else None,
                 before=tuple(line.get("before", ())),
                 continues=date.fromisoformat(continues) if continues else None,
@@ -111,14 +114,14 @@ class BankJournal:
         account: str,
         *,
         since: date,
-        synced: datetime | None,
+        synced: date | None,
         before: Iterable[str],
         continues: date | None,
     ) -> None:
         line: _Line = {
             "account": account,
             "since": str(since),
-            "synced": synced.isoformat() if synced else None,
+            "synced": str(synced) if synced else None,
         }
         if before := list(before):
             line["before"] = before

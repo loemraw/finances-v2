@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence, Set
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import cached_property
 
@@ -115,22 +115,22 @@ class Counts:
 
 def try_out(
     books: Books, prefix: str, since: date | None, choices: Sequence[Choice]
-) -> dict[str, date]:
-    """From which day on to ask for each account, as if the choices were made already.
+) -> dict[str, Progress]:
+    """How far each account is, as if the choices were made already.
 
     Raises if one of them can't be made. That's better known before asking the bank.
     """
 
-    starts: dict[str, date] = {}
+    found: dict[str, Progress] = {}
 
     def work(draft: Draft) -> None:
         journal = BankJournal(draft.read(FILE))
         _choose(draft, journal, since, choices)
         for reference, link in _links(draft, journal, prefix).items():
-            starts[reference] = _start(link.progress)
+            found[reference] = link.progress
 
     _only_try(books, work)
-    return starts
+    return found
 
 
 def find_refused(
@@ -190,7 +190,8 @@ def _only_try(books: Books, work: Callable[[Draft], None]) -> None:
         books.prepare_and_write("Try out", try_it)
 
 
-def _start(progress: Progress) -> date:
+def first_day(progress: Progress) -> date:
+    """From which day on to ask the bank."""
     if progress.synced is None:
         return progress.since
     return max(progress.since, progress.synced - _OVERLAP)
@@ -303,12 +304,11 @@ def bring_in(
     `starts` says from which day on the bank was asked for each account. If the answer is
     incomplete, something may be missing for any of them.
     """
-    started = datetime.now(UTC)
     journal = BankJournal(draft.read(FILE))
     _choose(draft, journal, since, choices)
     everywhere = _links(draft, journal)
     links = {ref: link for ref, link in everywhere.items() if ref.startswith(source.prefix)}
-    if any(ref not in starts or _start(links[ref].progress) < starts[ref] for ref in links):
+    if any(ref not in starts or first_day(links[ref].progress) < starts[ref] for ref in links):
         # Such as undoing a sync. What the bank said may lack something now.
         raise ConflictError(
             "The books changed during the sync, so nothing was brought in. Sync again."
@@ -342,12 +342,12 @@ def bring_in(
 
     is_first = any(not link.progress.synced for link, _ in ready)
     if choices or is_first or work.has_news:
-        for link, _ in ready:
+        for link, at in ready:
             if link.id in whole:
                 journal.set_progress(
                     link.reference,
                     since=link.progress.since,
-                    synced=started,
+                    synced=_reached(link.progress, at),
                     before=link.progress.before,
                     continues=link.progress.continues,
                 )
@@ -355,6 +355,15 @@ def bring_in(
     summary = str(work.counts)
     draft.message = f"Sync {source.title}: {summary}" if summary else f"Sync {source.title}"
     return work.counts
+
+
+def _reached(progress: Progress, at: BankAccount) -> date | None:
+    """Up to which day an account has everything now.
+
+    The service can't have more than the bank has told it, and the rest may come weeks later.
+    """
+    known = filter(None, [progress.synced, at.heard])
+    return max(known, default=None)
 
 
 @dataclass
