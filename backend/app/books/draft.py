@@ -10,7 +10,6 @@ from .accept import Accepted, Workspace, accept
 from .hledger import parse_report
 from .journal import (
     Document,
-    decode,
     encode,
     new_id,
     single_transaction,
@@ -45,10 +44,8 @@ class Draft:
         self.message = message
         self._start = start
         self._workspace = workspace
-        self._files = dict(start.files)
-        self._documents = {name: Document(decode(start.files[name])) for name in start.included}
-        self._changed: set[str] = set()
-        self._ids = set(start.ids)
+        self._documents = start.documents
+        self._changed: set[str] = set()  # the others are shared, and must stay as they are
         self._declared: dict[str, set[str]] = {}
 
     def report(self, *args: str) -> Any:
@@ -65,11 +62,10 @@ class Draft:
         """Add one transaction to the file of its year, and return its id."""
         text, year = single_transaction(text)
         entry_id = transaction_id(text)
-        if entry_id is None or entry_id in self._ids:
+        if entry_id is None or self._has(entry_id):
             entry_id = new_id()
             text = with_id(text, entry_id)
         self._append(f"transactions/{year}.journal", text, blank_line=True)
-        self._ids.add(entry_id)
         return entry_id
 
     def replace(self, entry_id: str, text: str, *, expected: str) -> None:
@@ -80,15 +76,12 @@ class Draft:
             text = with_id(text, entry_id)
         elif given != entry_id:
             raise DomainValidationError("The id of a transaction can't be changed.")
-        document, index, entry = self._expected_entry(entry_id, expected)
+        document, index = self._expected_entry(entry_id, expected)
         document.replace(index, document.in_own_newlines(text))
-        self._changed.add(entry.file)
 
     def delete(self, entry_id: str, *, expected: str) -> None:
-        document, index, entry = self._expected_entry(entry_id, expected)
+        document, index = self._expected_entry(entry_id, expected)
         document.remove(index)
-        self._changed.add(entry.file)
-        self._ids.discard(entry_id)
 
     def declare_account(self, name: str) -> None:
         self._declare("accounts", account_name(name), f"account {name}")
@@ -109,7 +102,6 @@ class Draft:
         self._documents[file] = Document(writable(text))
         self._changed.add(file)
         self._declared.clear()
-        self._ids.update(b.id for b in self._documents[file].blocks if b.id)
 
     def finish(self) -> Accepted:
         """The files as they should become. Raises if hledger refuses them."""
@@ -117,19 +109,30 @@ class Draft:
         if files == self._start.files:
             return self._start
         accepted = accept(files, self._workspace, self._start)
-        if unread := sorted(self._changed - accepted.included):
+        if unread := sorted(self._changed - accepted.views.keys()):
             raise DomainValidationError(f"main.journal doesn't include {', '.join(unread)}.")
         return accepted
 
-    def _expected_entry(self, entry_id: str, expected: str) -> tuple[Document, int, Entry]:
-        found = find_entry(self._documents, entry_id)
-        if not _same_text(found[2].text, expected):
+    def _expected_entry(self, entry_id: str, expected: str) -> tuple[Document, int]:
+        """Where to change a transaction, if it's still the text the person saw."""
+        _, index, entry = find_entry(self._documents, entry_id)
+        if not _same_text(entry.text, expected):
             raise ConflictError("This transaction has changed since. Look at it again first.")
-        return found
+        return self._editable(entry.file), index
+
+    def _has(self, entry_id: str) -> bool:
+        return any(document.find(entry_id) is not None for document in self._documents.values())
+
+    def _editable(self, file: str) -> Document:
+        if file not in self._changed:
+            shared = self._documents.get(file)
+            self._documents[file] = shared.copy() if shared else Document("")
+            self._changed.add(file)
+        return self._documents[file]
 
     def _append(self, file: str, text: str, *, blank_line: bool) -> None:
-        self._documents.setdefault(file, Document("")).append(text, blank_line=blank_line)
-        self._changed.add(file)
+        document = self._editable(file)
+        document.append(document.in_own_newlines(text), blank_line=blank_line)
 
     def _declare(self, kind: str, name: str, directive: str) -> None:
         if kind not in self._declared:
@@ -139,8 +142,13 @@ class Draft:
             self._declared[kind].add(name)
 
     def _current_files(self) -> Snapshot:
-        changed = {name: encode(self._documents[name].text()) for name in self._changed}
-        return {**self._files, **changed}
+        files = dict(self._start.files)
+        for name in self._changed:
+            document = self._documents[name]
+            # Left as it was, it isn't written, and so doesn't need a line break at its end.
+            if name not in files or encode(document.text()) != files[name]:
+                files[name] = encode(document.saved())
+        return files
 
     def _run(self, *args: str) -> str:
         self._workspace.show(self._current_files())

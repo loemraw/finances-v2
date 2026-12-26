@@ -1,14 +1,33 @@
-"""The gate every new state of the books goes through: hledger's checks and an id per entry."""
+"""The gate every new state of the books goes through: hledger's checks and an id per entry.
+
+hledger has to confirm what the engine reads in the files: where each transaction starts, and its
+id. Listing them all takes seconds with years of data. So when most of the files are already
+accepted, hledger lists only these:
+
+- each transaction that's new or changed, and any that shares an id with one
+- each transaction without an id, wherever it is
+
+And it names every id it finds, which must be the ones the engine finds, each as often. If
+anything differs, or too much has changed, the full list decides.
+"""
 
 from __future__ import annotations
 
+import re
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from ..services.errors import DomainValidationError
 from .hledger import Hledger, Transaction
 from .journal import Document, decode, encode, new_id, with_id
 from .records import Snapshot
+
+# A query gets slower with each id in it, until listing everything is faster.
+_MOST_IDS_IN_A_QUERY = 300
+_PLAIN_ID_RE = re.compile(r"[0-9A-Za-z_-]+")
 
 
 class Workspace:
@@ -39,73 +58,160 @@ class Workspace:
     def check(self) -> list[Transaction]:
         return self._hledger.check(self._folder)
 
+    def check_some(self, ids: Set[str]) -> tuple[list[Transaction], Counter[str]]:
+        return self._hledger.check_some(self._folder, ids)
+
+
+class FileView:
+    """What the engine reads in a file. It's kept for as long as the file stays the same."""
+
+    def __init__(self, content: bytes) -> None:
+        self.document = Document(decode(content))  # shared, so change only a copy of it
+
+    @cached_property
+    def by_id_value(self) -> dict[str, list[int]]:
+        """The transactions with each `id:` in them, one on a posting included.
+
+        In lower case, because an hledger query makes no difference either.
+        """
+        found: defaultdict[str, list[int]] = defaultdict(list)
+        for index, block in enumerate(self.document.blocks):
+            for value in block.id_values:
+                found[value.lower()].append(index)
+        return dict(found)
+
+    @cached_property
+    def without_id_value(self) -> list[int]:
+        blocks = self.document.blocks
+        return [i for i, block in enumerate(blocks) if block.is_transaction and not block.id_values]
+
+    @cached_property
+    def lines(self) -> list[int]:
+        return [line for line, _ in self.document.lines()]
+
+    @cached_property
+    def texts(self) -> Counter[str]:
+        return Counter(block.text for block in self.document.blocks if block.is_transaction)
+
 
 @dataclass(frozen=True)
 class Accepted:
     """Files that hledger accepts, in which every transaction has an id of its own."""
 
     files: Snapshot
-    included: frozenset[str]  # the files that hledger reads
-    ids: frozenset[str]
+    views: Mapping[str, FileView]  # of the files that hledger reads
+
+    @property
+    def documents(self) -> dict[str, Document]:
+        return {name: view.document for name, view in self.views.items()}
 
 
 def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None) -> Accepted:
     """Check the files and give ids where they're missing. Raises if hledger refuses them.
 
-    `start` is what they were made from. It saves asking again which files belong to the books.
+    `start` is an earlier state that was accepted. The closer it is, the less there is to do.
     """
     workspace.show(files)
-    if start and _includes(start.files) == _includes(files):
-        included = start.included
+    included: Set[str]
+    if start and _same_includes(start.files, files):
+        included = start.views.keys()
     else:
         included = workspace.included_files()
     for _ in range(2):
         workspace.show(files)
-        transactions = workspace.check()
-        complete = _give_ids(files, included, transactions)
+        views = {
+            name: start.views[name]
+            if start and name in start.views and start.files[name] == files[name]
+            else FileView(files[name])
+            for name in sorted(included)
+        }
+        transactions = _confirm_changes(views, start, workspace) if start else None
+        if transactions is None:
+            transactions = _confirm_all(views, workspace)
+        complete = _give_ids(files, views, transactions)
         if complete == files:
-            ids = frozenset(found.id for found in transactions if found.id)
-            return Accepted(files, included, ids)
+            return Accepted(files, views)
         files = complete
     raise DomainValidationError("Some transactions couldn't be given an id.")
 
 
-def _includes(files: Snapshot) -> dict[str, list[bytes]]:
-    """All that decides which files hledger reads: their names, and any line that may include."""
-    return {
-        name: [line for line in content.split(b"\n") if b"include" in line]
-        for name, content in files.items()
-    }
+def _same_includes(one: Snapshot, other: Snapshot) -> bool:
+    """Whether hledger reads the same files: they have the same names, and the same includes."""
+
+    def includes(content: bytes) -> list[bytes]:
+        return [line for line in content.split(b"\n") if b"include" in line]
+
+    return one.keys() == other.keys() and all(
+        content == other[name] or includes(content) == includes(other[name])
+        for name, content in one.items()
+    )
 
 
-def _give_ids(
-    files: Snapshot, included: frozenset[str], transactions: list[Transaction]
-) -> Snapshot:
-    documents = {name: Document(decode(files[name])) for name in included}
-    at = {
-        (name, line): index
-        for name, document in documents.items()
-        for index, (line, block) in enumerate(document.lines())
+def _confirm_changes(
+    views: Mapping[str, FileView], start: Accepted, workspace: Workspace
+) -> list[Transaction] | None:
+    """Have hledger confirm what differs from `start`. None if that takes the full list."""
+    ids: set[str] = set()
+    for name, view in views.items():
+        old = start.views.get(name)
+        if view is not old:
+            changed = view.texts - old.texts if old else view.texts
+            for block in view.document.blocks:
+                if block.text in changed:
+                    ids.update(block.id_values)
+    if len(ids) > _MOST_IDS_IN_A_QUERY or not all(map(_PLAIN_ID_RE.fullmatch, ids)):
+        return None
+
+    expected: dict[tuple[str, int], str | None] = {}
+    all_values: Counter[str] = Counter()
+    for name, view in views.items():
+        indexes = set(view.without_id_value)
+        for value in ids:
+            indexes.update(view.by_id_value.get(value.lower(), ()))
+        blocks = view.document.blocks
+        expected.update({(name, view.lines[i]): blocks[i].id for i in indexes})
+        all_values.update({value: len(found) for value, found in view.by_id_value.items()})
+
+    transactions, values = workspace.check_some(ids)
+    if values != all_values or _places(transactions) != expected:
+        return None
+    return transactions
+
+
+def _confirm_all(views: Mapping[str, FileView], workspace: Workspace) -> list[Transaction]:
+    transactions = workspace.check()
+    ours = {
+        (name, line): block.id
+        for name, view in views.items()
+        for line, block in view.document.lines()
         if block.is_transaction
     }
-    ours = {place: documents[place[0]].blocks[index].id for place, index in at.items()}
-    theirs = {(found.file, found.line): found.id for found in transactions}
-    if ours != theirs:
-        file, line = min(place for place, _ in ours.items() ^ theirs.items())
+    if differences := ours.items() ^ _places(transactions).items():
+        file, line = min(place for place, _ in differences)
         raise DomainValidationError(
             f"{file}:{line}: the app can't tell which transaction this is. Is it written in an "
             "unusual way?"
         )
-    changed: set[str] = set()
+    return transactions
+
+
+def _places(transactions: list[Transaction]) -> dict[tuple[str, int], str | None]:
+    return {(found.file, found.line): found.id for found in transactions}
+
+
+def _give_ids(
+    files: Snapshot, views: Mapping[str, FileView], transactions: list[Transaction]
+) -> Snapshot:
+    changed: dict[str, Document] = {}
     seen: set[str] = set()
     for found in transactions:
         entry_id = found.id
         # Of two transactions with the same id, the later one is the copy.
         if entry_id is None or entry_id in seen:
             entry_id = new_id()
-            index = at[found.file, found.line]
-            document = documents[found.file]
+            view = views[found.file]
+            document = changed.setdefault(found.file, view.document.copy())
+            index = view.lines.index(found.line)
             document.replace(index, with_id(document.blocks[index].text, entry_id))
-            changed.add(found.file)
         seen.add(entry_id)
-    return {**files, **{name: encode(documents[name].text()) for name in changed}}
+    return {**files, **{name: encode(document.saved()) for name, document in changed.items()}}

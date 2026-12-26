@@ -8,7 +8,7 @@ entry may be put back if it's still exactly how the change left it.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Set
+from collections.abc import Mapping
 from contextlib import suppress
 from difflib import SequenceMatcher
 
@@ -25,10 +25,12 @@ _CHANGED_SINCE = (
 _Token = tuple[tuple[str, ...] | None, str]
 
 
-def undo(before: Snapshot, after: Snapshot, now: Snapshot, included: Set[str]) -> Snapshot:
+def undo(
+    before: Snapshot, after: Snapshot, now: Snapshot, documents: Mapping[str, Document]
+) -> Snapshot:
     """The files of `now` without the step from `before` to `after`.
 
-    `included` are the files that hledger reads now, as opposed to a spare copy in the folder.
+    `documents` are those of the files that hledger reads now, as opposed to a spare copy.
     """
     result = dict(now)
     touched = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
@@ -44,7 +46,7 @@ def undo(before: Snapshot, after: Snapshot, now: Snapshot, included: Set[str]) -
             restored = before.get(name)
         else:
             _undo_in_file(old, new, current)
-            restored = encode(current.text())
+            restored = encode(current.saved())
             if not restored and name not in before:
                 restored = None
         if restored is None:
@@ -59,11 +61,14 @@ def undo(before: Snapshot, after: Snapshot, now: Snapshot, included: Set[str]) -
         raise ConflictError("There's nothing left of this change to undo.")
     ids = Counter(
         block.id
-        for name, content in result.items()
-        if name in included or name in touched
-        for block in _transactions(Document(decode(content)))
+        for name in touched & result.keys()
+        for block in _transactions(Document(decode(result[name])))
     )
-    if any(ids[entry_id] > 1 for entry_id in put_back):
+    elsewhere = [document for name, document in documents.items() if name not in touched]
+    if any(
+        ids[entry_id] + sum(document.find(entry_id) is not None for document in elsewhere) > 1
+        for entry_id in put_back
+    ):
         raise ConflictError(_CHANGED_SINCE)
     return result
 
@@ -79,7 +84,7 @@ def merge(current: bytes, before: bytes, after: bytes) -> bytes | None:
         return None
     try:
         _undo_in_file(new, old, now)
-        return encode(now.text())
+        return encode(now.saved())
     except (ConflictError, DomainValidationError):
         return None
 
@@ -232,7 +237,7 @@ def _put_back(before: Document, indexes: list[int], now: Document) -> None:
         elif later is not None and (position := place(later)) is not None:
             now.insert_before(position, block)
         else:
-            now.append(old.text, blank_line=old.is_transaction)
+            now.append(block.text, blank_line=old.is_transaction)
             block = now.blocks[-1]
         there[_subject(block)].append(block)
 

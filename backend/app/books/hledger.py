@@ -8,7 +8,8 @@ import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,9 @@ from ..services.errors import DomainValidationError, ServiceUnavailableError
 
 MAIN = "main.journal"
 _TIMEOUT_SECONDS = 120
+_CHECK = ["check", "commodities", "accounts"]
+_LIST = ["print", "-O", "json"]
+_LIST_IDS = ["tags", "^id$", "--values", "--parsed"]
 
 
 @dataclass(frozen=True)
@@ -68,19 +72,25 @@ class Hledger:
 
     def check(self, folder: Path) -> list[Transaction]:
         """Every transaction of the books, in reading order. Raises if hledger refuses them."""
-        found: dict[tuple[str, int], Transaction] = {}
-        # One process for both, so the files are read only once.
-        output = self.run(
-            folder, "run", "--", "check", "commodities", "accounts", "--", "print", "-O", "json"
-        )
-        for item in json.loads(output):
-            start = item["tsourcepos"][0]
-            file = str(Path(start["sourceName"]).relative_to(folder))
-            entry_id = next((v for name, v in item["ttags"] if name == "id" and v), None)
-            # A file that's included twice gives the same transactions twice.
-            line = start["sourceLine"]
-            found.setdefault((file, line), Transaction(file, line, entry_id))
-        return list(found.values())
+        return _transactions(json.loads(self._run_all(folder, _CHECK, _LIST)), folder)
+
+    def check_some(self, folder: Path, ids: Set[str]) -> tuple[list[Transaction], Counter[str]]:
+        """Like `check`, but lists only transactions with one of these ids, or without any.
+
+        Also gives every id in the books, in lower case, and how often it's there. Unlike
+        `Transaction.id`, all of this counts an `id:` on a posting as well.
+        """
+        query = 'not tag:"^id$=."'
+        if ids:
+            query += f' or tag:"^id$=^({"|".join(sorted(ids))})$"'
+        output = self._run_all(folder, _CHECK, [*_LIST, f"expr:{query}"], _LIST_IDS)
+        listed, end = json.JSONDecoder().raw_decode(output)
+        values = Counter(value.lower() for value in output[end:].split("\n") if value)
+        return _transactions(listed, folder), values
+
+    def _run_all(self, folder: Path, *commands: list[str]) -> str:
+        """Several commands in one process, which reads the files only once."""
+        return self.run(folder, "run", *(part for command in commands for part in ("--", *command)))
 
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
         kept = ("PATH", "HOME", "TMPDIR", "TZ")
@@ -100,6 +110,18 @@ class Hledger:
             raise ServiceUnavailableError(f"hledger couldn't be run: {exc.strerror}") from exc
         except subprocess.TimeoutExpired as exc:
             raise ServiceUnavailableError("hledger took too long and was stopped.") from exc
+
+
+def _transactions(listed: list[dict[str, Any]], folder: Path) -> list[Transaction]:
+    found: dict[tuple[str, int], Transaction] = {}
+    for item in listed:
+        start = item["tsourcepos"][0]
+        file = str(Path(start["sourceName"]).relative_to(folder))
+        entry_id = next((v for name, v in item["ttags"] if name == "id" and v), None)
+        # A file that's included twice gives the same transactions twice.
+        line = start["sourceLine"]
+        found.setdefault((file, line), Transaction(file, line, entry_id))
+    return list(found.values())
 
 
 def without_folder(message: str, folder: Path) -> str:

@@ -49,6 +49,7 @@ class Books:
         self._store = store
         self._hledger = hledger
         self._seen: _Seen | None = None
+        self._last_accepted: Accepted | None = None
         self._outputs: tuple[Snapshot, date, dict[tuple[str, ...], str]] = ({}, date.min, {})
 
     @classmethod
@@ -112,8 +113,11 @@ class Books:
         with self._store.reading() as files:
             seen = self._seen
             accepted = seen.accepted if seen and seen.files == files else None
-            names = accepted.included if accepted else files
-            documents = {name: Document(decode(files[name])) for name in sorted(names)}
+            documents = (
+                accepted.documents
+                if accepted
+                else {name: Document(decode(content)) for name, content in files.items()}
+            )
             return find_entry(documents, entry_id)[2]
 
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
@@ -136,7 +140,7 @@ class Books:
                 result = draft.finish()
                 if result.files != start.files:
                     self._store.apply(start.files, result.files, draft.message)
-                    self._seen = _Seen(result.files, result, "")
+                    self._remember(_Seen(result.files, result, ""))
 
     def undo(self, change_id: str) -> Change:
         """Put back what one change touched, as a new change."""
@@ -150,7 +154,7 @@ class Books:
                     "The first change is where the books begin. It can't be undone."
                 )
             before, after = git.files(commit.parent), git.files(commit.id)
-            files = undo(before, after, start.files, start.included)
+            files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
                 try:
                     result = accept(files, Workspace(scratch, self._hledger), start)
@@ -159,7 +163,7 @@ class Books:
                         f"The books wouldn't be right any more without this change: {exc}"
                     ) from exc
             undone = self._store.apply(start.files, result.files, f"Undo: {commit.message}")
-            self._seen = _Seen(result.files, result, "")
+            self._remember(_Seen(result.files, result, ""))
             return self._changes([undone])[0]
 
     # Changes made by hand
@@ -205,13 +209,18 @@ class Books:
             message = "Changed by hand" if by_hand else "Added missing ids"
             store.apply(files, seen.accepted.files, message)
             seen = _Seen(seen.accepted.files, seen.accepted, "")
-        self._seen = seen
+        self._remember(seen)
         return seen
+
+    def _remember(self, seen: _Seen) -> None:
+        self._seen = seen
+        self._last_accepted = seen.accepted or self._last_accepted
 
     def _look_at(self, files: Snapshot) -> _Seen:
         with self._store.scratch() as scratch:
             try:
-                return _Seen(files, accept(files, Workspace(scratch, self._hledger)), "")
+                accepted = accept(files, Workspace(scratch, self._hledger), self._last_accepted)
+                return _Seen(files, accepted, "")
             except DomainValidationError as exc:
                 return _Seen(files, None, str(exc))
 

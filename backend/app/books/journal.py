@@ -6,6 +6,7 @@ with the ones hledger found, and refuses the files if the two disagree.
 
 from __future__ import annotations
 
+import copy
 import re
 import uuid
 from collections.abc import Iterator
@@ -60,10 +61,10 @@ def _comment_start(header: str) -> int:
     return header.find(";", before.end() if before else 0)
 
 
-def _tags(text: str) -> Iterator[_Tag]:
-    """The tags of a transaction, read the way hledger does. Those of its postings don't count."""
+def _tags(text: str, *, of_postings: bool = False) -> Iterator[_Tag]:
+    """The tags of a transaction, read the way hledger does, with or without its postings'."""
     for number, line in enumerate(text.split("\n")):
-        if number and not line.lstrip().startswith(";"):
+        if number and not of_postings and not line.lstrip().startswith(";"):
             return
         line = line.rstrip("\r")
         position = (line.find(";") if number else _comment_start(line)) + 1
@@ -128,6 +129,14 @@ class Block:
         return transaction_id(self.text) if self.is_transaction else None
 
     @cached_property
+    def id_values(self) -> tuple[str, ...]:
+        """Every id in it that an hledger query finds, one on a posting included."""
+        if not self.is_transaction:
+            return ()
+        tags = _tags(self.text, of_postings=True)
+        return tuple(tag.value for tag in tags if tag.name.lower() == "id" and tag.value)
+
+    @cached_property
     def key(self) -> tuple[str, ...] | None:
         """What the entry is about. Two versions of the same entry share it. None for the rest."""
         header, *lines = self.text.split("\n")
@@ -180,10 +189,26 @@ class Document:
 
     def __init__(self, text: str) -> None:
         self.blocks = list(_split(text))
-        self._newline = "\r\n" if "\r\n" in text else "\n"
+        only_windows = 0 < text.count("\n") == text.count("\r\n")
+        self._newline = "\r\n" if only_windows else "\n"
+        # Made when it's needed. A bulk change would be slow if each step made it anew.
+        self._by_id: dict[str, Block] | None = None
+
+    def copy(self) -> Document:
+        other = Document("")
+        other.blocks = [copy.copy(block) for block in self.blocks]
+        other._newline = self._newline
+        return other
 
     def text(self) -> str:
-        text = "".join(block.text + block.gap for block in self.blocks)
+        return "".join(block.text + block.gap for block in self.blocks)
+
+    def saved(self) -> str:
+        """The text as it should be written, now that it has changed."""
+        text = self.text()
+        if text and not text.endswith("\n"):
+            # hledger refuses a file that ends right after `end comment`.
+            text += self._newline
         # An entry added after an unfinished `comment` block, for one, would vanish into it.
         if [b.text for b in _split(text) if b.text] != [b.text for b in self.blocks if b.text]:
             raise DomainValidationError("The entry would run into the text around it.")
@@ -197,10 +222,18 @@ class Document:
             line += block.text.count("\n") + block.gap.count("\n")
 
     def find(self, entry_id: str) -> int | None:
-        return next((i for i, block in enumerate(self.blocks) if block.id == entry_id), None)
+        if self._by_id is None:
+            self._by_id = {block.id: block for block in reversed(self.blocks) if block.id}
+        block = self._by_id.get(entry_id)
+        return self.blocks.index(block) if block else None
 
     def replace(self, index: int, text: str) -> None:
-        self.blocks[index] = Block(text, self.blocks[index].gap)
+        old = self.blocks[index]
+        new = self.blocks[index] = Block(text, old.gap)
+        if self._by_id and new.id and self._by_id.get(new.id) is old:
+            self._by_id[new.id] = new
+        else:
+            self._by_id = None
 
     def in_own_newlines(self, text: str) -> str:
         return text.replace("\r\n", "\n").replace("\n", self._newline)
@@ -213,10 +246,14 @@ class Document:
             if blank_line and last.text and gap.count("\n") < 2:
                 gap += self._newline
             last.gap = gap
-        self.blocks.append(Block(self.in_own_newlines(text), self._newline))
+        block = Block(text, self._newline)
+        self.blocks.append(block)
+        if self._by_id is not None and block.id:
+            self._by_id.setdefault(block.id, block)
 
     def remove(self, index: int) -> None:
         removed = self.blocks.pop(index)
+        self._by_id = None
         if index and index == len(self.blocks):
             # What ended the file still does, instead of the space between the two.
             self.blocks[-1].gap = removed.gap
@@ -228,10 +265,12 @@ class Document:
             block.gap = previous.gap
             previous.gap = self._line_end(previous_gap)
         self.blocks.insert(index + 1, block)
+        self._by_id = None
 
     def insert_before(self, index: int, block: Block) -> None:
         block.gap = self._line_end(block.gap)
         self.blocks.insert(index, block)
+        self._by_id = None
 
     def _line_end(self, gap: str) -> str:
         return gap if "\n" in gap else self._newline
