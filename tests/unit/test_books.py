@@ -100,6 +100,12 @@ class Home:
             self.git("status", "--porcelain", "--", "*.journal"),
         )
 
+    def committed(self) -> dict[str, bytes]:
+        """The files as the latest commit has them."""
+        return {
+            name: self.git("show", f"HEAD:{name}").encode() for name in self.files()
+        }
+
     def messages(self) -> list[str]:
         return self.git("log", "--format=%s").splitlines()
 
@@ -1331,7 +1337,7 @@ def test_what_a_killed_git_leaves_behind_does_not_block_the_books(
     git = home.path / ".git"
     if damage == "locks":
         branch = home.git("symbolic-ref", "HEAD").strip()
-        for name in ("index", "HEAD", "config", branch):
+        for name in ("HEAD", "config", branch):
             (git / f"{name}.lock").write_text("")
     else:
         (git / "HEAD").unlink()
@@ -1350,6 +1356,33 @@ def test_what_a_killed_git_leaves_behind_does_not_block_the_books(
     assert "Dinner" in changed_lines(books.history()[0].diff)
     books.undo(books.history()[0].id)
     assert home.files() == before
+    assert home.is_clean()
+
+
+def test_a_lock_on_the_index_is_left_alone_and_blocks_nothing(
+    home: Home, lunch_books: Books
+) -> None:
+    lock = home.path / ".git" / "index.lock"
+    lock.write_text("someone's git command")
+    home.append(lunch_books.entry("lunch").file, "\n; by hand\n")
+    before = home.files()
+
+    for books in (lunch_books, home.open()):
+        recorded = [changed_lines(change.diff) for change in books.history()]
+        assert sum("+; by hand" in lines for lines in recorded) == 1
+        assert home.committed() == home.files() == before
+        add(books, tx("Dinner"))
+        assert [t["tdescription"] for t in books.report("print")] == ["Lunch", "Dinner"]
+        assert "Dinner" in changed_lines(books.history()[0].diff)
+        assert home.committed() == home.files()
+        books.undo(books.history()[0].id)
+        assert home.committed() == home.files() == before
+        assert lock.read_text() == "someone's git command"
+
+    lock.unlink()
+    add(lunch_books, tx("Supper"))
+    assert home.descriptions() == ["Lunch", "Supper"]
+    assert home.committed() == home.files()
     assert home.is_clean()
 
 
@@ -1424,10 +1457,7 @@ def test_git_settings_from_outside_do_not_affect_the_books(
     assert home.is_clean()
     assert [change.message for change in history] == home.messages()
     assert "\n-2026-01-05 Dinner" in history[0].diff
-    committed = {
-        name: home.git("show", f"HEAD:{name}").encode() for name in home.files()
-    }
-    assert committed == home.files()
+    assert home.committed() == home.files()
 
 
 FOUND = {
@@ -1725,6 +1755,48 @@ def test_undo_that_would_break_the_books_is_refused(
         abc_books.undo("0" * 40)
 
     assert home.state() == before
+
+
+@pytest.mark.parametrize("later", ["account and asset", "account", "nothing"])
+def test_undo_keeps_declarations_that_are_used_by_now(
+    home: Home, abc_books: Books, later: str
+) -> None:
+    def declared() -> set[str]:
+        return {
+            *home.hledger("accounts", "--declared").splitlines(),
+            *home.hledger("commodities", "--declared").splitlines(),
+        }
+
+    before, declared_before = home.files(), declared()
+    rent = tx("D  ; id:D", "5 EUR").replace("Expenses:Food", "Expenses:Rent")
+    writes(
+        declares("Expenses:Rent"),
+        lambda draft: draft.declare_asset("EUR"),
+        lambda draft: draft.add(rent),
+    )(home, abc_books)
+    change = abc_books.history()[0]
+    if later != "nothing":
+        text = rent.replace("D  ; id:D", "E  ; id:E")
+        add(abc_books, text if "asset" in later else text.replace("EUR", "USD"))
+    after = home.files()
+
+    undone = abc_books.undo(change.id)
+
+    if later == "nothing":
+        assert home.files() == before
+    else:
+        kept = {"Expenses:Rent", "EUR"} if "asset" in later else {"Expenses:Rent"}
+        assert home.descriptions() == ["A", "B", "C", "E"]
+        assert declared() == declared_before | kept
+        for name in ("main.journal", "prices.journal", "budget.journal"):
+            assert home.files()[name] == before[name]
+        if "asset" in later:
+            assert home.files()["accounts.journal"] == after["accounts.journal"]
+    assert home.is_clean()
+    home.check()
+
+    abc_books.undo(undone.id)
+    assert home.files() == after
 
 
 @pytest.mark.parametrize("found", [False, True])
