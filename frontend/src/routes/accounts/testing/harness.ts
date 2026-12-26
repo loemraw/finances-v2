@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { tick, type Component } from 'svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
-import { FakeBackend } from './fake-backend';
+import { FakeBackend, STALE, type StoredAccount } from './fake-backend';
 import * as kit from './fake-kit.svelte';
 import Host from './Host.svelte';
 
@@ -40,7 +40,24 @@ export let backend = new FakeBackend();
 export const destinations = kit.destinations;
 
 /** The address of the page that is open. */
-export const address = () => kit.page.url.pathname + kit.page.url.search;
+export const address = () => kit.normal(kit.page.url);
+
+/** The address of an account's page, or of one below it such as `/edit`. */
+export function pathTo(account: StoredAccount | string, below = ''): string {
+	const id = typeof account === 'string' ? account : account.id;
+	return `/accounts/${encodeURIComponent(id)}${below}`;
+}
+
+/** Where a link leads, written as `pathTo` does. */
+export function hrefOf(link: HTMLElement): string | null {
+	const href = link.getAttribute('href');
+	return href && kit.normal(href);
+}
+
+/** That a link leads to an address, however it is encoded. */
+export function expectLeadsTo(link: HTMLElement, path: string): void {
+	expect(hrefOf(link)).toBe(kit.normal(path));
+}
 
 // The API client keeps the `fetch` and `Request` it finds when it is first imported, which is
 // why the pages are only imported by `open`.
@@ -53,27 +70,22 @@ globalThis.fetch = (input, init) => {
 /** Whether a `load` is running while no page is open that could ask for anything itself. */
 let loading = false;
 
-const pages = {
-	list: () => import('../+page.svelte'),
-	new: () => import('../new/+page.svelte'),
-	account: () => import('../[id]/+page.svelte'),
-	edit: () => import('../[id]/edit/+page.svelte')
-};
-
 type Data = Record<string, unknown>;
 type Load = (event: object) => Promise<Data> | Data;
-const loads = import.meta.glob<{ load: Load }>('../**/+page.ts');
-const folders = { list: '..', new: '../new', account: '../[id]', edit: '../[id]/edit' };
+type LoadFile = () => Promise<{ load?: Load }>;
 
-function pageAt(path: string): keyof typeof pages {
-	const [, , id, action] = path.split('?')[0]!.split('/');
-	if (id === undefined) return 'list';
-	if (id === 'new') return 'new';
-	return action === 'edit' ? 'edit' : 'account';
-}
+const byRoute = (files: Record<string, unknown>) =>
+	Object.fromEntries(
+		Object.entries(files).map(([file, load]) => [kit.routeIn(file), load as LoadFile])
+	);
+const pageLoads = byRoute(import.meta.glob('/src/routes/**/+page.ts'));
+const layoutLoads = byRoute(import.meta.glob('/src/routes/**/+layout.ts'));
+
+/** What the layouts loaded. As in SvelteKit, that is kept from page to page, see `layoutData`. */
+let layouts = new Map<string, { data: Data; usesAddress: boolean }>();
 
 /** The page that is open, and how to close it. */
-let shown: { name: keyof typeof pages; close: () => void } | null = null;
+let shown: { withLayout: boolean; close: () => void } | null = null;
 
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
@@ -83,22 +95,37 @@ beforeEach(() => {
 	kit.navigating.reset();
 	shown = null;
 	loading = false;
+	layouts = new Map();
 });
 
 afterEach(async () => {
 	await settle(); // or a late request would reach the next test's backend
 	vi.useRealTimers();
+	cleanup(); // before anything can fail, or the page would stay for the next test
 	expect(backend.mistakes, 'requests the backend has no answer for').toEqual([]);
 });
 
-/** Runs the `load` for an address with the only things it may use. */
-async function dataFor(path: string): Promise<Data> {
-	const module = await loads[`${folders[pageAt(path)]}/+page.ts`]?.();
-	if (!module) return {};
-	const url = new URL(path, window.location.href);
+/** The same thing, telling `onRead` when something is read from it. */
+function watched<T extends object>(thing: T, onRead: () => void): T {
+	return new Proxy(thing, {
+		get(target, name) {
+			onRead();
+			const value: unknown = Reflect.get(target, name, target);
+			return typeof value === 'function' ? value.bind(target) : value;
+		}
+	});
+}
+
+/**
+ * Runs a `load` with the only things it may use. As in SvelteKit, it depends on the address once
+ * it reads something from it, which `onAddress` tells.
+ */
+async function run(file: LoadFile | undefined, url: URL, onAddress = () => {}): Promise<Data> {
+	const load = (await file?.())?.load;
+	if (!load) return {};
 	const event = {
-		params: kit.routeOf(url).params,
-		url,
+		params: watched(kit.routeOf(url).params, onAddress),
+		url: watched(url, onAddress),
 		fetch: (input: RequestInfo | URL, init?: RequestInit) => backend.fetch(input, init)
 	};
 	const strict = new Proxy(event, {
@@ -107,9 +134,33 @@ async function dataFor(path: string): Promise<Data> {
 			backend.mistakes.push(`\`load\` used \`${String(name)}\` from its event`);
 		}
 	});
+	return (await load(strict)) ?? {};
+}
+
+/** What a layout loads. Moving to another page loads it again only if it depends on the address. */
+async function layoutData(route: string, url: URL): Promise<Data> {
+	const kept = layouts.get(route);
+	if (kept && !kept.usesAddress) return kept.data;
+	let usesAddress = false;
+	const data = await run(layoutLoads[route], url, () => (usesAddress = true));
+	layouts.set(route, { data, usesAddress });
+	return data;
+}
+
+/** Everything a page gets as its data: what the layouts around it loaded, and what it did. */
+async function dataFor(path: string): Promise<Data> {
+	const url = new URL(path, window.location.href);
+	const { id } = kit.routeOf(url);
+	const around = Object.keys(layoutLoads)
+		.filter((route) => route === '/' || id === route || id.startsWith(`${route}/`))
+		.sort((a, b) => a.length - b.length);
 	loading = shown === null;
 	try {
-		return await module.load(strict);
+		const parts = await Promise.all([
+			...around.map((route) => layoutData(route, url)),
+			run(pageLoads[id], url)
+		]);
+		return Object.assign({}, ...parts);
 	} finally {
 		loading = false;
 	}
@@ -120,24 +171,26 @@ async function dataFor(path: string): Promise<Data> {
  * open stays as it is until the returned function is called. That shows the new one, or gives
  * the new data to the one that is open when it is the same page at another address. It does
  * nothing if a page has reloaded or gone somewhere else by then, because that cancels the move.
+ *
+ * The app's layout, with its navigation, is only around the page for tests that ask for it.
  */
-export async function prepare(path: string): Promise<() => Promise<void>> {
+export async function prepare(path: string, withLayout = false): Promise<() => Promise<void>> {
 	const isLatest = kit.begin();
 	const arrive = shown ? kit.navigating.start(path) : () => {};
-	const name = pageAt(path);
-	const { default: Page } = await pages[name]();
+	const { id } = kit.routeOf(new URL(path, window.location.href));
+	const load = kit.PAGES[id];
+	if (!load) throw new Error(`There is no page at ${path} yet`);
+	const { default: Page } = await load();
+	const Layout = withLayout ? (await import('../../+layout.svelte')).default : null;
 	const data = await dataFor(path);
 	return async () => {
 		if (!isLatest()) return;
-		if (shown?.name !== name) {
+		kit.visit(path, data);
+		kit.shown.Page = Page as unknown as typeof kit.shown.Page;
+		if (shown?.withLayout !== withLayout) {
 			close();
-			kit.visit(path, data);
-			const { unmount } = render(Host, {
-				props: { Page: Page as unknown as Component<{ data: Data }> }
-			});
-			shown = { name, close: unmount };
-		} else {
-			kit.visit(path, data);
+			const props = { Layout } as unknown as ComponentProps<typeof Host>;
+			shown = { withLayout, close: render(Host, { props }).unmount };
 		}
 		await tick();
 		arrive();
@@ -152,13 +205,16 @@ export function close(): void {
 }
 
 /** Goes to an address, and waits until it is shown. */
-export async function open(path: string): Promise<void> {
-	const show = await prepare(path);
+export async function open(path: string, withLayout = false): Promise<void> {
+	const show = await prepare(path, withLayout);
 	await show();
 }
 
-kit.move.within = open;
-kit.move.load = dataFor;
+kit.move.within = (path) => open(path, shown?.withLayout);
+kit.move.reload = (path) => {
+	layouts.clear();
+	return dataFor(path);
+};
 
 /** Lets anything already under way finish, before checking that nothing more happened. */
 export async function settle(): Promise<void> {
@@ -172,18 +228,19 @@ export async function settle(): Promise<void> {
 // Finding things
 
 type Scope = HTMLElement;
+type Label = string | RegExp;
 
-export function field(label: string, scope: Scope = document.body): HTMLInputElement {
+export function field(label: Label, scope: Scope = document.body): HTMLInputElement {
 	return within(scope).getByLabelText<HTMLInputElement>(label, {
 		selector: 'input, select, textarea'
 	});
 }
 
-export async function findField(label: string, scope: Scope = document.body) {
+export async function findField(label: Label, scope: Scope = document.body) {
 	return waitFor(() => field(label, scope));
 }
 
-export function noField(label: string, scope: Scope = document.body): boolean {
+export function noField(label: Label, scope: Scope = document.body): boolean {
 	return within(scope).queryByLabelText(label, { selector: 'input, select, textarea' }) === null;
 }
 
@@ -263,7 +320,7 @@ export function statusText(): string {
 }
 
 export async function expectFieldError(
-	label: string,
+	label: Label,
 	message: string,
 	scope: () => Scope = () => document.body
 ): Promise<void> {
@@ -332,6 +389,61 @@ export function optionsOf(select: HTMLElement): string[] {
 		.map((option) => option.textContent?.trim() ?? '');
 }
 
+/** The picker for what an account is, which is the one that offers these. */
+export function kindPicker(): HTMLElement | undefined {
+	return screen
+		.queryAllByRole('combobox')
+		.find((select) => within(select).queryByRole('option', { name: 'Credit card' }));
+}
+
+/**
+ * The form to choose the main asset, which may be on the page already or behind a button of the
+ * same name.
+ */
+export async function openMainForm(): Promise<HTMLElement> {
+	const name = 'Choose your main asset';
+	const form = () => screen.queryByRole('form', { name });
+	await waitFor(() => expect(form() ?? screen.getByRole('button', { name })).toBeVisible());
+	if (!form()) await press(name);
+	return screen.findByRole('form', { name });
+}
+
+export const mainSymbol = (form: HTMLElement) => findField(/code|symbol|ticker/i, form);
+
+/** Chooses something new in the form for the main asset, which asks for its code and its name. */
+export async function fillInMain(form: HTMLElement, symbol: string, name: string): Promise<void> {
+	const picker = within(form).queryByRole('combobox');
+	if (picker) await choose(picker, 'Something new…');
+	await type(await mainSymbol(form), symbol);
+	await type(await findField(/name|what is it/i, form), name);
+}
+
+/** The button that sends a form. */
+export function submitOf(form: HTMLElement): HTMLButtonElement {
+	const buttons = within(form).getAllByRole<HTMLButtonElement>('button');
+	const submits = buttons.filter((button) => button.type === 'submit');
+	expect(submits).toHaveLength(1);
+	return submits[0]!;
+}
+
+const CONTROLS = ['button', 'link', 'radio', 'tab'] as const;
+
+/** Presses a button or a choice, or goes where a link leads, whichever has this name. */
+export async function pick(name: Label): Promise<void> {
+	const find = () => CONTROLS.flatMap((role) => screen.queryAllByRole(role, { name }));
+	await waitFor(() => expect(find()).toHaveLength(1));
+	const [control] = find();
+	const href = control!.getAttribute('href');
+	if (href !== null) await open(new URL(href, kit.page.url).href.replace(kit.page.url.origin, ''));
+	else await fireEvent.click(control!);
+	await settle();
+}
+
+/** What leads to the next page of a long list. */
+export const OLDER = /\b(older|more|next)\b/i;
+export const offersOlder = () =>
+	CONTROLS.some((role) => screen.queryAllByRole(role, { name: OLDER }).length > 0);
+
 const OWE_HINT = 'Use a minus sign for money you owe.';
 
 /** That the typed sign is all that says whether something is owned or owed. */
@@ -359,6 +471,9 @@ export const SIGNED = [
 
 /** Quantities that must be refused, all as not being a number. */
 export const NOT_QUANTITIES = ['-1,5', '--5', '-'];
+
+/** What is said when something was changed elsewhere since it was opened. */
+export const CHANGED = STALE;
 
 // Doing things
 

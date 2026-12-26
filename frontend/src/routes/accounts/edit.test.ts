@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
@@ -6,31 +6,36 @@ import {
 	choose,
 	destinations,
 	expectFieldError,
+	expectLeadsTo,
 	expectOthers,
 	field,
 	findAlert,
 	findField,
+	hrefOf,
+	kindPicker,
 	linkAbove,
 	linksAbove,
 	noField,
 	open,
 	optionsOf,
+	pathTo,
 	press,
 	settle,
 	type
 } from './testing/harness';
+import type { StoredAccount } from './testing/fake-backend';
 
-async function openEdit(hasAllocationRules = false) {
+const EVERYDAY_HINT = "Money moving between everyday accounts doesn't count in your budget.";
+
+async function openEditOf(account: StoredAccount): Promise<void> {
+	await open(pathTo(account, '/edit'));
+	await waitFor(async () => expect(await findField('Name')).toHaveValue(account.name));
+}
+
+async function openEdit() {
 	backend.addDollar();
-	const account = backend.addAccount({
-		name: 'Everyday',
-		institution_name: 'Mercury',
-		mask: '4821',
-		notes: 'Joint',
-		hasAllocationRules
-	});
-	await open(`/accounts/${account.id}/edit`);
-	await waitFor(async () => expect(await findField('Name')).toHaveValue('Everyday'));
+	const account = backend.addAccount({ name: 'Everyday', bank: 'Mercury', last4: '4821' });
+	await openEditOf(account);
 	return account;
 }
 
@@ -41,32 +46,59 @@ describe('editing an account', () => {
 		await waitFor(() => optionsOf(field('Bank (optional)')));
 		expect(field('Bank (optional)')).toHaveDisplayValue('Mercury');
 		expect(field('Last 4 digits (optional)')).toHaveValue('4821');
-		expect(field('Notes (optional)')).toHaveValue('Joint');
-		expect(screen.getByRole('link', { name: 'Cancel' })).toHaveAttribute(
-			'href',
-			`/accounts/${account.id}`
-		);
+		expect(noField(/notes/i)).toBe(true);
+		expectLeadsTo(screen.getByRole('link', { name: 'Cancel' }), pathTo(account));
 
 		await type(field('Name'), 'Checking');
 		await choose(field('Bank (optional)'), 'No bank');
+		await type(field('Last 4 digits (optional)'), '');
+		await press('Save changes');
+
+		// Its address follows its name and bank.
+		await waitFor(() => expect(destinations).toEqual([pathTo('Assets:Checking')]));
+		expect(account).toMatchObject({
+			name: 'Checking',
+			bank: null,
+			last4: null,
+			kind: 'checking',
+			everyday: true,
+			closed: null
+		});
+		expect(backend.sent).toHaveLength(1);
+	});
+
+	it('changes whether it is an everyday account, and says what that means', async () => {
+		const account = await openEdit();
+		const everyday = screen.getByRole('checkbox', { name: 'Everyday account' });
+		expect(everyday).toBeChecked();
+		expect(everyday).toHaveAccessibleDescription(expect.stringContaining(EVERYDAY_HINT));
+
+		await fireEvent.click(everyday);
+		await press('Save changes');
+
+		await waitFor(() => expect(destinations).toEqual([pathTo(account)]));
+		expect(account).toMatchObject({ everyday: false, name: 'Everyday', bank: 'Mercury' });
+	});
+
+	it('starts from the setting of the account, whatever its kind, and keeps it', async () => {
+		backend.addDollar();
+		const account = backend.addAccount({ name: 'Brokerage', kind: 'investments' });
+		await openEditOf(account);
+		expect(screen.getByRole('checkbox', { name: 'Everyday account' })).not.toBeChecked();
+		expect(kindPicker(), 'what it is stays').toBeUndefined();
+
 		await type(field('Last 4 digits (optional)'), '1102');
 		await press('Save changes');
 
-		await waitFor(() => expect(destinations).toEqual([`/accounts/${account.id}`]));
-		expect(account).toMatchObject({
-			name: 'Checking',
-			institution_name: null,
-			mask: '1102',
-			notes: 'Joint',
-			status: 'active'
-		});
+		await waitFor(() => expect(destinations).toEqual([pathTo(account)]));
+		expect(account).toMatchObject({ last4: '1102', everyday: false, kind: 'investments' });
 	});
 
 	it('links back to the account, by its name', async () => {
 		const account = await openEdit();
 
 		for (const link of [linkAbove('Everyday'), screen.getByRole('link', { name: 'Cancel' })]) {
-			expect(link).toHaveAttribute('href', `/accounts/${account.id}`);
+			expectLeadsTo(link, pathTo(account));
 		}
 		expect(screen.queryByRole('link', { name: 'All accounts' })).toBeNull();
 	});
@@ -75,38 +107,34 @@ describe('editing an account', () => {
 		backend.addDollar();
 		const account = backend.addAccount({ name: 'Everyday' });
 		backend.offline = true;
-		await open(`/accounts/${account.id}/edit`);
+		await open(pathTo(account, '/edit'));
 
 		await screen.findByRole('button', { name: 'Try again' });
-		expect(linkAbove('Account')).toHaveAttribute('href', `/accounts/${account.id}`);
+		expectLeadsTo(linkAbove('Account'), pathTo(account));
 		expect(screen.queryByRole('link', { name: 'All accounts' })).toBeNull();
 
 		backend.offline = false;
 		await press('Try again');
-		await waitFor(() => {
-			expect(linkAbove('Everyday')).toHaveAttribute('href', `/accounts/${account.id}`);
-		});
+		await waitFor(() => expectLeadsTo(linkAbove('Everyday'), pathTo(account)));
 	});
 
-	it.each(['999', 'abc'])('only links to the list when account "%s" does not exist', async (id) => {
+	it('only links to the list when the account does not exist', async () => {
 		backend.addDollar();
-		await open(`/accounts/${id}/edit`);
+		await open(pathTo('Assets:Nowhere', '/edit'));
 
 		await screen.findByRole('heading', { level: 1, name: 'Account not found' });
 		await settle();
 		expect(linksAbove()).toEqual([]);
-		const links = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
-		expect(links).toEqual(['/accounts']);
+		expect(screen.getAllByRole('link').map(hrefOf)).toEqual(['/accounts']);
 	});
 
 	/** The edit page of an account at `bank`, when Ally and Chase have been used too. */
 	async function openAt(bank: string | null) {
 		backend.addDollar();
-		backend.addAccount({ name: 'Visa', institution_name: 'Chase' });
-		backend.addAccount({ name: 'Savings', institution_name: 'Ally' });
-		const account = backend.addAccount({ name: 'Everyday', institution_name: bank });
-		await open(`/accounts/${account.id}/edit`);
-		await waitFor(async () => expect(await findField('Name')).toHaveValue('Everyday'));
+		backend.addAccount({ name: 'Visa', bank: 'Chase' });
+		backend.addAccount({ name: 'Savings', bank: 'Ally' });
+		const account = backend.addAccount({ name: 'Everyday', bank });
+		await openEditOf(account);
 		await waitFor(() => optionsOf(field('Bank (optional)')));
 		return { account, select: field('Bank (optional)') };
 	}
@@ -124,15 +152,13 @@ describe('editing an account', () => {
 		await press('Save changes');
 
 		await waitFor(() => expect(account.name).toBe('Checking'));
-		expect(account.institution_name).toBe(bank);
+		expect(account.bank).toBe(bank);
 	});
 
 	it('offers a bank that only an archived account uses', async () => {
 		backend.addDollar();
-		backend.addAccount({ name: 'Old savings', institution_name: 'Ally', status: 'archived' });
-		const account = backend.addAccount({ name: 'Everyday' });
-		await open(`/accounts/${account.id}/edit`);
-		await waitFor(async () => expect(await findField('Name')).toHaveValue('Everyday'));
+		backend.addAccount({ name: 'Old savings', bank: 'Ally', closed: '2026-03-01' });
+		await openEditOf(backend.addAccount({ name: 'Everyday' }));
 
 		await waitFor(() => {
 			expect(optionsOf(field('Bank (optional)'))).toEqual(['No bank', 'Ally', 'Another bank…']);
@@ -140,15 +166,15 @@ describe('editing an account', () => {
 	});
 
 	it.each([
-		['Ally', 'Ally'],
-		['No bank', null]
-	])('changes the bank to "%s"', async (choice, saved) => {
+		['Ally', 'Ally', 'Assets:Ally:Everyday'],
+		['No bank', null, 'Assets:Everyday']
+	])('changes the bank to "%s", and opens it there', async (choice, saved, id) => {
 		const { account, select } = await openAt('Mercury');
 		await choose(select, choice);
 		await press('Save changes');
 
-		await waitFor(() => expect(destinations).toEqual([`/accounts/${account.id}`]));
-		expect(account.institution_name).toBe(saved);
+		await waitFor(() => expect(destinations).toEqual([pathTo(id)]));
+		expect(account.bank).toBe(saved);
 	});
 
 	it('changes the bank to another one, which needs a name', async () => {
@@ -163,21 +189,20 @@ describe('editing an account', () => {
 		await type(field('Bank name'), 'Wells Fargo');
 		await press('Save changes');
 
-		await waitFor(() => expect(destinations).toEqual([`/accounts/${account.id}`]));
-		expect(account.institution_name).toBe('Wells Fargo');
+		await waitFor(() => expect(destinations).toEqual([pathTo('Assets:Wells Fargo:Everyday')]));
+		expect(account.bank).toBe('Wells Fargo');
 	});
 
 	it('has a plain field for the bank when none has been used', async () => {
 		backend.addDollar();
 		const account = backend.addAccount({ name: 'Everyday' });
-		await open(`/accounts/${account.id}/edit`);
-		await waitFor(async () => expect(await findField('Name')).toHaveValue('Everyday'));
+		await openEditOf(account);
 		await settle();
 
 		await type(screen.getByRole('textbox', { name: 'Bank (optional)' }), 'Mercury');
 		await press('Save changes');
 
-		await waitFor(() => expect(account.institution_name).toBe('Mercury'));
+		await waitFor(() => expect(account.bank).toBe('Mercury'));
 	});
 
 	it('needs a name', async () => {
@@ -190,12 +215,23 @@ describe('editing an account', () => {
 		expect(backend.sent).toEqual([]);
 	});
 
-	it('archives without asking and returns to the list', async () => {
+	it('keeps what was typed when the new name is taken', async () => {
+		const { account } = await openAt('Ally');
+		await type(field('Name'), 'Savings');
+		await press('Save changes');
+
+		await findAlert('There is already an account called Savings at Ally');
+		expect(field('Name')).toHaveValue('Savings');
+		expect(destinations).toEqual([]);
+		expect(account.name).toBe('Everyday');
+	});
+
+	it('archives as of today without asking, and returns to the list', async () => {
 		const account = await openEdit();
 		await press('Archive account');
 
 		await waitFor(() => expect(destinations).toEqual(['/accounts']));
-		expect(account.status).toBe('archived');
+		expect(account.closed, 'today in New York').toBe('2026-12-24');
 	});
 
 	it.each([
@@ -204,8 +240,8 @@ describe('editing an account', () => {
 	])('allows nothing else while "%s" is running', async (action, other) => {
 		await openEdit();
 		await type(field('Name'), 'Checking');
-		const release = backend.hold('PATCH', /accounts/);
-		backend.failNext('PATCH', /accounts/, 'The database is locked');
+		const release = backend.hold('PATCH', /account/);
+		backend.failNext('PATCH', /account/, 'The database is locked');
 		const button = screen.getByRole('button', { name: action });
 
 		await press(action);
@@ -220,12 +256,13 @@ describe('editing an account', () => {
 	});
 
 	it("shows the backend's reason when it refuses to archive", async () => {
-		const account = await openEdit(true);
+		const account = await openEdit();
+		backend.failNext('PATCH', /account/, "The books don't pass the check", 409);
 		await press('Archive account');
 
-		await findAlert("Clear the account's allocation rules first");
+		await findAlert("The books don't pass the check");
 		expect(destinations).toEqual([]);
-		expect(account.status).toBe('active');
+		expect(account.closed).toBeNull();
 		expect(field('Name')).toHaveValue('Everyday');
 	});
 });

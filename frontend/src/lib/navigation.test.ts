@@ -10,7 +10,14 @@ describe('upFrom', () => {
 		['/', null],
 		['/accounts/5/edit/', '/accounts/5'],
 		['/accounts/5/', '/accounts'],
-		['/accounts/', null]
+		['/accounts/', null],
+		// An account's id is encoded, whatever is in it.
+		[
+			'/accounts/Assets%3AAlly%20Bank%3ACash%2FWallet/edit',
+			'/accounts/Assets%3AAlly%20Bank%3ACash%2FWallet'
+		],
+		['/accounts/Assets%3ACash%2FWallet', '/accounts'],
+		['/history', null]
 	])('goes from %s to %s', (from, to) => {
 		expect(upFrom(from)).toBe(to);
 	});
@@ -20,6 +27,7 @@ describe('placeName', () => {
 	it.each([
 		['/accounts', 'All accounts'],
 		['/accounts/5', 'Account'],
+		['/accounts/Assets%3AAlly%20Bank%3AChecking', 'Account'],
 		['/nowhere/5', 'Back']
 	])('calls %s "%s"', (address, name) => {
 		expect(placeName(address)).toBe(name);

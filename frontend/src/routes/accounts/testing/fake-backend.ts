@@ -1,40 +1,118 @@
-import type { components } from '$lib/api/schema';
-
 /**
- * An in-memory backend for the endpoints the accounts pages may use. It answers in the shapes of
- * `schema.ts`, keeps what is saved, and treats anything it doesn't know as a mistake to report.
+ * An in-memory backend for the endpoints the pages may use. It answers in the shapes the hledger
+ * backend promises, keeps what is saved, and treats anything it doesn't know as a mistake to
+ * report. One save is one change, an account's id is its full name in hledger, and an update says
+ * what an account holds from a day on, whatever came before.
  */
 
-type Schemas = components['schemas'];
-export type Asset = Schemas['AssetOut'];
-type Rate = Schemas['AssetRateOut'];
-type Snapshot = Schemas['HoldingSnapshotOut'];
+export type Kind = 'checking' | 'savings' | 'credit_card' | 'loan' | 'investments' | 'other';
+
+export interface Total {
+	value: string | null;
+	missing: string[];
+}
+
+export interface Asset {
+	symbol: string;
+	name: string | null;
+	price: string | null;
+	price_date: string | null;
+	held: boolean;
+}
+
+export interface Holding {
+	asset: string;
+	quantity: string;
+	price: string | null;
+	price_date: string | null;
+	value: string | null;
+}
+
+export interface Account {
+	id: string;
+	name: string;
+	bank: string | null;
+	last4: string | null;
+	kind: Kind;
+	everyday: boolean;
+	closed: string | null;
+	updated: string | null;
+	total: Total;
+	holdings: Holding[];
+}
+
 type Body = Record<string, unknown>;
 
-interface StoredHolding {
-	id: number;
-	asset: Asset;
-	snapshots: Snapshot[];
+interface StoredAsset {
+	symbol: string;
+	name: string | null;
+	prices: { date: string; price: string }[];
 }
 
-export interface StoredAccount {
-	id: number;
+/** A transaction, as one asset of one account sees it: what it leaves there, or what it adds. */
+interface StoredEntry {
+	id: string;
+	date: string;
+	description: string;
+	asset: string;
+	amount: string;
+	isUpdate: boolean;
+}
+
+interface AccountFields {
 	name: string;
-	institution_name: string | null;
-	mask: string | null;
-	notes: string | null;
-	status: 'active' | 'archived';
-	source: string;
-	hasAllocationRules: boolean;
-	holdings: StoredHolding[];
+	bank: string | null;
+	last4: string | null;
+	kind: Kind;
+	everyday: boolean;
+	closed: string | null;
 }
 
-/** One recorded quantity: when, how much, and optionally a note. */
-export type Entry = [asOf: string, quantity: string, note?: string];
+export class StoredAccount implements AccountFields {
+	name = '';
+	bank: string | null = null;
+	last4: string | null = null;
+	kind: Kind = 'checking';
+	everyday = true;
+	closed: string | null = null;
+	entries: StoredEntry[] = [];
+
+	constructor(fields: Partial<AccountFields>, entries: StoredEntry[] = []) {
+		this.everyday = isEveryday(fields.kind ?? 'checking');
+		Object.assign(this, fields);
+		this.entries = entries.map((entry) => ({ ...entry }));
+	}
+
+	get id(): string {
+		const root = this.kind === 'credit_card' || this.kind === 'loan' ? 'Liabilities' : 'Assets';
+		return [root, this.bank, this.name].filter((part) => part !== null).join(':');
+	}
+}
+
+/** What an account holds from a day on, and optionally what that entry says. */
+export type Entry = [date: string, quantity: string, description?: string];
+
+interface Change {
+	id: string;
+	at: string;
+	message: string;
+	diff: string;
+	/** Why it can't be undone, if it can't. */
+	refusal?: string;
+	/** The books before it, for a change that was made here. */
+	before?: Books;
+}
+
+interface Books {
+	main: string | null;
+	assets: StoredAsset[];
+	accounts: StoredAccount[];
+}
 
 /** A write as the page sent it, without the parts that say nothing: see `tidy`. */
 export interface Write {
 	method: string;
+	/** With its query as people read it, such as `/api/account?id=Assets:Ally Bank:Checking`. */
 	path: string;
 	body: Body;
 }
@@ -48,24 +126,24 @@ interface Failure {
 	method: string;
 	path: RegExp;
 	answer: Answer;
+	once: boolean;
 }
 
-const CREATED = '2026-01-01T12:00:00Z';
 const ONE = 10n ** 18n;
+const KINDS: Kind[] = ['checking', 'savings', 'credit_card', 'loan', 'investments', 'other'];
+export const STALE = 'This changed since you opened it.';
 
 class Refusal extends Error {
 	constructor(
 		readonly status: number,
-		readonly detail: unknown
+		readonly detail: string
 	) {
-		super(String(detail));
+		super(detail);
 	}
 }
 
-function invalid(field: string, message: string): Refusal {
-	return new Refusal(422, [
-		{ type: 'value_error', loc: ['body', field], msg: `Value error, ${message}`, input: null }
-	]);
+function isEveryday(kind: Kind): boolean {
+	return kind === 'checking' || kind === 'savings' || kind === 'credit_card';
 }
 
 function parseDecimal(text: string): bigint {
@@ -90,56 +168,83 @@ function multiply(left: bigint, right: bigint): bigint {
 
 function decimal(body: Body, field: string): string {
 	const raw = body[field];
-	if (typeof raw !== 'string' || !/^-?\d+(\.\d{1,18})?$/.test(raw.trim())) {
-		throw invalid(field, `Invalid decimal ${field}: ${JSON.stringify(raw)}`);
+	if (typeof raw !== 'string' || !/^-?\d+(\.\d{1,18})?$/.test(raw)) {
+		throw new Refusal(422, `${field} must be an exact decimal string`);
 	}
-	return printDecimal(parseDecimal(raw.trim()));
+	return printDecimal(parseDecimal(raw));
 }
 
 function text(body: Body, field: string): string | null {
 	const raw = body[field];
 	if (raw === undefined || raw === null) return null;
-	if (typeof raw !== 'string') throw invalid(field, `${field} must be a string`);
+	if (typeof raw !== 'string') throw new Refusal(422, `${field} must be a string`);
 	return raw.trim() || null;
 }
 
-function requiredName(body: Body): string {
-	const name = text(body, 'name');
-	if (name === null) throw invalid('name', 'name must not be blank');
-	if (name.length > 120) throw invalid('name', 'name must be at most 120 characters');
-	return name;
+function required(body: Body, field: string): string {
+	const value = text(body, field);
+	if (value === null) throw new Refusal(422, `${field} must not be blank`);
+	return value;
+}
+
+/** A name, bank or last digits, which must not break the line they are stored on. */
+function storable(value: string | null, field: string): string | null {
+	const forbidden = { name: /[\n;:]| {2}/, bank: /[\n;:,]| {2}/, last4: /[\n;,]| {2}/ }[field];
+	if (value !== null && forbidden?.test(value)) {
+		throw new Refusal(422, `The ${field} has a character that isn't allowed`);
+	}
+	return value;
+}
+
+function day(body: Body, field: string): string {
+	const raw = body[field];
+	if (typeof raw !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(raw)) {
+		throw new Refusal(422, `${field} must be a date`);
+	}
+	return raw;
+}
+
+function only(body: Body, known: string[]): void {
+	for (const key of Object.keys(body)) {
+		if (!known.includes(key)) throw new Refusal(422, `${key} is not known here`);
+	}
 }
 
 export function utc(when: Date | number): string {
 	return new Date(when).toISOString().replace(/\.\d+Z$/, 'Z');
 }
 
-function asOf(body: Body): string {
-	const raw = body.as_of;
-	if (raw === undefined || raw === null) return utc(Date.now());
-	if (typeof raw !== 'string' || !/T.*(Z|[+-]\d\d:\d\d)$/.test(raw)) {
-		throw invalid('as_of', 'as_of must include a timezone offset or Z');
-	}
-	return utc(Date.parse(raw));
+/** Today in the time zone of the server, which here is that of the browser. */
+export function today(): string {
+	const now = new Date();
+	const parts = [now.getFullYear(), now.getMonth() + 1, now.getDate()];
+	return parts.map((part) => String(part).padStart(2, '0')).join('-');
 }
 
-function newestFirst<T extends { as_of: string; id: number }>(entries: T[]): T[] {
-	return [...entries].sort((a, b) =>
-		a.as_of === b.as_of ? b.id - a.id : a.as_of < b.as_of ? 1 : -1
-	);
+/** A path with its query as people read it, in one order. */
+function readable({ pathname, searchParams }: URL): string {
+	const query = [...searchParams].map(([key, value]) => `${key}=${value}`).sort();
+	return decodeURIComponent(pathname) + (query.length > 0 ? `?${query.join('&')}` : '');
 }
 
-function byText(a: string, b: string): number {
+function compare(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
 }
 
-export class FakeBackend {
-	assets: Asset[] = [];
-	rates: Rate[] = [];
-	accounts: StoredAccount[] = [];
-	mainId: number | null = null;
+const ignoringCase = (a: string, b: string) => compare(a.toLowerCase(), b.toLowerCase());
 
-	/** Paths of every read, for the few promises about what must not be asked for. */
+export class FakeBackend {
+	main: string | null = null;
+	assets: StoredAsset[] = [];
+	accounts: StoredAccount[] = [];
+	/** Every change to the books, newest first. */
+	changes: Change[] = [
+		{ id: 'c0', at: '2026-01-01T12:00:00Z', message: 'New books', diff: '+; Books' }
+	];
+	/** hledger's message, when the books were edited by hand and don't pass its check. */
+	problem: string | null = null;
+
+	/** Every read, for the few promises about what must be asked for. */
 	reads: string[] = [];
 	/** Every write that was sent, and those that were carried out. */
 	sent: Write[] = [];
@@ -156,92 +261,83 @@ export class FakeBackend {
 	private waiting: { request: string; release: () => void }[] | null = null;
 	private failures: Failure[] = [];
 	private held: { method: string; path: RegExp; released: Promise<void> }[] = [];
-	// Ids of different things never overlap, so using one for another can't go unnoticed.
-	private ids = { asset: 1, account: 20, holding: 300, rate: 4000, snapshot: 50000 };
+	private lastId = 0;
 
 	// Setting up a scenario
 
-	addAsset(name: string, symbol: string | null = null, isUnknown = false): Asset {
-		const asset: Asset = {
-			id: this.ids.asset++,
-			name,
-			symbol,
-			is_unknown: isUnknown,
-			notes: null,
-			created_at: CREATED,
-			updated_at: CREATED
-		};
+	addAsset(symbol: string, name: string | null = null): StoredAsset {
+		const asset: StoredAsset = { symbol, name, prices: [] };
 		this.assets.push(asset);
 		return asset;
 	}
 
-	/** Adds US Dollar and makes it the main currency. */
-	addDollar(): Asset {
-		const dollar = this.addAsset('US Dollar', 'USD');
-		this.mainId = dollar.id;
-		return dollar;
+	/** Adds US Dollar and makes it the main asset. */
+	addDollar(): StoredAsset {
+		this.main = 'USD';
+		return this.addAsset('USD', 'US Dollar');
 	}
 
-	addRate(asset: Asset, rate: string, at: string, note: string | null = null): Rate {
-		if (this.mainId === null) throw new Refusal(422, 'base_asset_id is not configured');
-		const added: Rate = {
-			id: this.ids.rate++,
-			asset_id: asset.id,
-			quote_asset_id: this.mainId,
-			rate,
-			as_of: at,
-			source: 'manual',
-			note,
-			created_at: utc(Date.now())
-		};
-		this.rates.push(added);
-		return added;
+	addPrice(asset: StoredAsset, price: string, date: string): void {
+		asset.prices.push({ date, price });
 	}
 
+	/** Adds an account, with what it holds. Each entry is an update. */
 	addAccount(
-		fields: Partial<Omit<StoredAccount, 'id' | 'holdings'>> & { name: string },
-		holdings: [Asset, ...Entry[]][] = []
+		fields: Partial<AccountFields> & { name: string },
+		holdings: [StoredAsset, ...Entry[]][] = []
 	): StoredAccount {
-		const account: StoredAccount = {
-			id: this.ids.account++,
-			institution_name: null,
-			mask: null,
-			notes: null,
-			status: 'active',
-			source: 'manual',
-			hasAllocationRules: false,
-			holdings: [],
-			...fields
-		};
+		const account = new StoredAccount(fields);
 		this.accounts.push(account);
-		for (const [asset, ...entries] of holdings) this.addHolding(account, asset, entries);
+		for (const [asset, ...entries] of holdings) {
+			for (const [date, amount, description = 'Update'] of entries) {
+				this.addEntry(account, asset, { date, amount, description, isUpdate: true });
+			}
+		}
 		return account;
 	}
 
-	private addHolding(account: StoredAccount, asset: Asset, entries: Entry[]): StoredHolding {
-		const holding: StoredHolding = { id: this.ids.holding++, asset, snapshots: [] };
-		account.holdings.push(holding);
-		for (const entry of entries) this.addSnapshot(account, holding, entry);
-		return holding;
+	/** Adds an ordinary transaction, which changes what an account holds by an amount. */
+	addTransaction(
+		account: StoredAccount,
+		asset: StoredAsset,
+		[date, amount, description]: [date: string, change: string, description: string]
+	): StoredEntry {
+		return this.addEntry(account, asset, { date, amount, description, isUpdate: false });
 	}
 
-	private addSnapshot(account: StoredAccount, holding: StoredHolding, entry: Entry): Snapshot {
-		const snapshot: Snapshot = {
-			id: this.ids.snapshot++,
-			holding_id: holding.id,
-			as_of: entry[0],
-			quantity: entry[1],
-			note: entry[2] ?? null,
-			source: account.source,
-			created_at: utc(Date.now())
-		};
-		holding.snapshots.push(snapshot);
-		return snapshot;
+	private addEntry(
+		account: StoredAccount,
+		asset: StoredAsset,
+		fields: Omit<StoredEntry, 'id' | 'asset'>
+	): StoredEntry {
+		const entry = { id: this.nextId('e'), asset: asset.symbol, ...fields };
+		account.entries.push(entry);
+		return entry;
+	}
+
+	private nextId(prefix: string): string {
+		return `${prefix}${++this.lastId}`;
+	}
+
+	/** Adds a change to the history, as the newest. */
+	addChange(change: Omit<Change, 'id' | 'before'>): Change {
+		const added = { id: this.nextId('c'), ...change };
+		this.changes.unshift(added);
+		return added;
 	}
 
 	/** Answers the next matching request with an error, without doing what it asks. */
 	failNext(method: string, path: RegExp, detail: unknown, status = 500): void {
-		this.failures.push({ method, path, answer: { status, body: { detail } } });
+		this.failures.push({ method, path, answer: { status, body: { detail } }, once: true });
+	}
+
+	/** Answers every matching request with an error, until the returned function is called. */
+	failAll(method: string, path: RegExp, detail: unknown, status = 500): () => void {
+		const failure = { method, path, answer: { status, body: { detail } }, once: false };
+		this.failures.push(failure);
+		return () => {
+			this.failures = this.failures.filter((other) => other !== failure);
+		};
 	}
 
 	/** Keeps matching requests waiting until the returned function is called. */
@@ -272,17 +368,22 @@ export class FakeBackend {
 		return { answer, stop };
 	}
 
-	quantityOf(account: StoredAccount, asset: Asset): string | undefined {
-		const holding = account.holdings.find((h) => h.asset.id === asset.id);
-		return holding && (newestFirst(holding.snapshots)[0]?.quantity ?? '0');
+	accountCalled(name: string): StoredAccount | undefined {
+		return this.accounts.find((account) => account.name === name);
 	}
 
-	/** Everything ever recorded as this asset's price, oldest first. */
-	pricesOf(asset: Asset): string[] {
-		const rates = this.rates.filter((rate) => rate.asset_id === asset.id);
-		return newestFirst(rates)
-			.map((rate) => rate.rate)
-			.reverse();
+	quantityOf(account: StoredAccount, asset: StoredAsset): string | undefined {
+		return this.running(account, asset.symbol).at(-1)?.balance;
+	}
+
+	/** Every price an asset ever had, in the order they were recorded. */
+	pricesOf(symbol: string): string[] {
+		return this.assets.find((asset) => asset.symbol === symbol)?.prices.map((p) => p.price) ?? [];
+	}
+
+	/** An entry as it is in the files. */
+	textOf(id: string): string {
+		return this.entry(id).text;
 	}
 
 	// Answering
@@ -298,26 +399,30 @@ export class FakeBackend {
 
 	private async respond(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
 		const request = new Request(input, init);
-		const { pathname, search, searchParams } = new URL(request.url);
+		const url = new URL(request.url);
 		const method = request.method;
+		const path = readable(url);
 		const raw = await request.text();
 		const body = raw ? (JSON.parse(raw) as Body) : {};
-		const write = { method, path: pathname, body: this.tidy(body) };
-		if (method === 'GET') this.reads.push(pathname + search);
+		if (raw && !request.headers.get('content-type')?.startsWith('application/json')) {
+			this.mistakes.push(`${method} ${path} isn't sent as JSON`);
+		}
+		const write = { method, path, body: this.tidy(body) };
+		if (method === 'GET') this.reads.push(path);
 		else this.sent.push(write);
 
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		for (const { method: heldMethod, path, released } of this.held) {
-			if (heldMethod === method && path.test(pathname)) await released;
+		for (const held of this.held) {
+			if (held.method === method && held.path.test(path)) await held.released;
 		}
 		if (this.waiting) {
-			const request = `${method} ${pathname}${search}`;
-			await new Promise<void>((release) => this.waiting!.push({ request, release }));
+			const waiting = `${method} ${path}`;
+			await new Promise<void>((release) => this.waiting!.push({ request: waiting, release }));
 		}
 		if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError');
 		if (this.offline) throw new TypeError('Failed to fetch');
 
-		const answer = this.answer(method, pathname, searchParams, body);
+		const answer = this.answer(method, path, url, body);
 		if (method !== 'GET' && answer.status < 300) {
 			this.saved.push(write);
 			this.offline = this.offlineAfterSave;
@@ -330,38 +435,33 @@ export class FakeBackend {
 	}
 
 	/**
-	 * Drops what a page may send or leave out as it likes: a reason, empty optional fields, a time
-	 * that is now, and the main currency as what a price is in. Writes the rest in one way, except
-	 * a zero with a minus sign.
+	 * Drops what a page may send or leave out as it likes: empty optional fields, and a longer name
+	 * that is the same as the short one. Writes amounts in one way, except a zero with a minus sign.
 	 */
 	private tidy(body: Body): Body {
 		const tidied: Body = {};
 		for (const [key, value] of Object.entries(body)) {
-			if (key === 'reason' || value === null || value === '') continue;
-			if (key === 'quote_asset_id' && value === this.mainId) continue;
-			if (key === 'as_of' && typeof value === 'string') {
-				if (Math.abs(Date.parse(value) - Date.now()) >= 60_000) {
-					tidied[key] = utc(Date.parse(value));
-				}
-			} else if ((key === 'quantity' || key === 'rate') && typeof value === 'string') {
-				const plain = /^(?!-0+(\.0*)?$)-?\d+(\.\d{1,18})?$/.test(value);
-				tidied[key] = plain ? printDecimal(parseDecimal(value)) : value;
-			} else if (Array.isArray(value)) {
-				tidied[key] = value.map((item) => this.tidy(item as Body));
-			} else {
-				tidied[key] = value;
-			}
+			if (value === null || value === '') continue;
+			if (key === 'asset_name' && value === body.asset) continue;
+			const isPlain =
+				(key === 'quantity' || key === 'price') &&
+				typeof value === 'string' &&
+				/^(?!-0+(\.0*)?$)-?\d+(\.\d{1,18})?$/.test(value);
+			tidied[key] = isPlain ? printDecimal(parseDecimal(value)) : value;
 		}
 		return tidied;
 	}
 
-	private answer(method: string, path: string, query: URLSearchParams, body: Body): Answer {
-		const failing = this.failures.findIndex((f) => f.method === method && f.path.test(path));
-		if (failing !== -1) return this.failures.splice(failing, 1)[0]!.answer;
+	private answer(method: string, path: string, url: URL, body: Body): Answer {
+		const failing = this.failures.find((f) => f.method === method && f.path.test(path));
+		if (failing) {
+			if (failing.once) this.failures.splice(this.failures.indexOf(failing), 1);
+			return failing.answer;
+		}
 		try {
 			for (const [verb, pattern, handle] of this.routes) {
-				const match = method === verb && pattern.exec(path);
-				if (match) return handle(match.slice(1), query, body);
+				const match = method === verb && pattern.exec(url.pathname);
+				if (match) return handle(url.searchParams, body, decodeURIComponent(match[1] ?? ''));
 			}
 		} catch (refusal) {
 			if (!(refusal instanceof Refusal)) throw refusal;
@@ -371,422 +471,381 @@ export class FakeBackend {
 		return { status: 404, body: { detail: 'Not Found' } };
 	}
 
-	private routes: [
-		string,
-		RegExp,
-		(ids: string[], query: URLSearchParams, body: Body) => Answer
-	][] = [
-		['GET', /^\/api\/settings$/, () => ({ status: 200, body: this.settings() })],
+	private routes: [string, RegExp, (query: URLSearchParams, body: Body, id: string) => Answer][] = [
+		[
+			'GET',
+			/^\/api\/health$/,
+			() => ({ status: 200, body: { status: 'ok', version: '0.1.0', hledger: '2.0.2' } })
+		],
+		['GET', /^\/api\/book$/, () => ({ status: 200, body: this.book() })],
 		[
 			'PUT',
-			/^\/api\/settings\/base_asset_id$/,
-			(_, __, body) => {
-				this.only(body, ['value']);
-				if (typeof body.value !== 'string') throw invalid('value', 'value must be a string');
-				this.mainId = this.asset(body.value).id;
-				return { status: 200, body: this.settings()[0] };
-			}
-		],
-		[
-			'GET',
-			/^\/api\/assets$/,
-			(_, query) => ({
-				status: 200,
-				body: this.assets
-					.filter((a) => !a.is_unknown || query.get('include_unknown') === 'true')
-					.sort((a, b) => byText(a.name, b.name))
-			})
-		],
-		[
-			'POST',
-			/^\/api\/assets$/,
-			(_, __, body) => {
-				this.only(body, ['name', 'symbol', 'notes']);
-				const symbol = this.freeSymbol(body);
-				return { status: 201, body: this.addAsset(requiredName(body), symbol) };
-			}
-		],
-		['GET', /^\/api\/assets\/([^/]+)$/, ([id]) => ({ status: 200, body: this.asset(id!) })],
-		[
-			'PATCH',
-			/^\/api\/assets\/([^/]+)$/,
-			([id], _, body) => {
-				this.only(body, ['name', 'symbol', 'notes']);
-				const asset = this.asset(id!);
-				if ('symbol' in body) asset.symbol = this.freeSymbol(body, asset);
-				if ('name' in body) asset.name = requiredName(body);
-				if ('notes' in body) asset.notes = text(body, 'notes');
-				return { status: 200, body: asset };
-			}
-		],
-		[
-			'DELETE',
-			/^\/api\/assets\/([^/]+)\/rates\/([^/]+)$/,
-			([id, rateId]) => {
-				const asset = this.asset(id!);
-				const rates = this.rates.filter((rate) => rate.asset_id === asset.id);
-				const rate = this.find(rates, rateId!, `Rate ${rateId} not found for asset ${id}`);
-				this.rates.splice(this.rates.indexOf(rate), 1);
-				return { status: 204 };
-			}
-		],
-		[
-			'GET',
-			/^\/api\/assets\/([^/]+)\/rates$/,
-			([id], query) => ({
-				status: 200,
-				body: newestFirst(this.rates.filter((r) => r.asset_id === this.asset(id!).id)).slice(
-					0,
-					Number(query.get('limit') ?? 100)
-				)
-			})
-		],
-		[
-			'POST',
-			/^\/api\/assets\/([^/]+)\/rates$/,
-			([id], _, body) => {
-				this.only(body, ['rate', 'quote_asset_id', 'as_of', 'note']);
-				const asset = this.asset(id!);
-				const rate = decimal(body, 'rate');
-				if (rate.startsWith('-')) throw invalid('rate', 'rate must not be negative');
-				if (asset.is_unknown || asset.id === this.mainId) {
-					throw new Refusal(422, `Asset ${asset.id} cannot have a price`);
-				}
-				return { status: 201, body: this.addRate(asset, rate, asOf(body), text(body, 'note')) };
-			}
-		],
-		[
-			'GET',
-			/^\/api\/asset-rates\/latest$/,
-			() => {
-				const main = this.main();
-				return {
-					status: 200,
-					body: this.assets
-						.filter((a) => !a.is_unknown)
-						.map((asset) => {
-							const isMain = asset.id === main;
-							const latest = this.latestRate(asset);
-							return {
-								asset_id: asset.id,
-								quote_asset_id: main,
-								rate: isMain ? '1' : (latest?.rate ?? null),
-								as_of: isMain ? null : (latest?.as_of ?? null),
-								source: isMain ? 'identity' : (latest?.source ?? null),
-								is_identity: isMain
-							};
-						})
-				};
-			}
-		],
-		[
-			'GET',
-			/^\/api\/accounts$/,
-			(_, query) => ({
-				status: 200,
-				body: this.listed(query).map((account) => this.accountOut(account))
-			})
-		],
-		[
-			'POST',
-			/^\/api\/accounts$/,
-			(_, __, body) => {
-				this.only(body, ['name', 'institution_name', 'mask', 'notes', 'initial_holdings']);
-				const name = requiredName(body);
-				const holdings = ((body.initial_holdings ?? []) as Body[]).map((item) => {
-					this.only(item, ['asset_id', 'quantity', 'as_of', 'note', 'notes']);
-					const entry: Entry = [
-						asOf(item),
-						decimal(item, 'quantity'),
-						text(item, 'note') ?? undefined
-					];
-					return [this.assetIn(item), entry] satisfies [Asset, Entry];
+			/^\/api\/book\/main$/,
+			(_, body) => {
+				only(body, ['symbol', 'name']);
+				const symbol = required(body, 'symbol');
+				if (this.main !== null) throw new Refusal(409, `${this.main} is already the main asset`);
+				return this.write(`Make ${symbol} the main asset`, () => {
+					this.declare(symbol, text(body, 'name'));
+					this.main = symbol;
+					return { status: 200, body: this.book() };
 				});
-				const account = this.addAccount(
-					{
-						name,
-						institution_name: text(body, 'institution_name'),
-						mask: text(body, 'mask'),
-						notes: text(body, 'notes')
-					},
-					holdings
-				);
-				return { status: 201, body: this.accountOut(account) };
 			}
 		],
+		['GET', /^\/api\/accounts$/, () => ({ status: 200, body: this.overview() })],
+		['GET', /^\/api\/account$/, (query) => ({ status: 200, body: this.out(this.account(query)) })],
 		[
-			'GET',
-			/^\/api\/accounts\/valuation$/,
-			(_, query) => ({ status: 200, body: this.valuation(query) })
-		],
-		[
-			'GET',
-			/^\/api\/accounts\/([^/]+)$/,
-			([id]) => ({ status: 200, body: this.accountOut(this.account(id!)) })
+			'POST',
+			/^\/api\/accounts$/,
+			(_, body) => {
+				only(body, ['name', 'bank', 'last4', 'kind']);
+				if (!KINDS.includes(body.kind as Kind)) throw new Refusal(422, 'kind is not known');
+				const account = new StoredAccount({
+					name: storable(required(body, 'name'), 'name')!,
+					bank: storable(text(body, 'bank'), 'bank'),
+					last4: storable(text(body, 'last4'), 'last4'),
+					kind: body.kind as Kind
+				});
+				this.expectFree(account);
+				return this.write(`Add ${account.name}`, () => {
+					this.accounts.push(account);
+					return { status: 201, body: this.out(account) };
+				});
+			}
 		],
 		[
 			'PATCH',
-			/^\/api\/accounts\/([^/]+)$/,
-			([id], _, body) => {
-				this.only(body, ['name', 'institution_name', 'mask', 'notes', 'status']);
-				const account = this.account(id!);
-				if (body.status === 'archived' && account.hasAllocationRules) {
-					throw new Refusal(409, "Clear the account's allocation rules first");
+			/^\/api\/account$/,
+			(query, body) => {
+				only(body, ['name', 'bank', 'last4', 'everyday', 'closed']);
+				const account = this.account(query);
+				const { name, bank, last4, kind, everyday, closed } = account;
+				const changed = new StoredAccount({ name, bank, last4, kind, everyday, closed });
+				if ('name' in body) changed.name = storable(required(body, 'name'), 'name')!;
+				if ('bank' in body) changed.bank = storable(text(body, 'bank'), 'bank');
+				if ('last4' in body) changed.last4 = storable(text(body, 'last4'), 'last4');
+				if ('closed' in body) changed.closed = body.closed === null ? null : day(body, 'closed');
+				if ('everyday' in body) {
+					if (typeof body.everyday !== 'boolean') {
+						throw new Refusal(422, 'everyday must be true or false');
+					}
+					changed.everyday = body.everyday;
 				}
-				if ('name' in body) account.name = requiredName(body);
-				if ('institution_name' in body) {
-					account.institution_name = text(body, 'institution_name');
-				}
-				if ('mask' in body) account.mask = text(body, 'mask');
-				if ('notes' in body) account.notes = text(body, 'notes');
-				if ('status' in body) account.status = body.status as StoredAccount['status'];
-				return { status: 200, body: this.accountOut(account) };
+				this.expectFree(changed, account);
+				return this.write(`Change ${account.name}`, () => {
+					const { entries } = account;
+					Object.assign(account, changed, { entries });
+					return { status: 200, body: this.out(account) };
+				});
 			}
 		],
 		[
 			'POST',
-			/^\/api\/accounts\/([^/]+)\/holdings$/,
-			([id], _, body) => {
-				this.only(body, ['asset_id', 'quantity', 'as_of', 'note', 'notes']);
-				const account = this.changeable(this.account(id!));
-				const asset = this.assetIn(body);
-				if (account.holdings.some((h) => h.asset.id === asset.id)) {
-					throw new Refusal(409, `Account ${account.id} already holds asset ${asset.id}`);
-				}
-				const entry: Entry = [
-					asOf(body),
-					decimal(body, 'quantity'),
-					text(body, 'note') ?? undefined
-				];
-				const holding = this.addHolding(account, asset, [entry]);
-				return { status: 201, body: this.holdingOut(account, holding) };
+			/^\/api\/account\/updates$/,
+			(query, body) => {
+				only(body, ['asset', 'asset_name', 'quantity', 'price', 'date', 'note']);
+				return this.update(this.account(query), body);
 			}
 		],
 		[
 			'GET',
-			/^\/api\/accounts\/([^/]+)\/holdings\/([^/]+)\/snapshots$/,
-			([id, holdingId], query) => ({
-				status: 200,
-				body: newestFirst(this.holding(this.account(id!), holdingId!).snapshots).slice(
-					0,
-					Number(query.get('limit') ?? 100)
-				)
-			})
-		],
-		[
-			'POST',
-			/^\/api\/accounts\/([^/]+)\/holdings\/([^/]+)\/snapshots$/,
-			([id, holdingId], _, body) => {
-				this.only(body, ['quantity', 'as_of', 'note']);
-				const account = this.account(id!);
-				const holding = this.holding(account, holdingId!);
-				this.changeable(account);
-				const entry: Entry = [
-					asOf(body),
-					decimal(body, 'quantity'),
-					text(body, 'note') ?? undefined
-				];
-				return { status: 201, body: this.addSnapshot(account, holding, entry) };
+			/^\/api\/account\/register$/,
+			(query) => {
+				const account = this.account(query);
+				const asset = query.get('asset');
+				if (!asset) throw new Refusal(422, 'asset must be given');
+				const entries = this.running(account, asset)
+					.map(({ entry: { id, date, description, isUpdate }, change, balance }) => ({
+						...{ id, date, description, change, balance },
+						is_update: isUpdate
+					}))
+					.reverse();
+				const { page, next } = this.page(entries, query, 100);
+				return { status: 200, body: { entries: page, next } };
 			}
 		],
 		[
+			'GET',
+			/^\/api\/entries\/([^/]+)$/,
+			(_, __, id) => ({
+				status: 200,
+				body: { id, text: this.textOf(id), file: '2026.journal', line: 12 }
+			})
+		],
+		[
 			'DELETE',
-			/^\/api\/accounts\/([^/]+)\/holdings\/([^/]+)\/snapshots\/(\d+)$/,
-			([id, holdingId, snapshotId]) => {
-				const account = this.account(id!);
-				const holding = this.holding(account, holdingId!);
-				const index = holding.snapshots.findIndex((s) => s.id === Number(snapshotId));
-				if (index === -1) {
-					throw new Refusal(404, `Snapshot ${snapshotId} not found for holding ${holdingId}`);
+			/^\/api\/entries\/([^/]+)$/,
+			(_, body, id) => {
+				only(body, ['expected']);
+				const { account, entry, text: current } = this.entry(id);
+				if (typeof body.expected !== 'string') throw new Refusal(422, 'expected must be given');
+				if (body.expected !== current) throw new Refusal(409, STALE);
+				return this.write(`Delete ${entry.description}`, () => {
+					account.entries.splice(account.entries.indexOf(entry), 1);
+					return { status: 204 };
+				});
+			}
+		],
+		[
+			'GET',
+			/^\/api\/history$/,
+			(query) => {
+				const first = this.changes.at(-1);
+				const changes = this.changes.map((change) => {
+					const { id, at, message, diff } = change;
+					return { id, at, message, diff, can_undo: change !== first };
+				});
+				const { page, next } = this.page(changes, query, 50);
+				return { status: 200, body: { changes: page, next } };
+			}
+		],
+		[
+			'POST',
+			/^\/api\/history\/([^/]+)\/undo$/,
+			(_, __, id) => {
+				const change = this.changes.find((c) => c.id === id);
+				if (!change) throw new Refusal(404, 'There is no such change');
+				if (change === this.changes.at(-1)) {
+					throw new Refusal(409, "The first entry can't be undone");
 				}
-				this.changeable(account);
-				holding.snapshots.splice(index, 1);
-				return { status: 204 };
+				const isBuiltOn = change.before !== undefined && change !== this.changes[0];
+				const refusal = change.refusal ?? (isBuiltOn && 'A later change builds on this one');
+				if (refusal) throw new Refusal(409, refusal);
+				return this.write(`Undo: ${change.message}`, () => {
+					if (change.before) Object.assign(this, change.before);
+					return { status: 204 };
+				});
 			}
 		]
 	];
 
-	private freeSymbol(body: Body, owner?: Asset): string | null {
-		const symbol = text(body, 'symbol')?.toUpperCase() ?? null;
-		if (symbol !== null && this.assets.some((a) => a !== owner && a.symbol === symbol)) {
-			throw new Refusal(409, `Asset with symbol '${symbol}' already exists`);
-		}
-		return symbol;
+	/** Changes the books, as one entry in the history. */
+	private write(message: string, change: () => Answer): Answer {
+		const before = {
+			main: this.main,
+			assets: this.assets.map((asset) => ({ ...asset, prices: [...asset.prices] })),
+			accounts: this.accounts.map((account) => new StoredAccount({ ...account }, account.entries))
+		};
+		const answer = change();
+		const diff = `+; ${message}`;
+		this.changes.unshift({ id: this.nextId('c'), at: utc(Date.now()), message, diff, before });
+		return answer;
 	}
 
-	private only(body: Body, known: string[]): void {
-		for (const key of Object.keys(body)) {
-			if (key !== 'reason' && !known.includes(key)) {
-				throw invalid(key, 'Extra inputs are not permitted');
-			}
-		}
+	private page<T extends { id: string }>(items: T[], query: URLSearchParams, size: number) {
+		const before = query.get('before');
+		const start =
+			before === null ? 0 : items.findIndex((item) => `after-${item.id}` === before) + 1;
+		if (before !== null && start === 0) throw new Refusal(422, 'before is not known');
+		const end = start + Number(query.get('limit') ?? size);
+		const page = items.slice(start, end);
+		return { page, next: end < items.length ? `after-${page.at(-1)!.id}` : null };
 	}
 
-	private find<T extends { id: number }>(things: T[], id: string, missing: string): T {
-		if (!/^\d+$/.test(id)) {
-			throw new Refusal(422, [
-				{
-					type: 'int_parsing',
-					loc: ['path', 'id'],
-					msg: 'Input should be a valid integer, unable to parse string as an integer',
-					input: id
-				}
-			]);
-		}
-		const found = things.find((thing) => thing.id === Number(id));
-		if (!found) throw new Refusal(404, missing);
-		return found;
+	private declare(symbol: string, name: string | null): StoredAsset {
+		const asset = this.assets.find((a) => a.symbol === symbol) ?? this.addAsset(symbol);
+		if (name !== null && name !== symbol) asset.name ??= name;
+		return asset;
 	}
 
-	private asset(id: string): Asset {
-		return this.find(this.assets, id, `Asset ${id} not found`);
-	}
-
-	private assetIn(body: Body): Asset {
-		if (typeof body.asset_id !== 'number') {
-			throw invalid('asset_id', 'asset_id must be an integer');
-		}
-		return this.asset(String(body.asset_id));
-	}
-
-	private account(id: string): StoredAccount {
-		return this.find(this.accounts, id, `Account ${id} not found`);
-	}
-
-	private holding(account: StoredAccount, id: string): StoredHolding {
-		return this.find(account.holdings, id, `Holding ${id} not found for account ${account.id}`);
-	}
-
-	private changeable(account: StoredAccount): StoredAccount {
-		if (account.status !== 'active') {
-			throw new Refusal(409, `Account ${account.id} is archived and cannot be modified`);
-		}
-		if (account.source === 'plaid') {
-			throw new Refusal(
-				409,
-				`Account ${account.id} is connected to Plaid, which keeps its holdings up to date`
-			);
-		}
+	private account(query: URLSearchParams): StoredAccount {
+		const id = query.get('id');
+		const account = this.accounts.find((a) => a.id === id);
+		if (!account) throw new Refusal(404, `There is no account called ${id}`);
 		return account;
 	}
 
-	private settings(): { key: string; value: string }[] {
-		if (this.mainId === null) return [];
-		return [{ key: 'base_asset_id', value: String(this.mainId) }];
-	}
-
-	private main(): number {
-		if (this.mainId === null) {
-			throw new Refusal(
-				422,
-				'base_asset_id is not configured; set it or pass quote_asset_id explicitly'
-			);
+	private expectFree(account: StoredAccount, except?: StoredAccount): void {
+		if (this.accounts.some((other) => other !== except && other.id === account.id)) {
+			const where = account.bank === null ? '' : ` at ${account.bank}`;
+			throw new Refusal(409, `There is already an account called ${account.name}${where}`);
 		}
-		return this.mainId;
 	}
 
-	private latestRate(asset: Asset): Rate | undefined {
-		return newestFirst(this.rates.filter((r) => r.asset_id === asset.id))[0];
+	private entry(id: string): { account: StoredAccount; entry: StoredEntry; text: string } {
+		for (const account of this.accounts) {
+			const entry = account.entries.find((e) => e.id === id);
+			if (!entry) continue;
+			const { date, description, amount, asset, isUpdate } = entry;
+			const text = [
+				`${date} ${description}  ; id:${id}`,
+				`    ${account.id}  ${isUpdate ? '= ' : ''}${amount} ${asset}`,
+				`    ${isUpdate ? 'Equity:Unexplained changes' : 'Expenses:Other'}`
+			].join('\n');
+			return { account, entry, text };
+		}
+		throw new Refusal(404, 'There is no such entry');
 	}
 
-	private listed(query: URLSearchParams): StoredAccount[] {
-		const archived = query.get('include_archived') === 'true';
-		return this.accounts
-			.filter((a) => archived || a.status === 'active')
-			.sort((a, b) => byText(a.name, b.name) || a.id - b.id);
-	}
-
-	private holdingsOf(account: StoredAccount): StoredHolding[] {
-		return [...account.holdings].sort((a, b) => byText(a.asset.name, b.asset.name) || a.id - b.id);
-	}
-
-	private holdingOut(account: StoredAccount, holding: StoredHolding): Schemas['HoldingOut'] {
-		const latest = newestFirst(holding.snapshots)[0];
-		return {
-			id: holding.id,
-			account_id: account.id,
-			asset: holding.asset,
-			source: account.source,
-			quantity: latest?.quantity ?? '0',
-			as_of: latest?.as_of ?? null,
-			notes: null,
-			created_at: CREATED,
-			updated_at: CREATED
-		};
-	}
-
-	private accountOut(account: StoredAccount): Schemas['AccountOut'] {
-		return {
-			id: account.id,
-			name: account.name,
-			source: account.source,
-			institution_name: account.institution_name,
-			mask: account.mask,
-			status: account.status,
-			archived_at: account.status === 'archived' ? CREATED : null,
-			notes: account.notes,
-			created_at: CREATED,
-			updated_at: CREATED,
-			holdings: this.holdingsOf(account).map((holding) => this.holdingOut(account, holding))
-		};
-	}
-
-	private valued(account: StoredAccount) {
-		return this.holdingsOf(account).map((holding) => {
-			const { quantity, as_of } = this.holdingOut(account, holding);
-			const isMain = holding.asset.id === this.main();
-			const latest = this.latestRate(holding.asset);
-			const rate = isMain ? '1' : (latest?.rate ?? null);
-			const amount = parseDecimal(quantity);
-			const value =
-				rate !== null ? multiply(amount, parseDecimal(rate)) : amount === 0n ? 0n : null;
-			return { holding, as_of, rate, rate_as_of: isMain ? null : (latest?.as_of ?? null), value };
+	private update(account: StoredAccount, body: Body): Answer {
+		if (account.closed !== null) throw new Refusal(409, `${account.name} is archived`);
+		const symbol = required(body, 'asset');
+		const date = day(body, 'date');
+		if (date > today()) throw new Refusal(422, 'date must not be in the future');
+		const quantity = body.quantity === undefined ? null : decimal(body, 'quantity');
+		const price = body.price === undefined ? null : decimal(body, 'price');
+		if (quantity === null && price === null) throw new Refusal(422, 'There is nothing to record');
+		if (price?.startsWith('-')) throw new Refusal(422, 'price must not be negative');
+		if (price !== null && (this.main === null || this.main === symbol)) {
+			throw new Refusal(422, `${symbol} can't have a price`);
+		}
+		return this.write(`Update ${account.name}`, () => {
+			const asset = this.declare(symbol, text(body, 'asset_name'));
+			let newer = false;
+			if (quantity !== null) {
+				newer ||= this.running(account, symbol).some(({ entry }) => entry.date > date);
+				const description = text(body, 'note') ?? 'Update';
+				this.addEntry(account, asset, { date, amount: quantity, description, isUpdate: true });
+			}
+			if (price !== null) {
+				newer ||= asset.prices.some((other) => other.date > date);
+				this.addPrice(asset, price, date);
+			}
+			return { status: 200, body: { account: this.out(account), newer } };
 		});
 	}
 
-	private summary(accounts: StoredAccount[]) {
-		const all = accounts.flatMap((account) => this.valued(account));
-		const left = all.filter((h) => h.value === null).map((h) => h.holding.asset);
-		const ids = (isUnknown: boolean) =>
-			[...new Set(left.filter((a) => a.is_unknown === isUnknown).map((a) => a.id))].sort(
-				(a, b) => a - b
+	/** What happened to one asset in an account until today, oldest first. */
+	private running(account: StoredAccount, asset: string) {
+		let balance = 0n;
+		return account.entries
+			.filter((entry) => entry.asset === asset && entry.date <= today())
+			.map((entry, order) => ({ entry, order }))
+			.sort((a, b) => compare(a.entry.date, b.entry.date) || a.order - b.order)
+			.map(({ entry }) => {
+				const amount = parseDecimal(entry.amount);
+				const change = entry.isUpdate ? amount - balance : amount;
+				balance += change;
+				return { entry, change: printDecimal(change), balance: printDecimal(balance) };
+			});
+	}
+
+	private latestPrice(asset: StoredAsset): { date: string; price: string } | undefined {
+		if (this.main === null || asset.symbol === this.main) return undefined;
+		return asset.prices
+			.filter(({ date }) => date <= today())
+			.reduce<{ date: string; price: string } | undefined>(
+				(latest, price) => (latest && latest.date > price.date ? latest : price),
+				undefined
 			);
+	}
+
+	/** The value of a quantity: of nothing it is zero, even without a price. */
+	private valueOf(asset: StoredAsset, quantity: string): string | null {
+		if (this.main === null) return null;
+		if (asset.symbol === this.main || quantity === '0') return quantity;
+		const price = this.latestPrice(asset)?.price;
+		if (price === undefined) return null;
+		return printDecimal(multiply(parseDecimal(quantity), parseDecimal(price)));
+	}
+
+	private holdings(account: StoredAccount): Holding[] {
+		return this.assets
+			.filter((asset) => this.running(account, asset.symbol).length > 0)
+			.sort((a, b) => ignoringCase(a.name ?? a.symbol, b.name ?? b.symbol))
+			.map((asset) => {
+				const quantity = this.quantityOf(account, asset)!;
+				const price = this.latestPrice(asset);
+				return {
+					asset: asset.symbol,
+					quantity,
+					price: price?.price ?? null,
+					price_date: price?.date ?? null,
+					value: this.valueOf(asset, quantity)
+				};
+			});
+	}
+
+	private total(holdings: Holding[]): Total {
+		const isMissing = (holding: Holding) => holding.quantity !== '0' && holding.value === null;
+		const missing = [...new Set(holdings.filter(isMissing).map((h) => h.asset))].sort(compare);
+		const values = holdings.flatMap((holding) => holding.value ?? []);
+		const isKnown = this.main !== null && (values.length > 0 || missing.length === 0);
+		const sum = values.reduce((total, value) => total + parseDecimal(value), 0n);
+		return { value: isKnown ? printDecimal(sum) : null, missing };
+	}
+
+	private out(account: StoredAccount): Account {
+		const { id, name, bank, last4, kind, everyday, closed } = account;
+		const holdings = this.holdings(account);
+		const dates = [
+			...account.entries.map((entry) => entry.date).filter((date) => date <= today()),
+			...holdings.flatMap((holding) => holding.price_date ?? [])
+		];
 		return {
-			valued_total: printDecimal(all.reduce((sum, h) => sum + (h.value ?? 0n), 0n)),
-			is_valuation_complete: left.length === 0,
-			missing_rate_asset_ids: ids(false),
-			unknown_asset_ids: ids(true)
+			...{ id, name, bank, last4, kind, everyday, closed, holdings },
+			updated: dates.sort(compare).at(-1) ?? null,
+			total: this.total(holdings)
 		};
 	}
 
-	private valuation(query: URLSearchParams) {
-		const active = this.accounts.filter((a) => a.status === 'active');
-		const banks = [...new Set(active.map((a) => a.institution_name))].sort((a, b) =>
-			a === null ? 1 : b === null ? -1 : byText(a.toLowerCase(), b.toLowerCase())
+	private book() {
+		const accounts = this.accounts.map((account) => this.out(account));
+		const banks = this.accounts.flatMap((account) => account.bank ?? []);
+		return {
+			main: this.main,
+			assets: this.assets.map((asset): Asset => {
+				const price = this.latestPrice(asset);
+				const { symbol, name } = asset;
+				const held = accounts.some(({ holdings }) =>
+					holdings.some((h) => h.asset === symbol && h.quantity !== '0')
+				);
+				return { symbol, name, price: price?.price ?? null, price_date: price?.date ?? null, held };
+			}),
+			banks: [...new Set(banks)].sort(ignoringCase),
+			problem: this.problem
+		};
+	}
+
+	private overview() {
+		const accounts = this.accounts
+			.map((account) => this.out(account))
+			.sort((a, b) => compare(a.name, b.name) || compare(a.id, b.id));
+		const open = accounts.filter((account) => account.closed === null);
+		const totalOf = (some: Account[]) => this.total(some.flatMap((account) => account.holdings));
+		const banks = [...new Set(open.map((account) => account.bank))].sort((a, b) =>
+			a === null ? 1 : b === null ? -1 : ignoringCase(a, b)
 		);
 		return {
-			quote_asset_id: this.main(),
-			...this.summary(active),
-			institutions: banks.map((bank) => ({
-				institution_name: bank,
-				...this.summary(active.filter((a) => a.institution_name === bank))
+			total: totalOf(open),
+			banks: banks.map((bank) => ({
+				bank,
+				total: totalOf(open.filter((account) => account.bank === bank))
 			})),
-			accounts: this.listed(query).map((account) => {
-				const holdings = this.valued(account);
-				const dates = holdings.flatMap((h) => [h.as_of, h.rate_as_of]).filter((d) => d !== null);
+			accounts,
+			assets: this.byAsset(open)
+		};
+	}
+
+	private byAsset(open: Account[]) {
+		const size = (value: string | null) => (value === null ? null : parseDecimal(value));
+		return this.assets
+			.flatMap((asset) => {
+				const accounts = open.flatMap(({ id, holdings }) =>
+					holdings
+						.filter((h) => h.asset === asset.symbol && h.quantity !== '0')
+						.map(({ quantity, value }) => ({ id, quantity, value }))
+				);
+				if (accounts.length === 0) return [];
+				const quantity = printDecimal(
+					accounts.reduce((sum, account) => sum + parseDecimal(account.quantity), 0n)
+				);
+				const price = this.latestPrice(asset);
 				return {
-					account_id: account.id,
-					as_of: dates.sort().at(-1) ?? null,
-					...this.summary([account]),
-					holdings: holdings.map((h) => ({
-						holding_id: h.holding.id,
-						asset_id: h.holding.asset.id,
-						rate: h.rate,
-						rate_as_of: h.rate_as_of,
-						value: h.value === null ? null : printDecimal(h.value)
-					}))
+					asset: asset.symbol,
+					quantity,
+					price: price?.price ?? null,
+					price_date: price?.date ?? null,
+					value: this.valueOf(asset, quantity),
+					accounts
 				};
 			})
-		};
+			.sort((a, b) => {
+				const [left, right] = [size(a.value), size(b.value)];
+				if (left === null || right === null) {
+					return Number(left === null) - Number(right === null) || compare(a.asset, b.asset);
+				}
+				return left < right ? 1 : left > right ? -1 : compare(a.asset, b.asset);
+			});
 	}
 }
