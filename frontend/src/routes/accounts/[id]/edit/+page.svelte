@@ -24,7 +24,7 @@
 		<Notice>{data.account.name} is archived. Unarchive it before changing it.</Notice>
 	{:else}
 		{#key data}
-			<EditAccountForm account={data.account} banks={data.banks} />
+			<EditAccountForm account={data.account} banks={data.banks} categories={data.categories} />
 		{/key}
 	{/if}
 {/if}

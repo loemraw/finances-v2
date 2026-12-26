@@ -12,6 +12,7 @@ from ..schemas import (
     AccountsOut,
     AccountUpdateIn,
     BookOut,
+    BudgetOut,
     CategoriesOut,
     EntryDeleteIn,
     EntryOut,
@@ -23,12 +24,21 @@ from ..schemas import (
     MainAssetIn,
     RegisterOut,
     ReviewAllIn,
+    TargetIn,
     TransactionCreateIn,
     TransactionOut,
     TransactionsOut,
     TransactionUpdateIn,
 )
-from ..services import accounts, history, overview, register, transaction_edits, transactions
+from ..services import (
+    accounts,
+    budget,
+    history,
+    overview,
+    register,
+    transaction_edits,
+    transactions,
+)
 from .deps import AppSettings, OpenBooks
 
 router = APIRouter(prefix="/api")
@@ -122,6 +132,22 @@ def change_transaction(
 @router.get("/categories", tags=["transactions"])
 def list_categories(books: OpenBooks) -> CategoriesOut:
     return transactions.read_categories(books)
+
+
+@router.get("/budget", tags=["budget"])
+def get_budget(
+    books: OpenBooks,
+    month: Annotated[
+        str | None, Query(description="Such as 2026-12. This month if left out")
+    ] = None,
+) -> BudgetOut:
+    return budget.read_budget(books, month)
+
+
+@router.put("/budget/target", status_code=status.HTTP_204_NO_CONTENT, tags=["budget"])
+def put_target(books: OpenBooks, body: TargetIn) -> Response:
+    budget.set_target(books, body)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/entries/{entry_id}", tags=["entries"])

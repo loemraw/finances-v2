@@ -22,9 +22,11 @@ from .accept import Accepted, Workspace, accept
 from .draft import Draft, find_entry, texts_of
 from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
-from .journal import ACCOUNTS, Document, declared, decode
+from .journal import ACCOUNTS, Document, declared, decode, shown_decimals
 from .names import account_name
 from .records import Change, Entry, Snapshot
+from .rules import Rule, read_rules
+from .state import State
 from .store import Store
 from .undo import added_declarations, has_newer_account_under, standings, undo
 
@@ -52,6 +54,8 @@ _IN_THE_WAY = (
     "one another name or bank first."
 )
 
+# How the rest of the app looks at an undo, see `Books.undo`.
+type Judge = Callable[[State, State, State], None]
 type _Question = tuple[str | tuple[str, ...], ...]
 
 
@@ -191,6 +195,14 @@ class Books:
         """The assets declared in accounts.journal, with their tags."""
         return declared(self._documents(), "commodity")
 
+    def decimals(self) -> dict[str, int]:
+        """How many decimals accounts.journal shows of each asset."""
+        return shown_decimals(self._documents())
+
+    def rules(self) -> list[Rule]:
+        """The `~` rules, which say what a month should come to."""
+        return read_rules(self._documents())
+
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""
         self._notice_changes(also_commits=True)
@@ -218,8 +230,13 @@ class Books:
                     self._store.apply(start.files, result.files, draft.message)
                     self._remember(_Seen(result.files, result, ""))
 
-    def undo(self, change_id: str) -> Change:
-        """Put back what one change touched, as a new change. Undoing that one redoes it."""
+    def undo(self, change_id: str, judge: Judge | None = None) -> Change:
+        """Put back what one change touched, as a new change. Undoing that one redoes it.
+
+        `judge` gets the books as they would be, as they are, and as they were before the change.
+        It raises if the undo must not happen. Later changes can be about the same thing in a way
+        that only the rest of the app knows of.
+        """
         with self._store.writing():
             start = self._accepted()
             git = self._store.git
@@ -254,6 +271,12 @@ class Books:
                                 raise ConflictError(_SPLIT)
                             files = undo(before, after, start.files, start.documents, keep)
                     result = accept(files, workspace, start)
+                    if judge:
+                        judge(
+                            State(lambda: result.documents),
+                            State(lambda: start.documents),
+                            State(lambda: _parsed(before, start)),
+                        )
                 except DomainValidationError as exc:
                     raise ConflictError(
                         f"The books wouldn't be right any more without this change:\n{exc}"
@@ -384,6 +407,15 @@ class Books:
         commits: list[Commit] = self._store.git.commits(ids)
         diffs = self._store.git.diffs(commits)
         return [Change(c.id, c.at, c.message, diffs[c.id]) for c in commits]
+
+
+def _parsed(files: Snapshot, known: Accepted) -> dict[str, Document]:
+    return {
+        name: known.documents[name]
+        if name in known.documents and known.files.get(name) == content
+        else Document(decode(content))
+        for name, content in files.items()
+    }
 
 
 def _accounts(declarations: Set[tuple[str, ...]]) -> set[str]:
