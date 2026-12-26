@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -12,38 +15,130 @@ import pytest
 
 from dev.fakes import plaid, simplefin
 
+DAY = 24 * 60 * 60
 
-def test_simplefin_fake_state_and_failure_injection(tmp_path: Path) -> None:
+
+@pytest.fixture
+def bridge(tmp_path: Path) -> Iterator[httpx.Client]:
+    """The stand-in for SimpleFIN."""
     srv = simplefin.make_server("127.0.0.1", 0, tmp_path / "sfin.json")
-    port = srv.server_address[1]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        base = f"http://127.0.0.1:{port}"
-        assert httpx.get(f"{base}/_health").status_code == 200
-        assert httpx.get(f"{base}/accounts").json()["accounts"] == []
-
-        httpx.post(
-            f"{base}/_control/set-state",
-            json={
-                "accounts": [
-                    {"id": "acct-1", "name": "Test Checking", "balance": "100.00"}
-                ]
-            },
-        )
-        accounts = httpx.get(f"{base}/accounts").json()["accounts"]
-        assert len(accounts) == 1
-        assert accounts[0]["id"] == "acct-1"
-
-        httpx.post(f"{base}/_control/fail", json={"mode": "401"})
-        assert httpx.get(f"{base}/accounts").status_code == 401
-
-        httpx.post(f"{base}/_control/reset", json={})
-        assert httpx.get(f"{base}/accounts").status_code == 200
-        assert httpx.get(f"{base}/accounts").json()["accounts"] == []
+        with httpx.Client(base_url=f"http://127.0.0.1:{srv.server_address[1]}") as http:
+            yield http
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def connect(bridge: httpx.Client) -> str:
+    """The address of the accounts, with the user and the password in it."""
+    token = bridge.get("/simplefin/create").text
+    claimed = bridge.post(base64.b64decode(token).decode())
+    assert claimed.status_code == 200
+    return f"{claimed.text}/accounts"
+
+
+def test_simplefin_exchanges_a_token_once(bridge: httpx.Client) -> None:
+    token = bridge.post("/_control/token", json={}).json()["token"]
+    claim = base64.b64decode(token).decode()
+    access = bridge.post(claim)
+    assert access.status_code == 200
+    assert bridge.post(claim).status_code == 403
+    assert bridge.post("/simplefin/claim/MADEUP").status_code == 403
+
+    params = {"version": "2"}
+    assert bridge.get(f"{access.text}/accounts", params=params).status_code == 200
+    assert bridge.get("/simplefin/accounts", params=params).status_code == 403
+    wrong = bridge.get("/simplefin/accounts", params=params, auth=("someone", "else"))
+    assert wrong.status_code == 403
+
+    bridge.post("/_control/revoke", json={})
+    assert bridge.get(f"{access.text}/accounts", params=params).status_code == 403
+
+
+def test_simplefin_answers_for_the_dates_asked(bridge: httpx.Client) -> None:
+    now = int(time.time())
+    days = (0, 10, 44, 60, 89, 100)
+    transactions = [{"id": str(n), "posted": now - n * DAY} for n in days]
+    waiting = {"id": "waiting", "posted": 0, "pending": True}
+    account = {"id": "a", "balance": "1.00", "transactions": [*transactions, waiting]}
+    bridge.post("/_control/set-state", json={"accounts": [account]})
+    address = connect(bridge)
+
+    def ask(**dates: int) -> tuple[list[str], list[str]]:
+        """Which transactions there are, and the codes of the errors."""
+        params = {name.replace("_", "-"): value for name, value in dates.items()}
+        answer = bridge.get(address, params={"version": 2, **params}).json()
+        [found] = answer["accounts"]
+        errors = [error["code"] for error in answer["errlist"]]
+        return [t["id"] for t in found["transactions"]], errors
+
+    assert ask(start_date=now - 45 * DAY) == (["0", "10", "44"], [])
+    # The end isn't included.
+    span = {"start_date": now - 60 * DAY, "end_date": now - 10 * DAY}
+    assert ask(**span) == (["44", "60"], ["gen.api"])
+    assert ask(start_date=now - 101 * DAY)[0] == ["0", "10", "44", "60", "89"]
+    assert ask(start_date=now - DAY, pending=1) == (["0", "waiting"], [])
+    assert ask(balances_only=1) == ([], [])
+
+    asked = bridge.get("/_control/requests").json()["requests"]
+    assert [request["path"] for request in asked] == ["/claim"] + ["/accounts"] * 5
+    assert asked[2]["query"] == {
+        "version": "2",
+        "start-date": str(span["start_date"]),
+        "end-date": str(span["end_date"]),
+    }
+
+
+def test_simplefin_fails_as_told(bridge: httpx.Client) -> None:
+    address = f"{connect(bridge)}?version=2"
+
+    bridge.post("/_control/fail", json={"mode": "401"})  # as `just explore` sends it
+    assert bridge.get(address).status_code == 401
+    bridge.post("/_control/fail", json={"mode": "500", "after": 1})
+    assert [bridge.get(address).status_code for _ in range(3)] == [200, 500, 500]
+    for mode in ("network", "halfway"):
+        bridge.post("/_control/fail", json={"mode": mode})
+        with pytest.raises(httpx.RemoteProtocolError):
+            bridge.get(address)
+
+    # Starting over keeps the access, so the app stays connected.
+    error = {"code": "con.auth", "msg": "Log in", "conn_id": "CON-river"}
+    bridge.post("/_control/set-state", json={"errlist": [error]})
+    bridge.post("/_control/fail", json={"mode": None})
+    assert error in bridge.get(address).json()["errlist"]
+    bridge.post("/_control/reset", json={})
+    assert error not in bridge.get(address).json()["errlist"]
+
+
+def test_simplefin_starts_with_accounts_that_add_up(bridge: httpx.Client) -> None:
+    since = int(time.time()) - 40 * DAY
+    params = {"version": 2, "start-date": since}
+    answer = bridge.get(connect(bridge), params=params).json()
+
+    found = {account["id"]: account for account in answer["accounts"]}
+    names = {"ACT-checking", "ACT-savings", "ACT-card", "ACT-brokerage"}
+    assert found.keys() == names
+    banks = {connection["conn_id"] for connection in answer["connections"]}
+    assert {account["conn_id"] for account in found.values()} == banks
+    assert all(account["transactions"] for account in found.values())
+    assert answer["errlist"] == []
+    # It's owed, and the shares are part of the balance.
+    assert -2000 < float(found["ACT-card"]["balance"]) < 0
+    brokerage = found["ACT-brokerage"]
+    held = sum(float(holding["market_value"]) for holding in brokerage["holdings"])
+    assert 0 < held < float(brokerage["balance"])
+
+    # A month later, only new transactions have changed the balances.
+    now = time.time()
+    before = {a["id"]: a for a in simplefin.made_up_accounts(now)}
+    for account in simplefin.made_up_accounts(now + 30 * DAY):
+        old = before[account["id"]]
+        known = {transaction["id"] for transaction in old["transactions"]}
+        new = [t for t in account["transactions"] if t["id"] not in known]
+        change = sum(Decimal(transaction["amount"]) for transaction in new)
+        assert Decimal(old["balance"]) + change == Decimal(account["balance"])
 
 
 def test_plaid_fake_state_and_failure_injection(tmp_path: Path) -> None:
