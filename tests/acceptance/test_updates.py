@@ -105,6 +105,48 @@ def test_a_quantity_with_a_price_is_one_change(app: App, books: Folder) -> None:
     assert books.files() == files
 
 
+def test_a_price_of_zero_is_a_price(app: App, books: Folder) -> None:
+    """Worth nothing isn't the same as having no price."""
+    start(books)
+
+    def worthless(account: dict[str, Any], asset: str) -> None:
+        found = holding(account, asset)
+        assert (optional(found["price"]), optional(found["value"])) == (0, 0)
+        assert found["price_date"] == books.day()
+
+    # For something new.
+    account = app.update(SAVINGS, asset="FTT", quantity="25", price="0")["account"]
+    worthless(account, "FTT")
+    assert number(holding(account, "FTT")["quantity"]) == 25
+    assert total(account) == (Decimal(90), [])
+    assert (books.day(), "FTT", Decimal(0), "USD") in books.prices()
+
+    # And for something that had a price, in every account that holds it.
+    account = app.update(BROKERAGE, asset="VTI", price="0.00")["account"]
+    worthless(account, "VTI")
+    assert total(account) == (Decimal("50.25"), [])
+    account = app.account(RETIREMENT)  # which holds nothing else
+    worthless(account, "VTI")
+    assert total(account) == (Decimal(0), [])
+
+    # It counts as valued everywhere else, so it comes before what has no price.
+    app.update(SAVINGS, asset="Painting", quantity="1")
+    overview = app.get("/api/accounts")
+    assert total(overview) == (Decimal("140.25"), ["Painting"])
+    banks = {bank["bank"]: total(bank) for bank in overview["banks"]}
+    assert banks["Vanguard"] == (Decimal("50.25"), [])
+    [usd, *zeros, painting] = overview["assets"]
+    assert (usd["asset"], painting["asset"]) == ("USD", "Painting")
+    assert {a["asset"]: optional(a["value"]) for a in zeros} == {"FTT": 0, "VTI": 0}
+    assert {optional(share["value"]) for a in zeros for share in a["accounts"]} == {0}
+    prices = {a["symbol"]: a["price"] for a in app.get("/api/book")["assets"]}
+    assert optional(prices["FTT"]) == optional(prices["VTI"]) == 0
+
+    # A later price counts again.
+    account = app.update(BROKERAGE, asset="VTI", price="300")["account"]
+    assert total(account) == (Decimal("12050.25"), [])
+
+
 def test_a_debt_keeps_the_sign_that_was_typed(app: App, books: Folder) -> None:
     start(books)
     worth = number(app.get("/api/accounts")["total"]["value"])
