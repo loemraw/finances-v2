@@ -274,7 +274,8 @@ class TransactionOut(BaseModel):
 class TransactionsOut(BaseModel):
     """`to_review_version` is another one once `q` finds others to review, or one has changed.
 
-    `counted_total` is what the `counted` of all pages come to.
+    `counted_total` is what the `counted` of all pages come to, and `counted_count` how many
+    transactions they have.
     """
 
     transactions: list[TransactionOut]
@@ -283,6 +284,7 @@ class TransactionsOut(BaseModel):
     to_review_found: int
     to_review_version: str
     counted_total: str | None = None
+    counted_count: int | None = None
 
 
 class TransactionCreateIn(_Input):
@@ -490,7 +492,8 @@ class DaysOut(BaseModel):
 
 class LaterOut(BaseModel):
     """What the books said that day, and say now. `effect` is what the transactions make of it,
-    and `others` the rest, such as a price that came later."""
+    and `others` the rest, such as a price that came later. `counted` is how much more a
+    transaction is now, so less than all of it if it was there before."""
 
     said: str
     says: str

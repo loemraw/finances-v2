@@ -68,7 +68,9 @@ class _Drawing:
         if money_out > money_in:
             self._add(_BEFORE, "What was there", money_out - money_in, 0)
             self._link(_BEFORE, _IN, money_out - money_in)
-        self._add(_IN, "Money in", max(money_in, money_out), 1)
+        # Together with what was there, it's all that went out.
+        middle = "Money out" if money_out > money_in else "Money in"
+        self._add(_IN, middle, max(money_in, money_out), 1)
 
         groups: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
         for name, size in outs.items():

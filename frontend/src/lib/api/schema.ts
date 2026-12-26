@@ -707,7 +707,8 @@ export interface components {
         /**
          * LaterOut
          * @description What the books said that day, and say now. `effect` is what the transactions make of it,
-         *     and `others` the rest, such as a price that came later.
+         *     and `others` the rest, such as a price that came later. `counted` is how much more a
+         *     transaction is now, so less than all of it if it was there before.
          */
         LaterOut: {
             /** Effect */
@@ -964,9 +965,12 @@ export interface components {
          * TransactionsOut
          * @description `to_review_version` is another one once `q` finds others to review, or one has changed.
          *
-         *     `counted_total` is what the `counted` of all pages come to.
+         *     `counted_total` is what the `counted` of all pages come to, and `counted_count` how many
+         *     transactions they have.
          */
         TransactionsOut: {
+            /** Counted Count */
+            counted_count?: number | null;
             /** Counted Total */
             counted_total?: string | null;
             /** Next */

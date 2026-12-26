@@ -58,14 +58,12 @@ def read_later(books: Books, day: date) -> LaterOut | None:
 def _answer(
     then: Holdings, now: Holdings, main: str, listed: list[tuple[TransactionOut, _Changed]]
 ) -> LaterOut:
-    effect = sum(
-        (
-            value_of(asset, quantity, main, now.prices) or Decimal(0)
-            for _, changed in listed
-            for asset, quantity in changed.items()
-        ),
-        Decimal(0),
-    )
+    effect = Decimal(0)
+    for transaction, changed in listed:
+        values = (value_of(asset, n, main, now.prices) for asset, n in changed.items())
+        part = sum((value for value in values if value is not None), Decimal(0))
+        transaction.counted = plain(part)
+        effect += part
     others = now.amount - then.amount - effect
     rounded = len(then.values) + len(now.values) + sum(len(changed) for _, changed in listed)
     if abs(others) <= rounded * Decimal(1).scaleb(-EXACT_PLACES):

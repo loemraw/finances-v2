@@ -70,11 +70,12 @@ def read_transactions(
 
     shown = page.found[:limit]
     listed = page.transactions(shown, texts)
-    total = None
+    total = count = None
     if counted:
         parts = _counted(books, terms)
         with localcontext(prec=_DIGITS):
             total = plain(sum(parts.values(), Decimal(0)))
+        count = len(parts)
         for printed, transaction in zip(shown, listed, strict=True):
             transaction.counted = plain(parts.get(printed.place[1], Decimal(0)))
     return TransactionsOut(
@@ -84,6 +85,7 @@ def read_transactions(
         to_review_found=len(page.to_review_found),
         to_review_version=version_of(page.to_review_found, texts),
         counted_total=total,
+        counted_count=count,
     )
 
 
