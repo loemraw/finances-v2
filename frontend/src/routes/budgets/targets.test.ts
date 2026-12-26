@@ -243,7 +243,10 @@ describe('a target that is not saved', () => {
 		expect(field('Target', formCalled(FORM))).toHaveValue('600');
 		expect(isChosen(formCalled(FORM), 'Only December')).toBe(true);
 		expect(targets(GROCERIES)).toEqual(Array(4).fill(isTaken ? null : '-500'));
-		expect(statusText()).not.toMatch(/saved|removed/i);
+		// Without an answer, nobody knows. Otherwise it wasn't saved, and nothing says that it was.
+		const unclear = backend.offline ? "It isn't clear whether that was saved." : '';
+		expect(statusText()).toContain(unclear);
+		expect(statusText().replace(unclear, '')).not.toMatch(/saved|removed/i);
 		if (isTaken) return;
 
 		backend.offline = false;
