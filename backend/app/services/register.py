@@ -43,8 +43,12 @@ def read_register(
     )
     id_of = {}
     moved = set()
+    # After the last posting of each transaction. The balance that `aregister` gives also counts
+    # transactions that only touch an account below this one.
+    balance_of = {}
     for row in table(postings):
         id_of[row["txnidx"]] = row["account"].strip("()[]")
+        balance_of[row["txnidx"]] = amounts_of(row["total"]).get(asset, Decimal(0))
         if asset in amounts_of(row["amount"]):
             moved.add(row["txnidx"])
     rows = [
@@ -53,7 +57,7 @@ def read_register(
             transaction=int(row["txnidx"]),
             description=row["description"],
             change=amounts_of(row["amount"]).get(asset, Decimal(0)),
-            balance=amounts_of(row["balance"]).get(asset, Decimal(0)),
+            balance=balance_of[row["txnidx"]],
             is_update=row["otheraccounts"] == UNEXPLAINED,
         )
         for row in table(lines)
