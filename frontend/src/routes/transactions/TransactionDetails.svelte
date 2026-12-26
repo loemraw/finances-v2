@@ -22,7 +22,7 @@
 		type Names,
 		type Transaction
 	} from './data';
-	import { keepText, keptText, settleText } from './kept';
+	import { keepText, keptText, settleText } from './kept.svelte';
 	import KeptNotice from './KeptNotice.svelte';
 	import type { Outcome } from './shown';
 	import { tellFailure } from './unsaved.svelte';

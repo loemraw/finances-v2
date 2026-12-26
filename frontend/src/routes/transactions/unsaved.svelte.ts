@@ -1,6 +1,6 @@
 import { navigating } from '$app/state';
 import type { Failure } from './data';
-import { forgetTexts } from './kept';
+import { forgetTexts } from './kept.svelte';
 import { clearForm } from './new/form.svelte';
 
 /**

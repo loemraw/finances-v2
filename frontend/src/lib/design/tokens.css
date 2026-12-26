@@ -150,6 +150,7 @@
 		--editor-border-color: var(--field-border-color);
 		--editor-font-size: var(--field-font-size);
 		--editor-max-height: 26rem;
+		--editor-hang: 3.5rem;
 		--editor-padding: var(--space-2) var(--space-3);
 		--editor-label-ink: var(--color-ink-muted);
 		--editor-wrong-color: var(--color-danger);

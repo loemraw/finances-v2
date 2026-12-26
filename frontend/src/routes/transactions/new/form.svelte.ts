@@ -1,5 +1,5 @@
 import { today } from '$lib/input';
-import { hold } from '../kept';
+import { hold } from '../kept.svelte';
 
 /**
  * What's typed in the form for a new transaction. It stays when someone goes to another page, and

@@ -131,7 +131,11 @@ const LOOK = EditorView.theme({
 	'&.cm-focused': { outline: 'none' },
 	'.cm-scroller': { fontFamily: 'inherit', lineHeight: 'inherit' },
 	'.cm-content': { caretColor: 'var(--editor-caret)', padding: 'var(--editor-padding)' },
-	'.cm-line': { padding: '0' },
+	'.cm-line': {
+		// What doesn't fit goes on below, further in than any line starts.
+		padding: '0 0 0 var(--editor-hang)',
+		textIndent: 'calc(-1 * var(--editor-hang))'
+	},
 	'.cm-tooltip': {
 		backgroundColor: 'var(--editor-list-bg)',
 		border: 'var(--border-thin) solid var(--editor-border-color)',
@@ -499,6 +503,7 @@ export function createEditor(options: EditorOptions): Editor {
 			doc: text,
 			extensions: [
 				LOOK,
+				EditorView.lineWrapping,
 				EditorView.contentAttributes.of(attributes),
 				history(),
 				suggesting(options, list),

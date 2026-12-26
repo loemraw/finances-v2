@@ -16,6 +16,7 @@
 		type Names,
 		type Transaction
 	} from './data';
+	import { keptText } from './kept.svelte';
 	import NewCategoryForm from './NewCategoryForm.svelte';
 	import SaveFailure from './SaveFailure.svelte';
 	import type { Outcome } from './shown';
@@ -226,6 +227,9 @@
 			{saving}
 			class={isToReview ? 'ui-table__tag' : 'ui-table__tag ui-table__tag--over'}
 		/>
+		{#if !isOpen && keptText(id)}
+			<span class="ui-table__tag">Not saved</span>
+		{/if}
 		{#if transaction.upcoming}
 			<span class="ui-table__tag">Upcoming</span>
 		{/if}

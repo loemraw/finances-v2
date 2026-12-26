@@ -1465,13 +1465,6 @@
 
 	/* The editor (`TextEditor.svelte`). What scrolls is CodeMirror's own element. */
 	.ui-editor .cm-scroller {
-		--code-bg: var(--editor-bg);
-
-		background:
-			linear-gradient(var(--code-bg), var(--code-bg)) right / var(--border-strong) 100% no-repeat
-				local,
-			linear-gradient(currentcolor, currentcolor) right / var(--border-strong) 100% no-repeat
-				var(--code-bg);
 		max-height: var(--editor-max-height);
 		overflow: auto;
 	}
@@ -1528,6 +1521,10 @@
 		color: var(--editor-amount-ink);
 	}
 
+	.ui-editor__whole {
+		white-space: nowrap;
+	}
+
 	.ui-editor__comment {
 		color: var(--editor-comment-ink);
 		font-style: italic;
@@ -1550,17 +1547,14 @@
 		visibility: hidden;
 	}
 
-	/* Below its line on a phone, where it stays in view when the text is scrolled sideways. */
+	/* Below its line on a phone. */
 	@media (max-width: 767.98px) {
 		.ui-editor__label {
-			position: sticky;
-			left: var(--space-6);
 			display: block;
-			width: max-content;
-			max-width: calc(100vw - var(--space-10) * 2);
-			margin-left: var(--space-4);
+			margin-left: calc(var(--space-4) - var(--editor-hang));
 			padding-bottom: var(--space-1);
 			line-height: var(--leading-tight);
+			text-indent: 0;
 			white-space: normal;
 		}
 
