@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import { isRedirect } from '@sveltejs/kit';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { createRawSnippet, tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { navigating, visit, visitNowhere } from './testing/fake-kit.svelte';
-import { linksAbove, statusText } from './testing/harness';
+import { destinations, expectLeadsTo, linksAbove, prepare, statusText } from './testing/harness';
 
 async function renderLayout(): Promise<void> {
 	const { default: Layout } = await import('../+layout.svelte');
@@ -12,7 +13,7 @@ async function renderLayout(): Promise<void> {
 }
 
 it('puts Accounts first in the main navigation, on desktop and phone', async () => {
-	visit('/accounts/20');
+	visit('/accounts/Assets%3AVisa');
 	await renderLayout();
 	await fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
 
@@ -27,8 +28,32 @@ it('puts Accounts first in the main navigation, on desktop and phone', async () 
 	}
 });
 
+it('has a way to the history from every page, on desktop and phone', async () => {
+	visit('/accounts');
+	await renderLayout();
+	const history = () => screen.getAllByRole('link', { name: 'History' });
+	expectLeadsTo(history()[0]!, '/history');
+	const before = history().length;
+
+	await fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
+
+	expect(history().length).toBeGreaterThan(before);
+	for (const link of history()) expectLeadsTo(link, '/history');
+});
+
+it('goes from / to Accounts', async () => {
+	const show = await prepare('/').catch((redirect: unknown) => redirect);
+	if (isRedirect(show)) {
+		expect(show.location).toBe('/accounts');
+		return;
+	}
+	if (typeof show !== 'function') throw show;
+	await show();
+	await waitFor(() => expect(destinations).toEqual(['/accounts']));
+});
+
 it('has no link above the heading of the error page', async () => {
-	visitNowhere('/accounts/20/nowhere');
+	visitNowhere('/accounts/Assets%3AVisa/nowhere');
 	const { default: ErrorPage } = await import('../+error.svelte');
 	render(ErrorPage);
 
@@ -62,7 +87,7 @@ describe('moving to another page', () => {
 		await wait(1000);
 		expect(statusText()).not.toContain('Loading…');
 
-		const arrive = await start('/accounts/20');
+		const arrive = await start('/accounts/Assets%3AVisa');
 		await wait(450);
 		expect(statusText()).not.toContain('Loading…');
 		await wait(100);
@@ -78,7 +103,7 @@ describe('moving to another page', () => {
 
 	it('says nothing about quick moves, however soon they follow each other', async () => {
 		await renderLayout();
-		for (const path of ['/accounts/20', '/accounts/20/edit', '/accounts']) {
+		for (const path of ['/accounts/Assets%3AVisa', '/accounts/Assets%3AVisa/edit', '/accounts']) {
 			const arrive = await start(path);
 			await wait(300);
 			expect(statusText()).not.toContain('Loading…');

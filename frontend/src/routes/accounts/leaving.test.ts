@@ -1,8 +1,9 @@
-import { screen, waitFor } from '@testing-library/svelte';
+import { screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	address,
 	backend,
+	choose,
 	destinations,
 	expectAmount,
 	field,
@@ -10,28 +11,31 @@ import {
 	findField,
 	linkAbove,
 	open,
+	openMainForm,
+	pathTo,
 	prepare,
 	press,
 	rowOf,
 	settle,
 	statusText,
+	submitOf,
 	textOf,
 	type
 } from './testing/harness';
 
 /** Leaving a page while it waits for an answer, which must change nothing about where one went. */
 
-const DEC_15 = '2026-12-15T12:00:00Z';
-const BROKERAGE = 20;
-const ROTH = 21;
+const DEC_15 = '2026-12-15';
+const BROKERAGE = '/accounts/Assets%3AVanguard%3ABrokerage';
+const ROTH = '/accounts/Assets%3AFidelity%3ARoth';
 
 /** Two accounts that hold the same thing, so that one can be mistaken for the other. */
 function addAccounts(): void {
 	const dollar = backend.addDollar();
 	const add = (name: string, bank: string, quantity: string) =>
-		backend.addAccount({ name, institution_name: bank }, [[dollar, [DEC_15, quantity]]]);
-	const ids = [add('Brokerage', 'Vanguard', '1850.75').id, add('Roth', 'Fidelity', '12.5').id];
-	expect(ids).toEqual([BROKERAGE, ROTH]);
+		pathTo(backend.addAccount({ name, bank }, [[dollar, [DEC_15, quantity]]]));
+	const paths = [add('Brokerage', 'Vanguard', '1850.75'), add('Roth', 'Fidelity', '12.5')];
+	expect(paths).toEqual([BROKERAGE, ROTH]);
 }
 
 const heading = (name: string) => screen.getByRole('heading', { level: 1, name });
@@ -42,19 +46,19 @@ const SHOWS: Record<string, () => void> = {
 		heading('Accounts');
 		expect(screen.getByRole('table', { name: 'Accounts' })).toHaveTextContent('Roth');
 	},
-	'/accounts/20': () => heading('Brokerage'),
-	'/accounts/20/edit': () => {
+	[BROKERAGE]: () => heading('Brokerage'),
+	[`${BROKERAGE}/edit`]: () => {
 		heading('Edit account');
 		linkAbove('Brokerage');
 	},
-	'/accounts/21': () => {
+	[ROTH]: () => {
 		heading('Roth');
 		linkAbove('All accounts');
 		const holdings = screen.getByRole('table', { name: 'Holdings' });
 		expectAmount(textOf(rowOf(holdings, 'USD')), '12.5');
 		expect(document.body).not.toHaveTextContent(/Brokerage|Vanguard|1,850\.75|1234/);
 	},
-	'/accounts/21/edit': () => {
+	[`${ROTH}/edit`]: () => {
 		heading('Edit account');
 		linkAbove('Roth');
 		expect(field('Name')).toHaveValue('Roth');
@@ -111,37 +115,40 @@ const SAVES: Save[] = [
 	{
 		button: 'Add account',
 		from: '/accounts/new',
-		fill: async () => type(await findField('Name'), 'Everyday'),
+		fill: async () => {
+			await type(await findField('Name'), 'Everyday');
+			await choose(field('What is it?'), 'Checking');
+		},
 		method: 'POST',
 		path: /\/accounts$/,
-		to: ['/accounts', '/accounts/21']
+		to: ['/accounts', ROTH]
 	},
 	{
 		button: 'Save changes',
-		from: '/accounts/20/edit',
-		fill: async () => type(await findField('Notes (optional)'), 'Joint'),
+		from: `${BROKERAGE}/edit`,
+		fill: async () => type(await findField('Last 4 digits (optional)'), '9014'),
 		method: 'PATCH',
-		path: /\/accounts\/20$/,
-		to: ['/accounts', '/accounts/21', '/accounts/21/edit']
+		path: /\/account\?id=Assets:Vanguard:Brokerage$/,
+		to: ['/accounts', ROTH, `${ROTH}/edit`]
 	},
 	{
 		button: 'Archive account',
-		from: '/accounts/20/edit',
+		from: `${BROKERAGE}/edit`,
 		fill: async () => {},
 		method: 'PATCH',
-		path: /\/accounts\/20$/,
-		to: ['/accounts/20', '/accounts/21', '/accounts/21/edit']
+		path: /\/account\?id=Assets:Vanguard:Brokerage$/,
+		to: [BROKERAGE, ROTH, `${ROTH}/edit`]
 	},
 	{
 		button: 'Save',
-		from: '/accounts/20',
+		from: BROKERAGE,
 		fill: async () => {
 			await press('Update USD');
 			await type(await findField('Quantity'), '1234');
 		},
 		method: 'POST',
-		path: /\/snapshots$/,
-		to: ['/accounts', '/accounts/20/edit', '/accounts/21']
+		path: /\/updates\?/,
+		to: ['/accounts', `${BROKERAGE}/edit`, ROTH]
 	}
 ];
 
@@ -176,29 +183,26 @@ describe('going somewhere else while a save is running', () => {
 		expect(backend.sent).toHaveLength(1);
 	});
 
-	it.each(TIMES)('goes on from the first run when it is answered %s', async (time) => {
+	it.each(TIMES)('goes on from choosing the main asset when it is answered %s', async (time) => {
 		addAccounts();
-		backend.mainId = null;
+		backend.main = null;
 		await open('/accounts');
-		await type(await findField('Currency name'), 'US Dollar');
-		await type(await findField('Currency code'), 'USD');
-		const answer = await start({
-			button: 'Save currency',
-			method: 'PUT',
-			path: /base_asset_id$/
-		});
+		const form = await openMainForm();
+		await choose(within(form).getByRole('combobox'), 'US Dollar (USD)');
+		const button = submitOf(form).textContent!.trim();
+		const answer = await start({ button, method: 'PUT', path: /book\/main$/ });
 
-		await leave('/accounts/21', time, answer);
+		await leave(ROTH, time, answer);
 
-		expect(destinations.filter((destination) => destination !== '/accounts/21')).toEqual([]);
-		expect(address()).toBe('/accounts/21');
+		expect(destinations.filter((destination) => destination !== ROTH)).toEqual([]);
+		expectShown(ROTH);
 	});
 });
 
 describe('going to another account after "Try again"', () => {
 	const PAGES = [
-		{ from: '/accounts/20', to: '/accounts/21' },
-		{ from: '/accounts/20/edit', to: '/accounts/21/edit' }
+		{ from: BROKERAGE, to: ROTH },
+		{ from: `${BROKERAGE}/edit`, to: `${ROTH}/edit` }
 	];
 	const cases = PAGES.flatMap((page) =>
 		TIMES.flatMap((time) =>
@@ -219,7 +223,7 @@ describe('going to another account after "Try again"', () => {
 			await open(from);
 			await findAlert("Couldn't reach the app");
 			backend.offline = false;
-			if (!exists) backend.accounts = backend.accounts.filter(({ id }) => id !== BROKERAGE);
+			if (!exists) backend.accounts = backend.accounts.filter(({ name }) => name !== 'Brokerage');
 
 			const asked = backend.reads.length;
 			const release = backend.hold('GET', /./);

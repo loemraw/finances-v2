@@ -6,6 +6,7 @@ import {
 	choose,
 	destinations,
 	expectFieldError,
+	expectLeadsTo,
 	field,
 	findAlert,
 	findField,
@@ -13,68 +14,112 @@ import {
 	noField,
 	open,
 	optionsOf,
+	pathTo,
 	press,
 	settle,
 	type
 } from './testing/harness';
 
-async function openForm(): Promise<void> {
+/** What an account can be, as people read it and as it is sent, and where hledger keeps it. */
+const KINDS = [
+	['Checking', 'checking', 'Assets'],
+	['Savings', 'savings', 'Assets'],
+	['Credit card', 'credit_card', 'Liabilities'],
+	['Loan', 'loan', 'Liabilities'],
+	['Investments', 'investments', 'Assets'],
+	['Something else', 'other', 'Assets']
+] as const;
+
+async function openForm(kind = 'Checking'): Promise<void> {
 	await open('/accounts/new');
 	await findField('Name');
+	await choose(field('What is it?'), kind);
 }
 
 async function expectOpened(name: string): Promise<void> {
 	await waitFor(() => expect(destinations).toHaveLength(1));
-	const account = backend.accounts.find((a) => a.name === name);
-	expect(destinations).toEqual([`/accounts/${account?.id}`]);
+	expect(destinations).toEqual([pathTo(backend.accountCalled(name)!)]);
 }
 
+const post = (body: object) => ({ method: 'POST', path: '/api/accounts', body });
+
 describe('adding an account', () => {
-	it('needs only a name', async () => {
+	it('needs only a name and what it is', async () => {
 		backend.addDollar();
 		await openForm();
 		expect(screen.getByRole('heading', { level: 1, name: 'Add account' })).toBeVisible();
-		expect(linkAbove('All accounts')).toHaveAttribute('href', '/accounts');
-		expect(screen.getByRole('link', { name: 'Cancel' })).toHaveAttribute('href', '/accounts');
+		expectLeadsTo(linkAbove('All accounts'), '/accounts');
+		expectLeadsTo(screen.getByRole('link', { name: 'Cancel' }), '/accounts');
 
 		await type(field('Name'), 'Everyday');
 		await press('Add account');
 
 		await expectOpened('Everyday');
-		expect(backend.sent).toEqual([
-			{ method: 'POST', path: '/api/accounts', body: { name: 'Everyday' } }
-		]);
+		expect(backend.sent).toEqual([post({ name: 'Everyday', kind: 'checking' })]);
 	});
 
 	it('describes the account and nothing in it, and sends exactly what was typed', async () => {
 		backend.addDollar();
-		backend.addAsset('Total Market ETF', 'VTI');
-		await openForm();
+		backend.addAsset('VTI', 'Total Market ETF');
+		await openForm('Credit card');
 		await settle();
-		const fields = document.body.querySelectorAll('input, select, textarea');
-		expect(fields).toHaveLength(4);
+		// The name, the bank, the last digits and what it is.
+		expect(document.body.querySelectorAll('input, select, textarea')).toHaveLength(4);
 
 		await type(field('Name'), 'Visa');
 		// Without any bank to choose from yet, it is only a text field.
 		await type(screen.getByRole('textbox', { name: 'Bank (optional)' }), 'Chase');
 		await type(field('Last 4 digits (optional)'), '9014');
-		await type(field('Notes (optional)'), 'Joint');
 		await press('Add account');
 
 		await expectOpened('Visa');
 		expect(backend.sent).toEqual([
-			{
-				method: 'POST',
-				path: '/api/accounts',
-				body: { name: 'Visa', institution_name: 'Chase', mask: '9014', notes: 'Joint' }
-			}
+			post({ name: 'Visa', bank: 'Chase', last4: '9014', kind: 'credit_card' })
 		]);
+	});
+
+	it('can be any of six kinds, and is none of them until one is chosen', async () => {
+		backend.addDollar();
+		await open('/accounts/new');
+
+		const kind = await findField('What is it?');
+		expect(optionsOf(kind)).toEqual(['Choose…', ...KINDS.map(([name]) => name)]);
+		expect(kind).toHaveDisplayValue('Choose…');
+	});
+
+	it('has to be told what it is', async () => {
+		backend.addDollar();
+		await open('/accounts/new');
+		await type(await findField('Name'), 'Everyday');
+		await press('Add account');
+
+		await expectFieldError('What is it?', 'Choose what it is');
+		await settle();
+		expect(backend.sent).toEqual([]);
+		expect(field('Name')).toHaveValue('Everyday');
+
+		await choose(field('What is it?'), 'Savings');
+		await press('Add account');
+		await expectOpened('Everyday');
+		expect(backend.sent).toEqual([post({ name: 'Everyday', kind: 'savings' })]);
+	});
+
+	it.each(KINDS)('sends "%s" as %s, and opens it in %s', async (name, kind, root) => {
+		backend.addDollar();
+		await openForm(name);
+		await type(field('Name'), 'Mine');
+		await press('Add account');
+
+		await expectOpened('Mine');
+		expect(backend.sent).toEqual([post({ name: 'Mine', kind })]);
+		expect(destinations).toEqual([pathTo(`${root}:Mine`)]);
 	});
 
 	it('leads to the page of the new account, ready for a holding', async () => {
 		backend.addDollar();
 		await openForm();
 		await type(field('Name'), 'Everyday');
+		await type(field('Bank (optional)'), 'Ally Bank');
 		await press('Add account');
 		await expectOpened('Everyday');
 
@@ -94,7 +139,7 @@ describe('adding an account', () => {
 			['Trading', 'eTrade'],
 			['Sapphire', 'Chase']
 		] as const) {
-			backend.addAccount({ name, institution_name: bank });
+			backend.addAccount({ name, bank });
 		}
 		await openForm();
 		await type(field('Name'), 'Everyday');
@@ -102,7 +147,7 @@ describe('adding an account', () => {
 		return field('Bank (optional)');
 	}
 
-	const savedBank = () => backend.accounts.find((a) => a.name === 'Everyday')?.institution_name;
+	const savedBank = () => backend.accountCalled('Everyday')?.bank;
 
 	it('offers the banks already used, once each and in order', async () => {
 		const bank = await openWithBanks();
@@ -114,7 +159,7 @@ describe('adding an account', () => {
 
 	it('offers a bank that only an archived account uses', async () => {
 		backend.addDollar();
-		backend.addAccount({ name: 'Old savings', institution_name: 'Ally', status: 'archived' });
+		backend.addAccount({ name: 'Old savings', bank: 'Ally', closed: '2026-03-01' });
 		await openForm();
 
 		await waitFor(() => {
@@ -216,16 +261,46 @@ describe('adding an account', () => {
 		expect(backend.sent).toEqual([]);
 	});
 
+	it('keeps the form and says so when the bank already has an account with the name', async () => {
+		await openWithBanks();
+		await type(field('Name'), 'Visa');
+		await choose(field('Bank (optional)'), 'Chase');
+		await choose(field('What is it?'), 'Savings');
+		backend.accountCalled('Visa')!.kind = 'savings';
+		await press('Add account');
+
+		await findAlert('There is already an account called Visa at Chase');
+		expect(field('Name')).toHaveValue('Visa');
+		expect(field('What is it?')).toHaveDisplayValue('Savings');
+		expect(destinations).toEqual([]);
+	});
+
+	it('keeps the form and points out a name that would break the books', async () => {
+		backend.addDollar();
+		await openForm();
+		await type(field('Name'), 'Joint: savings');
+		await press('Add account');
+		await settle();
+
+		// The page may know the rule itself, or show the reason of the backend.
+		const isMarked = field('Name').getAttribute('aria-invalid') === 'true';
+		expect(isMarked || screen.queryByRole('alert') !== null).toBe(true);
+		expect(field('Name')).toHaveValue('Joint: savings');
+		expect(backend.accounts).toEqual([]);
+	});
+
 	it("keeps the form and shows the backend's own validation message", async () => {
 		backend.addDollar();
 		await openForm();
-		await type(field('Name'), 'x'.repeat(121));
-		await type(field('Notes (optional)'), 'Joint');
+		await type(field('Name'), 'Everyday');
+		await type(field('Last 4 digits (optional)'), '9014');
+		const detail = [{ type: 'value_error', loc: ['body', 'name'], msg: 'name is too long' }];
+		backend.failNext('POST', /accounts$/, detail, 422);
 		await press('Add account');
 
-		await findAlert('name must be at most 120 characters');
+		await findAlert('name is too long');
 		expect(screen.getByRole('alert')).not.toHaveTextContent('[object Object]');
-		expect(field('Notes (optional)')).toHaveValue('Joint');
+		expect(field('Last 4 digits (optional)')).toHaveValue('9014');
 	});
 
 	it('keeps the form when the app is unreachable', async () => {

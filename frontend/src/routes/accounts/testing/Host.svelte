@@ -1,9 +1,24 @@
-<!-- Gives a page its data as SvelteKit does: replaced as a whole, and at once with the address. -->
+<!--
+	Shows the page that is open as SvelteKit does. Its data is replaced as a whole, and at once with
+	the address and the page. Around it is the app's layout, for the tests that need it.
+-->
 <script lang="ts">
-	import type { Component } from 'svelte';
-	import { page } from './fake-kit.svelte';
+	import type { Component, Snippet } from 'svelte';
+	import { page, shown } from './fake-kit.svelte';
 
-	let { Page }: { Page: Component<{ data: Record<string, unknown> }> } = $props();
+	let {
+		Layout
+	}: { Layout: Component<{ data: Record<string, unknown>; children: Snippet }> | null } = $props();
+
+	const Page = $derived(shown.Page);
 </script>
 
-<Page data={page.data} />
+{#snippet content()}
+	<Page data={page.data} />
+{/snippet}
+
+{#if Layout}
+	<Layout data={page.data}>{@render content()}</Layout>
+{:else}
+	{@render content()}
+{/if}

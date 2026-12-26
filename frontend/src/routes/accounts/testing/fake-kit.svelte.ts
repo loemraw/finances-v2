@@ -1,16 +1,59 @@
 /** Stand-ins for the two SvelteKit modules the app uses: `$app/state` and `$app/navigation`. */
 
-import { tick } from 'svelte';
+import { tick, type Component } from 'svelte';
 import { SvelteURL } from 'svelte/reactivity';
 
 const ORIGIN = 'http://localhost:3000';
 
+type PageFile = () => Promise<{ default: Component }>;
+
+/**
+ * Every page of the app, by its route, such as `/accounts/[id]`. One that only leads to another
+ * page has a `load` and nothing to show, which is null here.
+ */
+export const PAGES: Record<string, PageFile | null> = {
+	...Object.fromEntries(
+		Object.keys(import.meta.glob('/src/routes/**/+page.ts')).map((file) => [routeIn(file), null])
+	),
+	...Object.fromEntries(
+		Object.entries(import.meta.glob<{ default: Component }>('/src/routes/**/+page.svelte')).map(
+			([file, load]) => [routeIn(file), load]
+		)
+	)
+};
+
+/** The route of a file in `src/routes`. */
+export function routeIn(file: string): string {
+	return file.replace('/src/routes', '').replace(/\/\+[^/]+$/, '') || '/';
+}
+
+/** The route of an address, and what stands in it, decoded as SvelteKit does. */
 export function routeOf(url: URL): { id: string; params: Record<string, string> } {
-	const [, section, id, action] = url.pathname.split('/');
-	if (section !== 'accounts') return { id: url.pathname, params: {} };
-	if (id === undefined || id === 'new') return { id: url.pathname, params: {} };
-	const route = action === undefined ? '/accounts/[id]' : `/accounts/[id]/${action}`;
-	return { id: route, params: { id: decodeURIComponent(id) } };
+	const parts = url.pathname.split('/').filter(Boolean);
+	const names = Object.keys(PAGES).sort(
+		(a, b) => Number(a.includes('[')) - Number(b.includes('['))
+	);
+	for (const id of names) {
+		const pattern = id.split('/').filter(Boolean);
+		const isMatch = (part: string, index: number) => part.startsWith('[') || part === parts[index];
+		if (pattern.length !== parts.length || !pattern.every(isMatch)) continue;
+		const params = pattern.flatMap((part, index) =>
+			part.startsWith('[') ? [[part.slice(1, -1), decodeURIComponent(parts[index]!)]] : []
+		);
+		return { id, params: Object.fromEntries(params) };
+	}
+	return { id: url.pathname, params: {} };
+}
+
+/** An address in one way of writing it, because a `:` may be encoded or not. */
+export function normal(address: string | URL): string {
+	const { pathname, searchParams } = new SvelteURL(address, ORIGIN);
+	const path = pathname
+		.split('/')
+		.map((part) => encodeURIComponent(decodeURIComponent(part)))
+		.join('/');
+	const query = searchParams.toString();
+	return query ? `${path}?${query}` : path;
 }
 
 class FakePage {
@@ -23,6 +66,13 @@ class FakePage {
 }
 
 export const page = new FakePage();
+
+class Shown {
+	Page = $state.raw<Component<{ data: Record<string, unknown> }>>(() => ({}));
+}
+
+/** The component of the page that is open. */
+export const shown = new Shown();
 
 interface Move {
 	from: { url: URL } | null;
@@ -85,12 +135,13 @@ class FakeNavigating implements Move {
 export const navigating = new FakeNavigating();
 
 /**
- * How to load and show another address of the page that is open, and how to load the one it is at.
+ * How to load and show another address of the page that is open, and how to load all of its data
+ * again.
  * The harness knows how.
  */
 export const move = {
 	within: async (path: string): Promise<void> => visit(path),
-	load: async (path: string): Promise<Record<string, unknown>> => ({ path })
+	reload: async (path: string): Promise<Record<string, unknown>> => ({ path })
 };
 
 let latest: object;
@@ -105,7 +156,7 @@ export function begin(): () => boolean {
 	return () => latest === mine;
 }
 
-/** Every place a page asked to go, in order. */
+/** Every place a page asked to go, in order, as `normal` writes it. */
 export const destinations: string[] = [];
 
 export function visit(path: string, data: Record<string, unknown> = {}): void {
@@ -130,7 +181,7 @@ export function visitNowhere(path: string): void {
 /** Like the real one, a page never sees the address of another page: it is replaced first. */
 export async function goto(target: string | URL): Promise<void> {
 	const url = new SvelteURL(target, page.url);
-	destinations.push(url.pathname + url.search);
+	destinations.push(normal(url));
 	begin();
 	if (routeOf(url).id === routeOf(page.url).id) await move.within(url.pathname + url.search);
 }
@@ -138,7 +189,7 @@ export async function goto(target: string | URL): Promise<void> {
 /** Runs `load` again for the address the app is at, and gives the page what it returns. */
 export async function invalidateAll(): Promise<void> {
 	const isLatest = begin();
-	const data = await move.load(page.url.pathname + page.url.search);
+	const data = await move.reload(page.url.pathname + page.url.search);
 	if (!isLatest()) return;
 	page.data = data;
 	await tick();
