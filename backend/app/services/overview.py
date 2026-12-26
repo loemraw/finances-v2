@@ -153,7 +153,7 @@ def read_overview(books: Books, said: BanksSaid) -> Overview:
     asked = _Questions(books.names().assets, main_asset(assets), _bank_says(accounts, said))
     try:
         answers = books.outputs(*asked.commands.values(), also=asked.also)
-        return _overview(_Reports(asked, answers, accounts, assets))
+        return _overview(asked, answers, accounts, assets)
     except DomainValidationError as exc:
         # In the same words as the notice about it, so that a page needs to show only one.
         raise DomainValidationError(books.problem() or str(exc)) from exc
@@ -170,7 +170,7 @@ def foresee[T](draft: Draft, answer: Callable[[Overview], T], said: BanksSaid) -
     found: list[T] = []
 
     def read(answers: list[str]) -> None:
-        overview = _overview(_Reports(asked, answers, accounts, assets))
+        overview = _overview(asked, answers, accounts, assets)
         found.append(answer(overview))
 
     draft.foresee(*asked.commands.values(), read=read, also=asked.also)
@@ -194,21 +194,28 @@ def quantities_command(symbols: Iterable[str], day: date | None = None) -> list[
 def read_quantities(answer: str) -> dict[str, dict[str, Decimal]]:
     """How much of each asset every account holds, its lots included."""
     found: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
-    for row in table(answer):
-        account, asset, held = row["account"], row["commodity"], Decimal(row["balance"])
-        if asset:
-            quantities = found[without_lot(account)]
-            quantities[asset] = quantities.get(asset, Decimal(0)) + held
-        elif held:
-            raise DomainValidationError(
-                f"{account} holds {plain(held)} of something without a name. Add what it is, "
-                "such as USD, to the amounts in the books that have only a number."
-            )
+    with localcontext(prec=_DIGITS):
+        for row in table(answer):
+            account, asset, held = row["account"], row["commodity"], Decimal(row["balance"])
+            if asset:
+                quantities = found[without_lot(account)]
+                quantities[asset] = quantities.get(asset, Decimal(0)) + held
+            elif held:
+                raise DomainValidationError(
+                    f"{account} holds {plain(held)} of something without a name. Add what it is, "
+                    "such as USD, to the amounts in the books that have only a number."
+                )
     return found
 
 
-def _overview(reports: _Reports) -> Overview:
+def _overview(
+    asked: _Questions,
+    answers: Sequence[str],
+    accounts: Mapping[str, Tags],
+    assets: Mapping[str, Tags],
+) -> Overview:
     with localcontext(prec=_DIGITS):
+        reports = _Reports(asked, answers, accounts, assets)
         listed = [reports.account(account) for account in reports.accounts.values()]
         active = [account for account in listed if account.closed is None]
 
