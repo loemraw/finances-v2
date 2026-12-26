@@ -6,6 +6,7 @@ Every failure prints an actionable fix instruction so agents and humans resolve 
 from __future__ import annotations
 
 import ast
+import importlib.util
 import io
 import re
 import tokenize
@@ -112,6 +113,71 @@ def test_backend_module_boundaries() -> None:
     assert violations == [], "Backend module boundary violations:\n" + "\n".join(
         violations
     )
+
+
+def find_books_import_violations(rel: str, package: str, source: str) -> list[str]:
+    """Imports in app.books that tie the engine to the web framework or the database."""
+    violations: list[str] = []
+    for node in ast.walk(ast.parse(source, filename=rel)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            source_module = importlib.util.resolve_name(
+                "." * node.level + (node.module or ""), package
+            )
+            names = [f"{source_module}.{alias.name}" for alias in node.names]
+        else:
+            continue
+        violations += [
+            f"{rel}:{node.lineno} imports '{name}'. "
+            "Fix: app.books works on files, hledger and git only. "
+            "Keep HTTP in app/routers/ and the database in app/models/ and app/services/."
+            for name in names
+            if f"{name}.".startswith(("fastapi.", "sqlalchemy.", "app.models."))
+        ]
+    return violations
+
+
+def test_books_engine_stays_free_of_web_and_database() -> None:
+    files = [*APP_DIR.glob("books.py"), *sorted(APP_DIR.glob("books/**/*.py"))]
+    assert files, "app.books is missing, so this checks nothing. Fix: update the path."
+
+    violations: list[str] = []
+    for path in files:
+        package = ".".join(path.parent.relative_to(APP_DIR.parent).parts)
+        violations += find_books_import_violations(
+            str(path.relative_to(ROOT)), package, path.read_text(encoding="utf-8")
+        )
+
+    assert violations == [], "app.books import violations:\n" + "\n".join(violations)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import fastapi\n",
+        "from fastapi.responses import Response\n",
+        "import sqlalchemy.orm as orm\n",
+        "from sqlalchemy import select\n",
+        "from app.models import Account\n",
+        "from app import models\n",
+        "from .. import models\n",
+        "from ..models.account import Account\n",
+        "def f():\n    from fastapi import Request\n",
+    ],
+)
+def test_books_import_detector_flags_each_form(source: str) -> None:
+    found = find_books_import_violations("books/x.py", "app.books", source)
+    assert len(found) == 1
+    assert "Fix:" in found[0]
+
+
+def test_books_import_detector_allows_the_rest() -> None:
+    source = (
+        "import json\nfrom app.services.errors import ConflictError\n"
+        "from ..services import errors\nfrom .models import Entry\nfrom . import git\n"
+    )
+    assert find_books_import_violations("books/x.py", "app.books", source) == []
 
 
 def _violation(rel: str, lineno: int, problem: str, fix: str) -> str:

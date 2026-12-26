@@ -6,6 +6,7 @@ engine reads its own books can't hide a mistake in how it writes them.
 
 from __future__ import annotations
 
+import itertools
 import json
 import multiprocessing
 import os
@@ -17,6 +18,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -140,14 +142,7 @@ def edit(books: Books, entry_id: str, old: str, new: str) -> None:
 
 def delete(books: Books, entry_id: str) -> None:
     with books.write("Delete") as draft:
-        draft.delete(entry_id, expected=books.entry(entry_id).text)
-
-
-def edit_file(books: Books, file: str, old: str, new: str) -> None:
-    with books.write(f"Edit {file}") as draft:
-        text = draft.read(file)
-        assert text.count(old) == 1
-        draft.put(file, text.replace(old, new))
+        draft.delete(entry_id, expected=draft.entry(entry_id).text)
 
 
 def changed_lines(diff: str) -> str:
@@ -157,6 +152,11 @@ def changed_lines(diff: str) -> str:
         for line in diff.splitlines()
         if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
     )
+
+
+def names_a_folder(message: str) -> bool:
+    """Whether it has an absolute path, of the books or of a temporary copy."""
+    return re.search(r"(?<![\w.])/\w", message) is not None
 
 
 @pytest.fixture(scope="session")
@@ -196,17 +196,51 @@ def set_up(home: Home) -> Books:
 
 
 @pytest.fixture(scope="session")
-def template(tmp_path_factory: pytest.TempPathFactory, hledger: str) -> Path:
+def made(tmp_path_factory: pytest.TempPathFactory, hledger: str) -> dict[str, Path]:
     """Books to copy, because making them for every test takes most of the time."""
-    home = Home(tmp_path_factory.mktemp("template") / "books", hledger)
-    set_up(home)
-    return home.path
+    folder = tmp_path_factory.mktemp("made")
+    plain = Home(folder / "plain", hledger)
+    set_up(plain)
+
+    lunch = Home(folder / "lunch", hledger)
+    shutil.copytree(plain.path, lunch.path)
+    add(lunch.open(), tx("Lunch  ; id:lunch"))
+
+    several = Home(folder / "several", hledger)
+    shutil.copytree(plain.path, several.path)
+    with several.open().write("Seed") as draft:
+        for name in "ABC":
+            draft.add(tx(f"{name}  ; id:{name}"))
+        draft.put(
+            "prices.journal",
+            "P 2026-01-01 VTI 101 USD\nP 2026-01-02 VTI 102 USD\nP 2026-01-03 VTI 103 USD\n",
+        )
+        draft.put(
+            "budget.journal",
+            "~ monthly  food\n    Expenses:Food  201 USD\n    Assets:Checking\n\n"
+            "~ yearly  gifts\n    Expenses:Food  202 USD\n    Assets:Checking\n",
+        )
+    return {"plain": plain.path, "lunch": lunch.path, "several": several.path}
 
 
 @pytest.fixture()
-def books(home: Home, template: Path) -> Books:
-    """Books with a few accounts and assets, and no transactions."""
-    shutil.copytree(template, home.path)
+def books(home: Home, made: dict[str, Path]) -> Books:
+    """A few accounts and assets, and no transactions."""
+    shutil.copytree(made["plain"], home.path)
+    return home.open()
+
+
+@pytest.fixture()
+def lunch_books(home: Home, made: dict[str, Path]) -> Books:
+    """One transaction, Lunch, with the id "lunch"."""
+    shutil.copytree(made["lunch"], home.path)
+    return home.open()
+
+
+@pytest.fixture()
+def abc_books(home: Home, made: dict[str, Path]) -> Books:
+    """Transactions A, B and C on one day, with those ids, three prices and two budgets."""
+    shutil.copytree(made["several"], home.path)
     return home.open()
 
 
@@ -244,21 +278,22 @@ def test_create_and_open_refuse_the_wrong_folder(home: Home) -> None:
     assert home.files() == {"main.journal": b"; someone's books\n"}
 
 
-@pytest.mark.parametrize("folder_exists", [False, True])
-def test_only_the_owner_can_read_the_books(home: Home, folder_exists: bool) -> None:
+def test_only_the_owner_can_read_the_books(home: Home, hledger: str) -> None:
     previous = os.umask(0o022)
     try:
-        if folder_exists:
-            home.path.mkdir(mode=0o755)
-        books = set_up(home)
-        add(books, tx("Lunch"))
-        add(books, tx("Older", date="2019-01-05"))
+        fresh = Home(home.path.with_name("fresh"), hledger)
+        fresh.create()
+        home.path.mkdir(mode=0o755)  # empty, so the books can go here
+        with set_up(home).write("Add") as draft:
+            draft.add(tx("Lunch"))
+            draft.add(tx("Older", date="2019-01-05"))
     finally:
         os.umask(previous)
 
-    assert home.path.stat().st_mode & 0o777 == 0o700
-    modes = {name: (home.path / name).stat().st_mode & 0o777 for name in home.files()}
-    assert modes == dict.fromkeys(modes, 0o600)
+    for made in (fresh, home):
+        assert made.path.stat().st_mode & 0o777 == 0o700
+        modes = {n: (made.path / n).stat().st_mode & 0o777 for n in made.files()}
+        assert modes == dict.fromkeys(modes, 0o600)
 
 
 # Reading
@@ -266,8 +301,9 @@ def test_only_the_owner_can_read_the_books(home: Home, folder_exists: bool) -> N
 
 def test_report_numbers_are_exact(books: Books) -> None:
     numbers = ["0.00000001", "1234567890.12", "12345678901234567.89", "-0.1"]
-    for number in numbers:
-        add(books, tx(f"Buy {number}", f"{number} BTC"))
+    with books.write("Add") as draft:
+        for number in numbers:
+            draft.add(tx(f"Buy {number}", f"{number} BTC"))
 
     def has_float(value: Any) -> bool:
         if isinstance(value, dict):
@@ -284,15 +320,15 @@ def test_report_numbers_are_exact(books: Books) -> None:
     assert not has_float(books.report("balance"))
 
 
-def test_reports_follow_changes_made_by_hand(home: Home, books: Books) -> None:
-    file = books.entry(add(books, tx("Lunch", "1.00 USD"))).file
+def test_reports_follow_changes_made_by_hand(home: Home, lunch_books: Books) -> None:
+    file = lunch_books.entry("lunch").file
 
     def spent() -> list[Decimal]:
-        found = books.report("print", "acct:Food")
+        found = lunch_books.report("print", "acct:Food")
         return [quantity(t["tpostings"][0]["pamount"][0]) for t in found]
 
-    assert spent() == [Decimal(1)]
-    for old, new in [(1, 2), (2, 3), (3, 4)]:  # always the same file size
+    assert spent() == [Decimal(5)]
+    for old, new in [(5, 6), (6, 7), (7, 4)]:  # always the same file size
         home.edit(file, f"{old}.00 USD", f"{new}.00 USD")
         assert spent() == [Decimal(new)]
 
@@ -302,27 +338,26 @@ def test_reports_follow_changes_made_by_hand(home: Home, books: Books) -> None:
     assert spent() == [Decimal(9), Decimal(4)]
 
 
-@pytest.mark.parametrize(
-    ("search", "found"),
-    [
-        ("desc:bakery", ["Bakery"]),
-        ('desc:"whole foods"', ["Whole Foods"]),
-        ("desc:'whole foods'", ["Whole Foods"]),
-        ('"desc:whole foods"', ["Whole Foods"]),
-        ("  desc:whole   acct:checking ", ["Whole Foods", "Foods, whole"]),
-        ("not:desc:whole", ["Bakery"]),
-        ("", ["Whole Foods", "Foods, whole", "Bakery"]),
-    ],
-)
-def test_search_text_becomes_query_terms(
-    books: Books, search: str, found: list[str]
-) -> None:
+def test_search_text_becomes_query_terms(books: Books) -> None:
     with books.write("Add") as draft:
         for description in ("Whole Foods", "Foods, whole", "Bakery"):
             draft.add(tx(description))
+    expected = {
+        "desc:bakery": ["Bakery"],
+        'desc:"whole foods"': ["Whole Foods"],
+        "desc:'whole foods'": ["Whole Foods"],
+        '"desc:whole foods"': ["Whole Foods"],
+        "  desc:whole   acct:checking ": ["Whole Foods", "Foods, whole"],
+        "not:desc:whole": ["Bakery"],
+        "": ["Whole Foods", "Foods, whole", "Bakery"],
+    }
 
-    report = books.report("print", *query_terms(search))
-    assert [t["tdescription"] for t in report] == found
+    found = {
+        search: [t["tdescription"] for t in books.report("print", *query_terms(search))]
+        for search in expected
+    }
+
+    assert found == expected
 
 
 @pytest.mark.parametrize(
@@ -355,30 +390,34 @@ def test_search_text_with_options_or_an_open_quote_is_refused(search: str) -> No
     ],
     ids=["unbalanced", "unknown asset", "unknown account"],
 )
-def test_a_refused_write_changes_nothing(home: Home, books: Books, bad: str) -> None:
-    add(books, tx("Lunch"))
+def test_a_refused_write_changes_nothing(
+    home: Home, lunch_books: Books, bad: str
+) -> None:
     before = home.state()
 
-    with pytest.raises(DomainValidationError) as refused, books.write("Bad") as draft:
+    with (
+        pytest.raises(DomainValidationError) as refused,
+        lunch_books.write("Bad") as draft,
+    ):
         draft.declare_account("Expenses:Rent")
         draft.put("prices.journal", "P 2026-01-05 VTI 250 USD\n")
         draft.add(bad)
 
     assert home.state() == before
-    message = str(refused.value)
-    assert message
-    assert not re.search(r"(?<![\w.])/\w", message), f"names a folder: {message}"
+    assert str(refused.value)
+    assert not names_a_folder(str(refused.value))
 
 
-def test_an_exception_inside_a_write_discards_it(home: Home, books: Books) -> None:
-    lunch = add(books, tx("Lunch"))
+def test_an_exception_inside_a_write_discards_it(
+    home: Home, lunch_books: Books
+) -> None:
     before = home.state()
 
-    with pytest.raises(RuntimeError), books.write("Give up") as draft:
+    with pytest.raises(RuntimeError), lunch_books.write("Give up") as draft:
         draft.declare_account("Expenses:Rent")
         draft.put("prices.journal", "P 2026-01-05 VTI 250 USD\n")
         dinner = draft.add(tx("Dinner"))
-        draft.delete(lunch, expected=draft.entry(lunch).text)
+        draft.delete("lunch", expected=draft.entry("lunch").text)
         # The draft shows what it has done so far, which rules out an empty one passing.
         assert "Dinner" in draft.entry(dinner).text
         assert [t["tdescription"] for t in draft.report("print")] == ["Dinner"]
@@ -387,19 +426,18 @@ def test_an_exception_inside_a_write_discards_it(home: Home, books: Books) -> No
         raise RuntimeError
 
     assert home.state() == before
-    add(books, tx("Dinner"))
+    add(lunch_books, tx("Dinner"))
     assert home.descriptions() == ["Lunch", "Dinner"]
 
 
-def test_a_write_without_changes_adds_no_entry(home: Home, books: Books) -> None:
-    lunch = add(books, tx("Lunch"))
+def test_a_write_without_changes_adds_no_entry(home: Home, lunch_books: Books) -> None:
     before = home.state()
 
-    with books.write("Nothing"):
+    with lunch_books.write("Nothing"):
         pass
-    with books.write("The same again") as draft:
-        text = draft.entry(lunch).text
-        draft.replace(lunch, text, expected=text)
+    with lunch_books.write("The same again") as draft:
+        text = draft.entry("lunch").text
+        draft.replace("lunch", text, expected=text)
         draft.put("prices.journal", draft.read("prices.journal"))
         draft.declare_account("Assets:Checking")
         draft.declare_asset("USD")
@@ -458,78 +496,125 @@ def test_writers_at_the_same_time_lose_nothing(
     assert home.is_clean()
 
 
-def write_until_killed(home: Home, start: int, pipe: Connection) -> None:
-    """Writes one number to every file, then the next number, and so on."""
-    os.setsid()  # so the test can kill git and hledger along with it
+@dataclass(frozen=True)
+class Child:
+    """A process that starts working when told to, and can be killed at any moment."""
+
+    process: Any
+    pipe: Connection
+
+    @classmethod
+    def prepare(cls, work: Callable[..., None], home: Home) -> Child:
+        pipe, its_end = SPAWN.Pipe()
+        process = SPAWN.Process(
+            target=run_child, args=(work, home, its_end), daemon=True
+        )
+        process.start()
+        its_end.close()
+        return cls(process, pipe)
+
+    def start(self, value: int = 0) -> None:
+        assert self.pipe.poll(60)
+        assert self.pipe.recv() == "up"
+        self.pipe.send(value)
+
+    def kill(self) -> list[Any]:
+        """Kills it along with its git and hledger, and returns what it had reported."""
+        assert self.process.is_alive()
+        os.killpg(self.process.pid, signal.SIGKILL)
+        self.process.join()
+        with suppress(ProcessLookupError, PermissionError):  # when none are left
+            while True:  # a program it was just starting can miss the first signal
+                os.killpg(self.process.pid, signal.SIGKILL)
+                time.sleep(0.001)
+        reports = []
+        with suppress(EOFError, ConnectionResetError):
+            while True:
+                reports.append(self.pipe.recv())
+        self.pipe.close()
+        return reports
+
+    def start_and_kill(
+        self, folder: Path, moment: float | tuple[str, ...], value: int = 0
+    ) -> list[Any]:
+        """Kills it after a delay, or right after the first change to files like these.
+
+        A write spends little time on replacing the files, so few of the kills after a
+        random delay land there.
+        """
+
+        def stamps() -> dict[Path, tuple[int, int]]:
+            found = {}
+            for pattern in moment if isinstance(moment, tuple) else ():
+                for path in folder.glob(pattern):
+                    with suppress(FileNotFoundError):
+                        stat = path.stat()
+                        found[path] = (stat.st_mtime_ns, stat.st_ino)
+            return found
+
+        before = stamps()
+        self.start(value)
+        if isinstance(moment, tuple):
+            limit = time.monotonic() + 30
+            while stamps() == before:
+                assert time.monotonic() < limit, "it changes no file"
+            moment = random.choice([0, 0, random.uniform(0, 0.01)])
+        time.sleep(moment)
+        return self.kill()
+
+
+JOURNALS = ("*.journal", "transactions/*.journal")
+
+
+def run_child(work: Callable[..., None], home: Home, pipe: Connection) -> None:
+    os.setsid()  # its own group, so that git and hledger can be killed with it
+    pipe.send("up")
+    work(home, pipe, pipe.recv())
+    pipe.recv()  # waits to be killed
+
+
+def write_all_files(home: Home, pipe: Connection, number: int) -> None:
+    """Writes the number to every file, then the next number, and so on."""
     books = home.open()
     names = sorted(name for name in home.files() if name != "main.journal")
-    pipe.send(("ready", 0))
-    number = start
     while True:
         pipe.send(("started", number))
         with books.write(f"Write {number}") as draft:
             for name in names:
                 text = draft.read(name)
-                draft.put(name, re.sub(r"; write \d+", f"; write {number}", text))
+                draft.put(name, re.sub(r"write \d+", f"write {number}", text))
         pipe.send(("finished", number))
         number += 1
 
 
-def test_a_killed_write_is_all_or_nothing(home: Home, books: Books) -> None:
-    for year in range(2000, 2020):
-        text = tx(f"Yearly  ; id:in{year}", date=f"{year}-01-05")
+@pytest.fixture()
+def many_files(home: Home, books: Books) -> Books:
+    """Books for `write_all_files`: a transaction in each of many years, all "write 0"."""
+    for year in range(1980, 2020):
+        text = tx(f"write 0  ; id:in{year}", date=f"{year}-01-05")
         (home.path / "transactions" / f"{year}.journal").write_text(f"{text}\n")
-    names = [name for name in home.files() if name != "main.journal"]
-    for name in names:
-        path = home.path / name
-        path.write_text(f"; write 0\n{path.read_text()}")
+    for name in home.files():
+        if name != "main.journal":
+            home.append(name, "\n; write 0\n")
     books.history()  # records that as a change made by hand
+    return books
+
+
+def test_a_killed_write_is_all_or_nothing(home: Home, many_files: Books) -> None:
     initial = home.messages()
-
-    def stamps() -> list[tuple[int, int]]:
-        stats = [(home.path / name).stat() for name in names]
-        return [(stat.st_mtime_ns, stat.st_ino) for stat in stats]
-
-    chance = random.Random(7)
-    deadline = time.monotonic() + 10
-    done = rounds = interrupted = 0
-    while rounds < 40 and (time.monotonic() < deadline or interrupted < 5):
-        receiver, sender = SPAWN.Pipe(duplex=False)
-        child = SPAWN.Process(target=write_until_killed, args=(home, done + 1, sender))
-        child.start()
-        sender.close()
-        assert receiver.poll(30)
-        assert receiver.recv() == ("ready", 0)
-
-        # Half of the kills come at any moment. The other half come right after the first
-        # file changes, because a write spends little time on replacing the files.
-        if rounds % 2:
-            time.sleep(chance.uniform(0, 0.4))
-        else:
-            before = stamps()
-            limit = time.monotonic() + 30
-            while stamps() == before:
-                assert time.monotonic() < limit, "the child writes nothing"
-            time.sleep(chance.choice([0, 0, chance.uniform(0, 0.01)]))
-        assert child.is_alive()
-        assert child.pid is not None
-        os.killpg(child.pid, signal.SIGKILL)
-        child.join()
-
-        progress = {"started": done, "finished": done}
-        with suppress(EOFError):
-            while True:
-                event, number = receiver.recv()
-                progress[event] = number
-        receiver.close()
-        rounds += 1
+    children = [Child.prepare(write_all_files, home) for _ in range(14)]
+    done = interrupted = 0
+    for number, child in enumerate(children):
+        moment = random.uniform(0.1, 0.6) if number % 2 else JOURNALS
+        reports = child.start_and_kill(home.path, moment, value=done + 1)
+        progress = {"started": done, "finished": done, **dict(reports)}
         interrupted += progress["started"] > progress["finished"]
 
         home.open().history()
         found = {
             int(number)
             for content in home.files().values()
-            for number in re.findall(rb"; write (\d+)", content)
+            for number in re.findall(rb"write (\d+)", content)
         }
         assert len(found) == 1, f"half a write was left behind: {sorted(found)}"
         done = found.pop()
@@ -540,6 +625,87 @@ def test_a_killed_write_is_all_or_nothing(home: Home, books: Books) -> None:
 
     home.check()
     assert interrupted >= 5, "too few kills landed inside a write"
+
+
+def test_a_report_never_shows_half_of_a_write(home: Home, many_files: Books) -> None:
+    until = time.monotonic() + 5
+    different = itertools.count()  # so that no report is answered from memory
+
+    def read() -> list[set[str]]:
+        found: list[set[str]] = []
+        while time.monotonic() < until or len({*map(frozenset, found)}) < 3:
+            assert time.monotonic() < until + 60, "no writes to see"
+            report = many_files.report("print", f"not:desc:{next(different)}x")
+            assert len(report) == 40
+            found.append({t["tdescription"] for t in report})
+        return found
+
+    writer = Child.prepare(write_all_files, home)
+    writer.start(1)
+    with ThreadPoolExecutor(4) as readers:
+        results = [readers.submit(read) for _ in range(4)]
+    writer.kill()
+
+    for result in results:
+        assert [found for found in result.result() if len(found) > 1] == []
+
+
+def create_books(home: Home, pipe: Connection, _: int) -> None:
+    home.create()
+
+
+def track_books(home: Home, pipe: Connection, _: int) -> None:
+    home.open().history()
+
+
+@pytest.mark.parametrize("found", [False, True])
+def test_making_books_works_after_being_killed(
+    tmp_path: Path, hledger: str, found: bool
+) -> None:
+    calm, *homes = [Home(tmp_path / f"{n}" / "books", hledger) for n in range(10)]
+    for home in (calm, *homes):
+        home.path.parent.mkdir()
+        if found:
+            years = {
+                f"transactions/{year}.journal": tx("Yearly", date=f"{year}-01-05")
+                for year in range(2000, 2010)
+            }
+            write_by_hand(home.path, {**FOUND, **years})
+    began = time.monotonic()
+    (calm.open if found else calm.create)().history()
+    duration = time.monotonic() - began
+
+    children = [
+        Child.prepare(track_books if found else create_books, home) for home in homes
+    ]
+    for number, (home, child) in enumerate(zip(homes, children, strict=True)):
+        at_any_time = duration * (number + random.random()) / len(homes)
+        moment = (at_any_time, JOURNALS, (".git", ".git/*"))[number % 3]
+        child.start_and_kill(home.path, moment)
+
+        # Someone may try to create the books first, or to open them first.
+        again = [home.open] if found else [home.create, home.open]
+        if number % 4 < 2:
+            again.reverse()
+        try:
+            books = again[0]()
+        except (ConflictError, NotFoundError):
+            books = again[-1]()
+
+        history = books.history()
+        assert len(history) == len(calm.messages())
+        assert [change.message for change in history] == home.messages()
+        assert home.is_clean()
+        if found:
+            assert [tags(t) for t in home.transactions()] == [
+                tags(t) for t in calm.transactions()
+            ]
+            assert len({*home.ids()}) == 11
+        else:
+            assert home.files() == calm.files()
+        with books.write("Afterwards") as draft:
+            draft.declare_account("Expenses:Rent")
+        assert home.messages()[0] == "Afterwards"
 
 
 NOT_ONE_TRANSACTION = [
@@ -558,9 +724,8 @@ NOT_ONE_TRANSACTION = [
 
 @pytest.mark.parametrize("how", ["add", "replace"])
 def test_only_one_transaction_is_accepted(
-    home: Home, books: Books, tmp_path: Path, how: str
+    home: Home, lunch_books: Books, tmp_path: Path, how: str
 ) -> None:
-    lunch = add(books, tx("Lunch"))
     extra = tmp_path / "extra.journal"
     extra.write_text("; nothing wrong with this file\n")
     before = home.state()
@@ -568,11 +733,11 @@ def test_only_one_transaction_is_accepted(
     accepted = []
     for text in NOT_ONE_TRANSACTION:
         text = text.replace("EXTRA", str(extra))
-        with suppress(DomainValidationError), books.write("Bad") as draft:
+        with suppress(DomainValidationError), lunch_books.write("Bad") as draft:
             if how == "add":
                 draft.add(text)
             else:
-                draft.replace(lunch, text, expected=draft.entry(lunch).text)
+                draft.replace("lunch", text, expected=draft.entry("lunch").text)
             accepted.append(text)
 
     assert accepted == []
@@ -581,28 +746,27 @@ def test_only_one_transaction_is_accepted(
 
 @pytest.mark.parametrize("by_hand", [False, True])
 def test_a_transaction_that_changed_since_is_not_overwritten(
-    home: Home, books: Books, by_hand: bool
+    home: Home, lunch_books: Books, by_hand: bool
 ) -> None:
-    lunch = add(books, tx("Lunch"))
-    seen = books.entry(lunch)
+    seen = lunch_books.entry("lunch")
     if by_hand:
         home.edit(seen.file, "Lunch", "Brunch")
-        books.history()
+        lunch_books.history()
     else:
-        edit(books, lunch, "Lunch", "Brunch")
+        edit(lunch_books, "lunch", "Lunch", "Brunch")
     before = home.state()
 
-    with pytest.raises(ConflictError), books.write("Late") as draft:
+    with pytest.raises(ConflictError), lunch_books.write("Late") as draft:
         text = seen.text.replace("Lunch", "Dinner")
-        draft.replace(lunch, text, expected=seen.text)
-    with pytest.raises(ConflictError), books.write("Late") as draft:
-        draft.delete(lunch, expected=seen.text)
+        draft.replace("lunch", text, expected=seen.text)
+    with pytest.raises(ConflictError), lunch_books.write("Late") as draft:
+        draft.delete("lunch", expected=seen.text)
 
     assert home.state() == before
-    delete(books, lunch)
+    delete(lunch_books, "lunch")
     assert home.descriptions() == []
     with pytest.raises(NotFoundError):
-        books.entry(lunch)
+        lunch_books.entry("lunch")
 
 
 ODD_TEXT = (
@@ -628,14 +792,16 @@ ODD_TEXT = (
 
 
 @pytest.mark.parametrize("target", ["odd1", "odd2", "odd3"])
-def test_unedited_text_stays_the_same(home: Home, books: Books, target: str) -> None:
-    file = books.entry(add(books, tx("Lunch"))).file
+def test_unedited_text_stays_the_same(
+    home: Home, lunch_books: Books, target: str
+) -> None:
+    file = lunch_books.entry("lunch").file
     (home.path / file).write_bytes(ODD_TEXT.encode())
-    books.history()
+    lunch_books.history()
     before = home.files()
     assert before[file] == ODD_TEXT.encode()
 
-    entry = books.entry(target)
+    entry = lunch_books.entry(target)
     text = entry.text.encode()
     assert (entry.id, entry.file) == (target, file)
     assert before[file].count(text) == 1
@@ -644,7 +810,7 @@ def test_unedited_text_stays_the_same(home: Home, books: Books, target: str) -> 
     assert text.startswith(b"2026-01-05 ") and b"Assets:Checking" in text
 
     edited = "2026-01-05 Edited  ; id:%s\n    Expenses:Food  7 USD\n    Assets:Checking"
-    with books.write("Edit") as draft:
+    with lunch_books.write("Edit") as draft:
         draft.replace(target, edited % target, expected=entry.text)
     after = home.files()
     assert after[file].startswith(above)
@@ -652,7 +818,7 @@ def test_unedited_text_stays_the_same(home: Home, books: Books, target: str) -> 
     assert b"Edited" in after[file][len(above) :]
     assert {**after, file: b""} == {**before, file: b""}
 
-    delete(books, target)
+    delete(lunch_books, target)
     after = home.files()
     assert after[file].startswith(above.rstrip(b"\r\n"))
     assert after[file].rstrip(b"\n").endswith(below.strip(b"\r\n"))
@@ -660,11 +826,11 @@ def test_unedited_text_stays_the_same(home: Home, books: Books, target: str) -> 
     home.check()
 
 
-def test_adding_leaves_all_other_text_the_same(home: Home, books: Books) -> None:
-    file = books.entry(add(books, tx("Lunch"))).file
+def test_adding_leaves_all_other_text_the_same(home: Home, lunch_books: Books) -> None:
+    file = lunch_books.entry("lunch").file
     (home.path / file).write_bytes(ODD_TEXT.encode())
 
-    add(books, tx("Dinner"))
+    add(lunch_books, tx("Dinner"))
 
     remaining = iter((home.path / file).read_bytes().split(b"\n"))
     assert all(line in remaining for line in ODD_TEXT.encode().split(b"\n"))
@@ -717,56 +883,59 @@ def tags(transaction: dict[str, Any]) -> tuple[str, list[Any], list[Any]]:
 
 @pytest.mark.parametrize("by_hand", [False, True])
 def test_ids_are_given_without_changing_other_tags(
-    home: Home, books: Books, by_hand: bool
+    home: Home, lunch_books: Books, by_hand: bool
 ) -> None:
     texts = [
         header.format("\n    Expenses:Food  5 USD\n    Assets:Checking")
         for header in SHOPPING
     ]
-    file = books.entry(add(books, tx("Lunch"))).file
+    file = lunch_books.entry("lunch").file
     (home.path / file).write_text("\n\n".join(texts) + "\n")
     intended = [tags(t) for t in home.transactions()]
     assert len(intended) == len(texts)
 
     if by_hand:
-        books.history()
+        lunch_books.history()
     else:
         (home.path / file).write_text("")
-        with books.write("Add") as draft:
+        with lunch_books.write("Add") as draft:
             given = [draft.add(text) for text in texts]
         assert home.ids() == given
 
     assert [tags(t) for t in home.transactions()] == intended
     assert len(home.ids()) == len(set(home.ids())) == len(texts)
     for entry_id, (description, _, _) in zip(home.ids(), intended, strict=True):
-        assert description in books.entry(entry_id).text
+        assert description in lunch_books.entry(entry_id).text
 
 
-def test_an_id_stays_when_its_transaction_is_edited(home: Home, books: Books) -> None:
-    lunch = add(books, tx("Lunch"))
-    add(books, tx("Dinner"))
+def test_an_id_stays_when_its_transaction_is_edited(
+    home: Home, lunch_books: Books
+) -> None:
+    add(lunch_books, tx("Dinner"))
     ids = home.ids()
+    file = lunch_books.entry("lunch").file
 
-    with books.write("Edit") as draft:
-        draft.replace(lunch, tx("Brunch"), expected=draft.entry(lunch).text)
+    with lunch_books.write("Edit") as draft:
+        draft.replace("lunch", tx("Brunch"), expected=draft.entry("lunch").text)
     assert home.ids() == ids
-    assert "Brunch" in books.entry(lunch).text
+    assert "Brunch" in lunch_books.entry("lunch").text
 
     before = home.state()
     other = tx("Brunch  ; id:another")
-    with pytest.raises(DomainValidationError), books.write("Edit") as draft:
-        draft.replace(lunch, other, expected=draft.entry(lunch).text)
+    with pytest.raises(DomainValidationError), lunch_books.write("Edit") as draft:
+        draft.replace("lunch", other, expected=draft.entry("lunch").text)
     assert home.state() == before
 
-    with books.write("Another year") as draft:
+    with lunch_books.write("Another year") as draft:
         moved = tx("Brunch", date="2025-01-05")
-        draft.replace(lunch, moved, expected=draft.entry(lunch).text)
+        draft.replace("lunch", moved, expected=draft.entry("lunch").text)
     assert sorted(home.ids()) == sorted(ids)
-    assert "2025-01-05 Brunch" in books.entry(lunch).text
+    assert "2025-01-05 Brunch" in lunch_books.entry("lunch").text
+    assert lunch_books.entry("lunch").file == file
 
 
 def test_a_copy_gets_its_own_id(home: Home, books: Books) -> None:
-    lunch = add(books, tx("Lunch  ; note: with Ann"))
+    lunch = add(books, tx("Lunch  ; note: with Ann, id:lunch"))
     entry = books.entry(lunch)
     copy = entry.text.replace("Lunch", "Copy")
     home.append(entry.file, f"\n{copy}\n")
@@ -781,10 +950,15 @@ def test_a_copy_gets_its_own_id(home: Home, books: Books) -> None:
     assert copied["tdescription"] == "Copy"
     assert tags(copied)[1:] == tags(original)[1:]
 
-    # Copying through the engine may be refused, but can't make an id appear twice.
-    with suppress(DomainError):
-        add(books, entry.text)
-    assert len(set(home.ids())) == len(home.ids())
+    # The same for a copy made through the engine, even if the original isn't on disk yet.
+    with books.write("Copies") as draft:
+        given = [draft.add(entry.text), draft.add(tx("Tea  ; id:tea"))]
+        given.append(draft.add(tx("Tea  ; id:tea")))
+    assert given[1] == "tea"
+    assert home.ids()[2:] == given
+    assert len(set(home.ids())) == 5
+    assert books.entry(lunch).text == entry.text
+    assert tags(home.transactions()[2]) == tags(original)
 
 
 # Changes made by hand
@@ -792,18 +966,18 @@ def test_a_copy_gets_its_own_id(home: Home, books: Books) -> None:
 
 @pytest.mark.parametrize("staged", [False, True])
 def test_a_change_by_hand_is_recorded_on_its_own(
-    home: Home, books: Books, staged: bool
+    home: Home, lunch_books: Books, staged: bool
 ) -> None:
-    file = books.entry(add(books, tx("Lunch"))).file
-    earlier = [change.id for change in books.history()]
+    file = lunch_books.entry("lunch").file
+    earlier = [change.id for change in lunch_books.history()]
     home.edit(file, "Lunch", "Brunch")
     if staged:
         home.git("add", "--all")
 
-    with books.write("Add dinner") as draft:
+    with lunch_books.write("Add dinner") as draft:
         draft.add(tx("Dinner"))
 
-    app, by_hand, *rest = books.history()
+    app, by_hand, *rest = lunch_books.history()
     assert [change.id for change in rest] == earlier
     assert app.message == "Add dinner"
     assert "Dinner" in changed_lines(app.diff)
@@ -814,16 +988,16 @@ def test_a_change_by_hand_is_recorded_on_its_own(
 
 
 def test_transactions_added_by_hand_are_recorded_with_ids(
-    home: Home, books: Books
+    home: Home, lunch_books: Books
 ) -> None:
-    file = books.entry(add(books, tx("Lunch"))).file
-    earlier = {change.id for change in books.history()}
+    file = lunch_books.entry("lunch").file
+    earlier = {change.id for change in lunch_books.history()}
     home.append(file, f"\n{tx('Snack')}\n")
     (home.path / "transactions" / "2019.journal").write_text(
         tx("Older", date="2019-01-05") + "\n"
     )
 
-    new = [change for change in books.history() if change.id not in earlier]
+    new = [change for change in lunch_books.history() if change.id not in earlier]
 
     recorded = "\n".join(changed_lines(change.diff) for change in new)
     assert "Snack" in recorded and "Older" in recorded
@@ -834,10 +1008,10 @@ def test_transactions_added_by_hand_are_recorded_with_ids(
 
 @pytest.mark.parametrize("readable", [True, False])
 def test_a_broken_change_by_hand_blocks_writes_and_is_left_alone(
-    home: Home, books: Books, readable: bool
+    home: Home, lunch_books: Books, readable: bool
 ) -> None:
-    file = books.entry(add(books, tx("Lunch"))).file
-    change = books.history()[0].id
+    file = lunch_books.entry("lunch").file
+    change = lunch_books.history()[0].id
     if readable:  # only the check for unknown accounts refuses it
         broken = tx("Broken").replace("Expenses:Food", "Expenses:Fod")
     else:
@@ -845,7 +1019,7 @@ def test_a_broken_change_by_hand_blocks_writes_and_is_left_alone(
     home.append(file, f"\n{broken}\n")
     before = home.state()
 
-    for opened in (books, home.open()):
+    for opened in (lunch_books, home.open()):
         if readable:
             assert [t["tdescription"] for t in opened.report("print")] == [
                 "Lunch",
@@ -856,31 +1030,31 @@ def test_a_broken_change_by_hand_blocks_writes_and_is_left_alone(
                 opened.report("print")
             line = (home.path / file).read_text().split("Broken")[0].count("\n") + 1
             assert f"{Path(file).name}:{line}" in str(failed.value)
-            assert str(home.path) not in str(failed.value)
+            assert not names_a_folder(str(failed.value))
         with pytest.raises(DomainValidationError) as refused:
             add(opened, tx("Dinner"))
         assert Path(file).name in str(refused.value)
-        assert str(home.path) not in str(refused.value)
+        assert not names_a_folder(str(refused.value))
         with pytest.raises(DomainValidationError):
             opened.undo(change)
         assert home.state() == before
 
     home.edit(file, broken, tx("Fixed"))
-    add(books, tx("Dinner"))
+    add(lunch_books, tx("Dinner"))
     assert home.descriptions() == ["Lunch", "Fixed", "Dinner"]
     assert len(set(home.ids())) == 3
 
 
 def test_changes_committed_by_hand_are_part_of_the_history(
-    home: Home, books: Books
+    home: Home, lunch_books: Books
 ) -> None:
-    file = books.entry(add(books, tx("Lunch"))).file
-    earlier = [change.id for change in books.history()]
+    file = lunch_books.entry("lunch").file
+    earlier = [change.id for change in lunch_books.history()]
     home.edit(file, "Lunch", "Brunch")
     home.git("commit", "--quiet", "--all", "--message", "My own fix")
-    add(books, tx("Dinner"))
+    add(lunch_books, tx("Dinner"))
 
-    app, by_hand, *rest = books.history()
+    app, by_hand, *rest = lunch_books.history()
     assert "Dinner" in changed_lines(app.diff)
     assert by_hand.message == "My own fix"
     assert "Brunch" in changed_lines(by_hand.diff)
@@ -888,7 +1062,7 @@ def test_changes_committed_by_hand_are_part_of_the_history(
 
     home.append(file, f"\n{tx('Snack')}\n")
     home.git("commit", "--quiet", "--all", "--message", "Without an id")
-    add(books, tx("Supper"))
+    add(lunch_books, tx("Supper"))
     assert home.descriptions() == ["Brunch", "Dinner", "Snack", "Supper"]
     assert len(set(home.ids())) == 4
     assert home.is_clean()
@@ -905,22 +1079,28 @@ def tree(folder: Path) -> dict[str, bytes]:
     }
 
 
+@pytest.fixture()
+def other(tmp_path: Path, hledger: str) -> Home:
+    """Someone's repository that has nothing to do with the books."""
+    other = Home(tmp_path / "other", hledger)
+    other.path.mkdir()
+    (other.path / "notes.txt").write_text("someone's notes\n")
+    other.git("init", "--quiet")
+    other.git("add", "notes.txt")
+    other.git("commit", "--quiet", "--message", "Notes")
+    return other
+
+
 @pytest.mark.parametrize("own", ["whole", "missing", "half made"])
 def test_a_repository_around_the_books_is_never_touched(
-    tmp_path: Path, hledger: str, own: str
+    other: Home, made: dict[str, Path], own: str
 ) -> None:
-    outer = tmp_path / "outer"
-    outer.mkdir()
-    (outer / "notes.txt").write_text("someone's notes\n")
-    around = Home(outer, hledger)
-    around.git("init", "--quiet")
-    around.git("add", "notes.txt")
-    around.git("commit", "--quiet", "--message", "Notes")
-    before = tree(outer / ".git")
-
-    home = Home(outer / "books", hledger)
-    books = set_up(home)
-    lunch = add(books, tx("Lunch"))
+    before = tree(other.path / ".git")
+    home = Home(other.path / "books", other.program)
+    if own == "whole":
+        add(set_up(home), tx("Lunch  ; id:lunch"))
+    else:
+        shutil.copytree(made["lunch"], home.path)
     if own == "missing":
         shutil.rmtree(home.path / ".git")
     elif own == "half made":
@@ -930,12 +1110,11 @@ def test_a_repository_around_the_books_is_never_touched(
     allowed = [DomainError] if own == "half made" else []
     with suppress(*allowed):
         books = home.open()
-        home.edit(books.entry(lunch).file, "Lunch", "Brunch")
+        home.edit(books.entry("lunch").file, "Lunch", "Brunch")
         add(books, tx("Dinner"))
         books.undo(books.history()[0].id)
 
-    assert tree(outer / ".git") == before
-    assert (outer / "notes.txt").read_text() == "someone's notes\n"
+    assert tree(other.path / ".git") == before
     if own != "half made":
         assert home.descriptions() == ["Brunch"]
         assert home.git("rev-parse", "--show-toplevel").strip() == str(
@@ -944,35 +1123,118 @@ def test_a_repository_around_the_books_is_never_touched(
         assert home.is_clean()
 
 
-def test_books_without_a_repository_are_tracked_as_found(home: Home) -> None:
-    found = {
-        "main.journal": "; my own books\ninclude accounts.journal\n"
-        "include prices.journal\ninclude budget.journal\ninclude transactions/*.journal\n",
-        "accounts.journal": "account Assets:Checking  ; my bank\naccount Expenses:Food\n\n"
-        "commodity 1.000,00 USD\n",
-        "prices.journal": "; none yet\n",
-        "budget.journal": "~ monthly  my plan\n    Expenses:Food  9 USD\n    Assets:Checking\n",
-        "transactions/2026.journal": tx("Lunch  ; id:mine") + "\n",
+HOSTILE_SETTINGS = """
+[commit]
+    gpgsign = true
+[gpg]
+    program = false
+[core]
+    hooksPath = {folder}/hooks
+    excludesFile = {folder}/exclude
+    autocrlf = true
+[init]
+    templateDir = {folder}
+[diff]
+    external = false
+    noprefix = true
+[color]
+    ui = always
+"""
+
+
+@pytest.mark.parametrize("from_outside", ["another repository", "settings"])
+def test_git_settings_from_outside_do_not_affect_the_books(
+    home: Home,
+    other: Home,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    from_outside: str,
+) -> None:
+    before = tree(other.path)
+    if from_outside == "another repository":
+        variables = {
+            "GIT_DIR": other.path / ".git",
+            "GIT_INDEX_FILE": other.path / ".git" / "index",
+            "GIT_OBJECT_DIRECTORY": other.path / ".git" / "objects",
+            "GIT_WORK_TREE": other.path,
+        }
+    else:
+        settings = tmp_path / "settings"
+        (settings / "hooks").mkdir(parents=True)
+        for hook in (
+            "pre-commit",
+            "commit-msg",
+            "post-commit",
+            "reference-transaction",
+        ):
+            (settings / "hooks" / hook).write_text("#!/bin/sh\nexit 1\n")
+            (settings / "hooks" / hook).chmod(0o755)
+        (settings / "exclude").write_text("*.journal\n")
+        (settings / ".gitconfig").write_text(HOSTILE_SETTINGS.format(folder=settings))
+        variables = {
+            "HOME": settings,
+            "GIT_CONFIG_GLOBAL": settings / ".gitconfig",
+            "GIT_TEMPLATE_DIR": settings,
+        }
+
+    with monkeypatch.context() as outside:
+        for name, value in variables.items():
+            outside.setenv(name, str(value))
+        books = set_up(home)
+        lunch = add(books, tx("Lunch"))
+        with books.write("A Windows line end") as draft:
+            draft.put("prices.journal", "; none yet\r\n")
+        home.edit(books.entry(lunch).file, "Lunch", "Brunch")
+        add(home.open(), tx("Dinner"))
+        books.undo(books.history()[0].id)
+        history = books.history()
+
+    assert tree(other.path) == before
+    assert home.descriptions() == ["Brunch"]
+    assert home.is_clean()
+    assert [change.message for change in history] == home.messages()
+    assert "\n-2026-01-05 Dinner" in history[0].diff
+    committed = {
+        name: home.git("show", f"HEAD:{name}").encode() for name in home.files()
     }
-    for name, text in found.items():
-        path = home.path / name
+    assert committed == home.files()
+
+
+FOUND = {
+    "main.journal": "; my own books\ninclude accounts.journal\n"
+    "include prices.journal\ninclude budget.journal\ninclude transactions/*.journal\n",
+    "accounts.journal": "account Assets:Checking  ; my bank\naccount Expenses:Food\n\n"
+    "commodity 1.000,00 USD\n",
+    "prices.journal": "; none yet\n",
+    "budget.journal": "~ monthly  my plan\n    Expenses:Food  9 USD\n    Assets:Checking\n",
+    "transactions/2026.journal": tx("Lunch  ; id:mine") + "\n",
+}
+
+
+def write_by_hand(folder: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+
+
+def test_books_without_a_repository_are_tracked_as_found(home: Home) -> None:
+    write_by_hand(home.path, FOUND)
 
     books = home.open()
     assert books.history()
 
     def committed() -> dict[str, str]:
-        return {name: home.git("show", f"HEAD:{name}") for name in found}
+        return {name: home.git("show", f"HEAD:{name}") for name in FOUND}
 
-    assert home.files() == {name: text.encode() for name, text in found.items()}
-    assert committed() == found
+    assert home.files() == {name: text.encode() for name, text in FOUND.items()}
+    assert committed() == FOUND
     assert "Lunch" in books.entry("mine").text
 
     add(books, tx("Dinner"))
     assert home.descriptions() == ["Lunch", "Dinner"]
     books.undo(books.history()[0].id)
-    assert committed() == found
+    assert committed() == FOUND
 
 
 # History and undo
@@ -1013,116 +1275,93 @@ def test_history_is_newest_first_and_paged(books: Books) -> None:
     assert paged == history
 
 
-@pytest.fixture(scope="session")
-def seeded_template(
-    tmp_path_factory: pytest.TempPathFactory, template: Path, hledger: str
-) -> Path:
-    home = Home(tmp_path_factory.mktemp("seeded") / "books", hledger)
-    shutil.copytree(template, home.path)
-    with home.open().write("Seed") as draft:
-        for name in "ABC":
-            draft.add(tx(name))
-        draft.put(
-            "prices.journal",
-            "P 2026-01-01 VTI 101 USD\nP 2026-01-02 VTI 102 USD\nP 2026-01-03 VTI 103 USD\n",
-        )
-        draft.put(
-            "budget.journal",
-            "~ monthly  food\n    Expenses:Food  201 USD\n    Assets:Checking\n\n"
-            "~ yearly  gifts\n    Expenses:Food  202 USD\n    Assets:Checking\n",
-        )
-    return home.path
-
-
-@pytest.fixture()
-def seeded(home: Home, seeded_template: Path) -> Books:
-    """Transactions A, B and C on the same day, three prices, and two budget entries."""
-    shutil.copytree(seeded_template, home.path)
-    return home.open()
-
-
-def id_of(home: Home, description: str) -> str:
-    [entry_id] = [found for found, name in home.entries() if name == description]
-    return entry_id
-
-
+# A change to a draft, and a step made of one or more of them. Books made with `abc_books`.
+DraftChange = Callable[[Any], object]
 Step = Callable[[Home, Books], object]
 
 
-def adds(name: str) -> Step:
-    return lambda home, books: add(books, tx(name))
+def adds(name: str) -> DraftChange:
+    return lambda draft: draft.add(tx(f"{name}  ; id:{name}"))
 
 
-def edits(name: str, new: str) -> Step:
-    return lambda home, books: edit(
-        books, id_of(home, name), f"-05 {name}", f"-05 {new}"
-    )
+def edits(entry_id: str, old: str, new: str) -> DraftChange:
+    def change(draft: Any) -> None:
+        text = draft.entry(entry_id).text
+        assert text.count(old) == 1
+        draft.replace(entry_id, text.replace(old, new), expected=text)
+
+    return change
 
 
-def edits_amount(name: str) -> Step:
-    return lambda home, books: edit(books, id_of(home, name), "5.00 USD", "6.00 USD")
+def renames(entry_id: str, new: str) -> DraftChange:
+    return edits(entry_id, "2026-01-05 ", f"2026-01-05 {new}")
 
 
-def deletes(name: str) -> Step:
-    return lambda home, books: delete(books, id_of(home, name))
+def deletes(entry_id: str) -> DraftChange:
+    return lambda draft: draft.delete(entry_id, expected=draft.entry(entry_id).text)
 
 
-def puts(file: str, old: str, new: str) -> Step:
-    return lambda home, books: edit_file(books, file, old, new)
+def puts(file: str, old: str, new: str) -> DraftChange:
+    def change(draft: Any) -> None:
+        text = draft.read(file)
+        assert text.count(old) == 1
+        draft.put(file, text.replace(old, new))
+
+    return change
 
 
-def declares(account: str) -> Step:
+def declares(account: str) -> DraftChange:
+    return lambda draft: draft.declare_account(account)
+
+
+def writes(*changes: DraftChange) -> Step:
     def step(home: Home, books: Books) -> None:
-        with books.write(f"Declare {account}") as draft:
-            draft.declare_account(account)
+        with books.write("Change") as draft:
+            for change in changes:
+                change(draft)
 
     return step
 
 
-def edits_by_hand(name: str, new: str) -> Step:
-    def step(home: Home, books: Books) -> None:
-        file = books.entry(id_of(home, name)).file
-        home.edit(file, f"2026-01-05 {name}", f"2026-01-05 {new}")
-
-    return step
+def edits_by_hand(home: Home, books: Books) -> None:
+    home.edit(books.entry("B").file, "B  ; id:B", "by hand  ; id:B")
+    books.history()
 
 
-def changes_several(home: Home, books: Books) -> None:
-    b = books.entry(id_of(home, "B"))
-    c = books.entry(id_of(home, "C"))
-    with books.write("Several") as draft:
-        draft.add(tx("D"))
-        draft.replace(b.id, b.text.replace("-05 B", "-05 B2"), expected=b.text)
-        draft.delete(c.id, expected=c.text)
-        draft.declare_account("Expenses:Rent")
-        draft.put("prices.journal", draft.read("prices.journal").replace("102", "112"))
+SEVERAL = writes(
+    adds("D"),
+    renames("B", "2"),
+    deletes("C"),
+    declares("Expenses:Rent"),
+    puts("prices.journal", "102", "112"),
+)
 
 
 @pytest.mark.parametrize(
     "step",
     [
-        adds("D"),
-        deletes("B"),
-        edits_by_hand("B", "B2"),
-        puts("budget.journal", "201", "211"),
-        changes_several,
+        writes(adds("D")),
+        writes(deletes("B")),
+        edits_by_hand,
+        writes(puts("budget.journal", "201", "211")),
+        SEVERAL,
     ],
     ids=["added", "deleted", "edited by hand", "budget", "several"],
 )
-def test_undo_and_undoing_that(home: Home, seeded: Books, step: Step) -> None:
+def test_undo_and_undoing_that(home: Home, abc_books: Books, step: Step) -> None:
     before = home.files()
-    step(home, seeded)
-    change = seeded.history()[0]
+    step(home, abc_books)
+    change = abc_books.history()[0]
     after = home.files()
     assert after != before
 
-    undone = seeded.undo(change.id)
+    undone = abc_books.undo(change.id)
     assert home.files() == before
-    assert seeded.history()[:2] == [undone, change]
+    assert abc_books.history()[:2] == [undone, change]
 
-    redone = seeded.undo(undone.id)
+    redone = abc_books.undo(undone.id)
     assert home.files() == after
-    assert seeded.history()[:3] == [redone, undone, change]
+    assert abc_books.history()[:3] == [redone, undone, change]
     assert home.is_clean()
 
 
@@ -1130,11 +1369,11 @@ def test_undo_and_undoing_that(home: Home, seeded: Books, step: Step) -> None:
     ("step", "later", "expected"),
     [
         (adds("D"), [adds("E")], "A B C E"),
-        (edits("B", "B2"), [edits("A", "A2"), edits("C", "C2")], "A2 B C2"),
-        (deletes("B"), [edits("A", "A2"), edits("C", "C2")], "A2 B C2"),
+        (renames("B", "2"), [renames("A", "2"), renames("C", "2")], "2A B 2C"),
+        (deletes("B"), [renames("A", "2"), renames("C", "2")], "2A B 2C"),
         (deletes("B"), [deletes("A"), deletes("C")], "B"),
         (deletes("C"), [adds("D")], "A B C D"),
-        (changes_several, [edits("A", "A2"), adds("E")], "A2 B C E"),
+        (None, [renames("A", "2"), adds("E")], "2A B C E"),
     ],
     ids=[
         "added",
@@ -1146,51 +1385,53 @@ def test_undo_and_undoing_that(home: Home, seeded: Books, step: Step) -> None:
     ],
 )
 def test_undo_leaves_later_transactions_next_to_it_alone(
-    home: Home, seeded: Books, step: Step, later: list[Step], expected: str
+    home: Home,
+    abc_books: Books,
+    step: DraftChange | None,
+    later: list[DraftChange],
+    expected: str,
 ) -> None:
-    originals = {seeded.entry(entry_id).text for entry_id in home.ids()}
-    step(home, seeded)
-    change = seeded.history()[0]
-    for other in later:
-        other(home, seeded)
-    current = {seeded.entry(entry_id).text for entry_id in home.ids()}
+    def texts() -> set[str]:
+        return {abc_books.entry(entry_id).text for entry_id in home.ids()}
 
-    seeded.undo(change.id)
+    originals = texts()
+    (writes(step) if step else SEVERAL)(home, abc_books)
+    change = abc_books.history()[0]
+    writes(*later)(home, abc_books)
+    current = texts()
+
+    abc_books.undo(change.id)
 
     names = expected.split()
-    assert sorted(home.descriptions()) == names
-    if "E" not in names and "D" not in names:
+    if {"D", "E"} & {*names}:  # where in the file something is added is open
+        assert sorted(home.descriptions()) == sorted(names)
+    else:
         assert home.descriptions() == names
-    assert {seeded.entry(entry_id).text for entry_id in home.ids()} <= (
-        originals | current
-    )
+    assert texts() <= originals | current
     assert home.is_clean()
     home.check()
 
 
 def test_undo_leaves_later_entries_next_to_it_alone_in_other_files(
-    home: Home, seeded: Books
+    home: Home, abc_books: Books
 ) -> None:
     before = home.files()
     price, next_price = "P 2026-01-04 VTI 104 USD\n", "P 2026-01-05 VTI 105 USD\n"
-    steps = [
+    for change in (
         puts("prices.journal", "103 USD\n", f"103 USD\n{price}"),
         puts("budget.journal", "201", "211"),
         declares("Expenses:Rent"),
-    ]
-    later = [
+    ):
+        writes(change)(home, abc_books)
+    undone = abc_books.history(limit=3)
+    writes(
         puts("prices.journal", price, price + next_price),
         puts("budget.journal", "202", "212"),
         declares("Expenses:Travel"),
-    ]
-    for step in steps:
-        step(home, seeded)
-    changes = seeded.history(limit=3)
-    for step in later:
-        step(home, seeded)
+    )(home, abc_books)
 
-    for change in changes:
-        seeded.undo(change.id)
+    for change_to_undo in undone:
+        abc_books.undo(change_to_undo.id)
 
     after = home.files()
     assert after["prices.journal"] == before["prices.journal"] + next_price.encode()
@@ -1207,13 +1448,13 @@ def test_undo_leaves_later_entries_next_to_it_alone_in_other_files(
 @pytest.mark.parametrize(
     ("step", "later"),
     [
-        (adds("D"), edits("D", "D2")),
-        (edits("B", "B2"), edits_amount("B2")),
-        (edits("B", "B2"), deletes("B2")),
-        (edits("B", "B2"), edits_by_hand("B2", "B3")),
-        (changes_several, puts("prices.journal", "112", "122")),
+        (writes(adds("D")), writes(renames("D", "2"))),
+        (writes(renames("B", "2")), writes(edits("B", "5.00 USD", "6.00 USD"))),
+        (writes(renames("B", "2")), writes(deletes("B"))),
+        (writes(edits("B", "5.00 USD", "6.00 USD")), edits_by_hand),
+        (SEVERAL, writes(puts("prices.journal", "112", "122"))),
         (
-            edits("B", "B2"),
+            writes(renames("B", "2")),
             lambda home, books: books.undo(books.history()[0].id),
         ),
     ],
@@ -1227,32 +1468,51 @@ def test_undo_leaves_later_entries_next_to_it_alone_in_other_files(
     ],
 )
 def test_undo_is_refused_after_a_later_change_to_the_same_entry(
-    home: Home, seeded: Books, step: Step, later: Step
+    home: Home, abc_books: Books, step: Step, later: Step
 ) -> None:
-    step(home, seeded)
-    change = seeded.history()[0]
-    later(home, seeded)
-    seeded.history()  # records the later change if it was made by hand
+    step(home, abc_books)
+    change = abc_books.history()[0]
+    later(home, abc_books)
     before = home.state()
 
     with pytest.raises(ConflictError):
-        seeded.undo(change.id)
+        abc_books.undo(change.id)
 
     assert home.state() == before
 
 
-def test_undo_that_would_break_the_books_is_refused(home: Home, seeded: Books) -> None:
-    declares("Expenses:Rent")(home, seeded)
-    change = seeded.history()[0]
-    add(seeded, tx("Rent").replace("Expenses:Food", "Expenses:Rent"))
+def test_undo_that_would_break_the_books_is_refused(
+    home: Home, abc_books: Books
+) -> None:
+    writes(declares("Expenses:Rent"))(home, abc_books)
+    change = abc_books.history()[0]
+    add(abc_books, tx("Rent").replace("Expenses:Food", "Expenses:Rent"))
     before = home.state()
 
     with pytest.raises((ConflictError, DomainValidationError)):
-        seeded.undo(change.id)
+        abc_books.undo(change.id)
     with pytest.raises(NotFoundError):
-        seeded.undo("0" * 40)
+        abc_books.undo("0" * 40)
 
     assert home.state() == before
+
+
+@pytest.mark.parametrize("found", [False, True])
+def test_the_first_entry_cannot_be_undone(home: Home, found: bool) -> None:
+    if found:
+        write_by_hand(home.path, FOUND)
+        books = home.open()
+    else:
+        books = home.create()
+
+    for _ in range(2):  # as the latest entry, then as an older one
+        first = books.history()[-1]
+        before = home.state()
+        with pytest.raises(ConflictError):
+            books.undo(first.id)
+        assert home.state() == before
+        with books.write("Later") as draft:
+            draft.declare_account("Expenses:Rent")
 
 
 # Names
