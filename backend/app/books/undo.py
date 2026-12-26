@@ -61,6 +61,21 @@ def added_declarations(before: Snapshot, after: Snapshot) -> set[_Key]:
     return declared(after, before) - declared(before, after)
 
 
+def has_newer_account_under(names: Set[str], after: Snapshot, now: Snapshot) -> bool:
+    """Whether there's an account below one of these now that wasn't there in `after`.
+
+    The books are only accepted with every account declared, so the files say which there are.
+    """
+
+    def accounts(files: Snapshot) -> set[str]:
+        documents = (Document(decode(text)) for text in files.values() if b"account" in text)
+        keys = (block.key for document in documents for block in document.blocks)
+        return {key[1] for key in keys if key and key[0] == "account"}
+
+    newer = accounts(now) - accounts(after)
+    return any(account.startswith(f"{name}:") for account in newer for name in names)
+
+
 def undo(
     before: Snapshot,
     after: Snapshot,

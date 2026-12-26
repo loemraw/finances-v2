@@ -25,11 +25,11 @@ from .overview import (
     NO_ACCOUNT,
     UNEXPLAINED,
     Identity,
+    Overview,
+    foresee,
     identities,
     is_owned,
     main_asset,
-    read_book,
-    read_overview,
     titled,
 )
 
@@ -49,7 +49,8 @@ def choose_main_asset(books: Books, body: MainAssetIn) -> BookOut:
         draft.declare_asset(symbol, decimals=_MONEY_DECIMALS)
         name = {"name": _checked(body.name, "The name", in_tag=True)} if body.name else {}
         draft.tag_asset(symbol, {"main": "", **name})
-    return read_book(books)
+        answer = foresee(draft, lambda overview: overview.book)
+    return answer()
 
 
 def create_account(books: Books, body: AccountCreateIn) -> AccountOut:
@@ -75,7 +76,8 @@ def create_account(books: Books, body: AccountCreateIn) -> AccountOut:
                 raise _renamed(account_id)
 
         draft.confirm(["accounts", "--declared"], judge=judge)
-    return read_overview(books).account(account_id)
+        answer = foresee(draft, lambda overview: overview.account(account_id))
+    return answer()
 
 
 def change_account(books: Books, account_id: str, body: AccountUpdateIn) -> AccountOut:
@@ -127,7 +129,8 @@ def change_account(books: Books, account_id: str, body: AccountUpdateIn) -> Acco
                 f"An account above {account.title} says this for all under it. Change it there."
             )
         draft.message = _describe_change(account, changed)
-    return read_overview(books).account(new_id)
+        answer = foresee(draft, lambda overview: overview.account(new_id))
+    return answer()
 
 
 def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> HoldingUpdateOut:
@@ -183,14 +186,17 @@ def record_update(books: Books, account_id: str, body: HoldingUpdateIn) -> Holdi
             if worth:
                 draft.message += f", at {worth} each"
 
-    overview = read_overview(books)
-    updated = overview.account(account_id)
-    day = str(body.date)
-    moved_later = held is not None and overview.last_moved.get((account_id, asset), "") > day
-    priced_later = price is not None and any(
-        known.symbol == asset and (known.price_date or "") > day for known in overview.book.assets
-    )
-    return HoldingUpdateOut(account=updated, newer=moved_later or priced_later)
+        def describe(overview: Overview) -> HoldingUpdateOut:
+            day = str(body.date)
+            moved = held is not None and overview.last_moved.get((account_id, asset), "") > day
+            priced = price is not None and any(
+                known.symbol == asset and (known.price_date or "") > day
+                for known in overview.book.assets
+            )
+            return HoldingUpdateOut(account=overview.account(account_id), newer=moved or priced)
+
+        answer = foresee(draft, describe)
+    return answer()
 
 
 @dataclass(frozen=True)

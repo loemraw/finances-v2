@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from sys import getsizeof
 from threading import Lock
@@ -16,6 +16,7 @@ from ..services.errors import (
     ConflictError,
     DomainValidationError,
     NotFoundError,
+    ServiceUnavailableError,
 )
 from .accept import Accepted, Workspace, accept
 from .draft import Draft, find_entry
@@ -25,7 +26,7 @@ from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
 from .records import Change, Entry, Snapshot
 from .store import Store
-from .undo import added_declarations, standings, undo
+from .undo import added_declarations, has_newer_account_under, standings, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -39,6 +40,12 @@ _PROCESSES = 4
 # In bytes. A list of every transaction can take 2 kB for each.
 _MOST_KEPT = 16 * 2**20
 _MOST_KEPT_OF_ONE = 2 * 2**20
+
+# The old name would come back for what was there before, and the rest would stay behind.
+_SPLIT = (
+    "The account was used again under its new name, so this can't be undone any more. "
+    "Change the name or the bank back on the account's page instead."
+)
 
 type _Question = tuple[str | tuple[str, ...], ...]
 
@@ -218,11 +225,17 @@ class Books:
                 workspace = Workspace(scratch, self._hledger)
                 try:
                     added = added_declarations(before, after)
+                    # Where accounts lost their declaration, those that got one have a new name.
+                    renamed = _accounts(added_declarations(after, before))
+                    names = _accounts(added) if renamed else set()
+                    if names and has_newer_account_under(names, after, start.files):
+                        raise ConflictError(_SPLIT)
                     if added and start.files != after:
                         # What a later change uses as well has to stay declared.
                         workspace.show(files)
                         if keep := added & workspace.undeclared():
-                            _refuse_to_split(added_declarations(after, before), keep)
+                            if names and _accounts(keep):
+                                raise ConflictError(_SPLIT)
                             files = undo(before, after, start.files, start.documents, keep)
                     result = accept(files, workspace, start)
                 except DomainValidationError as exc:
@@ -232,7 +245,11 @@ class Books:
             message = f"{'Redo' if standing.takes_back else 'Undo'}: {original.message}"
             undone = self._store.apply(start.files, result.files, message, undoes=commit.id)
             self._remember(_Seen(result.files, result, ""))
-            return self._changes([undone])[0]
+            try:
+                return self._changes([undone])[0]
+            except ServiceUnavailableError:
+                # It's undone all the same, so this mustn't look as if it weren't.
+                return Change(undone, datetime.now(UTC), message, "")
 
     # Changes made by hand
 
@@ -353,13 +370,5 @@ class Books:
         return [Change(c.id, c.at, c.message, diffs[c.id]) for c in commits]
 
 
-def _refuse_to_split(gone: Set[tuple[str, ...]], keep: Set[tuple[str, ...]]) -> None:
-    """Refuse to undo a new name that something newer uses.
-
-    The old name would come back for what was there before, and the rest would stay behind.
-    """
-    if all(any(kind == "account" for kind, *_ in keys) for keys in (gone, keep)):
-        raise ConflictError(
-            "The account was used again under its new name, so this can't be undone any more. "
-            "Change the name or the bank back on the account's page instead."
-        )
+def _accounts(declarations: Set[tuple[str, ...]]) -> set[str]:
+    return {name for kind, name in declarations if kind == "account"}

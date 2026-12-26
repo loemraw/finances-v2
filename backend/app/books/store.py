@@ -135,7 +135,9 @@ class Store:
     @contextmanager
     def scratch(self) -> Iterator[Path]:
         """A folder for work in progress. A later write cleans up after a killed process."""
-        with tempfile.TemporaryDirectory(dir=self._private, prefix=_SCRATCH_PREFIX) as name:
+        with tempfile.TemporaryDirectory(
+            dir=self._private, prefix=_SCRATCH_PREFIX, ignore_cleanup_errors=True
+        ) as name:
             yield Path(name)
 
     def apply(
@@ -164,9 +166,13 @@ class Store:
                     self._replace_files(after, before, scratch)
                     self._clear_pending()
                     raise
-                self._clear_pending()
+                # The change counts by now, so from here on nothing may fail. A `pending` that
+                # stays is cleared by whoever comes next.
                 self.head = commit
-        self.git.tidy()
+                with suppress(OSError):
+                    self._clear_pending()
+        with suppress(GitError, OSError):
+            self.git.tidy()
         return commit
 
     def _ensure_repository(self) -> None:
