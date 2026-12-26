@@ -103,6 +103,30 @@ def test_changes_and_balances_newest_first(app: App, books: Folder) -> None:
     ]
 
 
+def test_the_same_quantity_recorded_again_is_listed_again(
+    app: App, books: Folder
+) -> None:
+    books.fill(accounts=ACCOUNTS)
+    days = [books.day(-5), books.day(-3), books.day(-3), books.day()]
+    for day in days:
+        app.update(CHECKING, asset="USD", quantity="250.75", date=day)
+
+    entries = app.register(CHECKING, "USD")["entries"]
+
+    amount = Decimal("250.75")
+    assert [
+        (e["date"], number(e["change"]), number(e["balance"])) for e in entries
+    ] == [
+        (days[3], 0, amount),
+        (days[2], 0, amount),
+        (days[1], 0, amount),
+        (days[0], amount, amount),
+    ]
+    assert all(entry["is_update"] for entry in entries)
+    assert len({entry["id"] for entry in entries}) == len(entries)
+    assert app.register(CHECKING, "VTI")["entries"] == []
+
+
 def test_an_asset_that_another_name_contains(app: App, books: Folder) -> None:
     """Symbols are names, not patterns to search for."""
     books.fill(
