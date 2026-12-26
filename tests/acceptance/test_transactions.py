@@ -595,3 +595,85 @@ def test_text_that_means_something_to_hledger(app: App, books: Folder) -> None:
         before = after
         assert books.balance(CARD) == {}
         books.check()
+
+
+def test_exchanges_through_equity(app: App, books: Folder) -> None:
+    """hledger leaves the two parts in equity out of reports about what something cost."""
+    equity = "Equity:Conversion"
+    pounds = f"{equity}:GBP"
+    books.fill(
+        accounts=f"{ACCOUNTS}commodity 1,000.00 GBP\naccount {equity}\naccount {pounds}\n",
+        entries=f"""\
+2024-11-04 With a cost
+    {equity}  -50 EUR
+    {equity}  59 USD
+    {WALLET}  50 EUR @@ 59 USD
+    {CHECKING}  -59 USD
+
+2024-11-05 Lunch in Lisbon
+    {FOOD}  10 EUR @@ 11.50 USD
+    {CARD}
+
+2024-11-06 Without a cost
+    {WALLET}  50 EUR
+    {equity}  -50 EUR
+    {equity}  60 USD
+    {CHECKING}  -60 USD
+
+2024-11-07 Several
+    {WALLET}  20 EUR
+    {equity}  -20 EUR
+    {equity}  24 USD
+    {CHECKING}  -24 USD
+    {FOOD}  3 EUR @@ 3.60 USD
+    {CARD}  -3.60 USD
+    {CHECKING}  -13 USD
+    {pounds}  13 USD
+    {pounds}  -10 GBP
+    {WALLET}  10 GBP  ; for the trip
+
+2024-11-08 Groceries
+    {GROCERIES}  5 USD
+    {CARD}
+""",
+    )
+
+    listed = app.transactions()["transactions"]
+    assert {t["payee"]: parts(t) for t in listed} == {
+        "Groceries": [part(GROCERIES, "5"), part(CARD, "-5")],
+        "Several": [
+            part(WALLET, "20", "EUR"),
+            part(equity, "-20", "EUR"),
+            part(equity, "24"),
+            part(CHECKING, "-24"),
+            (FOOD, "EUR", Decimal(3), ("USD", Decimal("3.60")), None),
+            part(CARD, "-3.60"),
+            part(CHECKING, "-13"),
+            part(pounds, "13"),
+            part(pounds, "-10", "GBP"),
+            part(WALLET, "10", "GBP", note="for the trip"),
+        ],
+        "Without a cost": [
+            part(WALLET, "50", "EUR"),
+            part(equity, "-50", "EUR"),
+            part(equity, "60"),
+            part(CHECKING, "-60"),
+        ],
+        "Lunch in Lisbon": [
+            (FOOD, "EUR", Decimal(10), ("USD", Decimal("11.50")), None),
+            part(CARD, "-11.50"),
+        ],
+        "With a cost": [
+            part(equity, "-50", "EUR"),
+            part(equity, "59"),
+            (WALLET, "EUR", Decimal(50), ("USD", Decimal(59)), None),
+            part(CHECKING, "-59"),
+        ],
+    }
+    assert [amounts(t["change"]) for t in listed] == [
+        {"USD": Decimal(-5)},
+        {"EUR": Decimal(20), "GBP": Decimal(10), "USD": Decimal("-40.60")},
+        {"EUR": Decimal(50), "USD": Decimal(-60)},
+        {"USD": Decimal("-11.50")},
+        {"EUR": Decimal(50), "USD": Decimal(-59)},
+    ]
