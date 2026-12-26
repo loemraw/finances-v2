@@ -18,6 +18,7 @@ from .hledger import (
 )
 from .journal import id_in_comment, posted_accounts
 from .names import asset_name
+from .reading import ReadText, UnreadableError
 from .records import Change, Entry
 
 __all__ = [
@@ -27,6 +28,8 @@ __all__ = [
     "Draft",
     "Entry",
     "Names",
+    "ReadText",
+    "UnreadableError",
     "amounts_of",
     "asset_name",
     "exact_account",

@@ -12,13 +12,24 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import islice
 
-from ..books import Books, exact_name, exactly, id_in_comment, table, without_lot
+from ..books import (
+    Books,
+    UnreadableError,
+    exact_name,
+    exactly,
+    id_in_comment,
+    table,
+    without_lot,
+)
 from ..money import plain
 from ..schemas import (
     AmountOut,
     CategoriesOut,
     CategoryOut,
     PostingOut,
+    ReadingOut,
+    ReadPartOut,
+    ReadProblemOut,
     Review,
     TransactionKind,
     TransactionOut,
@@ -257,6 +268,28 @@ def _posting(row: _Row, cost: _Row) -> PostingOut:
 
 def _amount(asset: str, number: str) -> AmountOut:
     return AmountOut(asset=asset, quantity=plain(Decimal(number)))
+
+
+def read_unsaved(books: Books, text: str) -> ReadingOut:
+    """How hledger reads the text of a transaction that someone is still writing."""
+    try:
+        read = books.read_text(text)
+    except UnreadableError as exc:
+        problem = ReadProblemOut(message=str(exc), line=exc.line)
+        return ReadingOut(review=None, parts=[], problem=problem)
+    parts = [
+        ReadPartOut(
+            line=posting.line,
+            account=posting.account,
+            amounts=[
+                AmountOut(asset=asset, quantity=plain(number)) for asset, number in posting.amounts
+            ],
+            is_rest=posting.is_rest,
+            is_new=posting.is_new,
+        )
+        for posting in read.postings
+    ]
+    return ReadingOut(review=_REVIEWS.get(read.mark), parts=parts, problem=None)
 
 
 def read_categories(books: Books) -> CategoriesOut:

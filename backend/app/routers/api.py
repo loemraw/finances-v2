@@ -15,12 +15,14 @@ from ..schemas import (
     CategoriesOut,
     EntryDeleteIn,
     EntryOut,
+    EntryReadIn,
     EntryUpdateIn,
     HealthOut,
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
     MainAssetIn,
+    ReadingOut,
     RegisterOut,
     ReviewAllIn,
     TransactionCreateIn,
@@ -122,6 +124,12 @@ def change_transaction(
 @router.get("/categories", tags=["transactions"])
 def list_categories(books: OpenBooks) -> CategoriesOut:
     return transactions.read_categories(books)
+
+
+@router.post("/entries/read", tags=["entries"])
+def read_unsaved_entry(books: OpenBooks, body: EntryReadIn) -> ReadingOut:
+    """How hledger reads a text that isn't saved. This changes nothing."""
+    return transactions.read_unsaved(books, body.text)
 
 
 @router.get("/entries/{entry_id}", tags=["entries"])

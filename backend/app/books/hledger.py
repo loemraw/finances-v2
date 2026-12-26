@@ -157,10 +157,8 @@ class Hledger:
                 for amount in posting["pamount"]:
                     if not amount["acommodity"] and (number := quantity(amount)):
                         [found] = _transactions([entry], folder)
-                        raise DomainValidationError(
-                            f"{found.file}:{found.line}: {posting['paccount']} has {number:f} of "
-                            "something without a name. Add what it is, such as USD."
-                        )
+                        what = nameless(posting["paccount"], number)
+                        raise DomainValidationError(f"{found.file}:{found.line}: {what}")
 
     def undeclared(self, folder: Path) -> set[tuple[str, ...]]:
         """The accounts and assets that are used without a declaration, as in `Block.key`.
@@ -226,6 +224,10 @@ def _transactions(listed: list[dict[str, Any]], folder: Path) -> list[Transactio
 
 def _names(outputs: list[str]) -> Names:
     return Names(*([line for line in output.splitlines() if line.strip()] for output in outputs))
+
+
+def nameless(account: str, number: Decimal) -> str:
+    return f"{account} has {number:f} of something without a name. Add what it is, such as USD."
 
 
 def without_folder(message: str, folder: Path) -> str:

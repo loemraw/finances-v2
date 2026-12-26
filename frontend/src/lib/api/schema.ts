@@ -125,6 +125,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/entries/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Unsaved Entry
+         * @description How hledger reads a text that isn't saved. This changes nothing.
+         */
+        post: operations["read_unsaved_entry_api_entries_read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries/{entry_id}": {
         parameters: {
             query?: never;
@@ -418,6 +438,11 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** EntryReadIn */
+        EntryReadIn: {
+            /** Text */
+            text: string;
+        };
         /** EntryUpdateIn */
         EntryUpdateIn: {
             /** Expected */
@@ -510,6 +535,45 @@ export interface components {
             cost: components["schemas"]["AmountOut"] | null;
             /** Note */
             note: string | null;
+        };
+        /**
+         * ReadPartOut
+         * @description One posting. `line` is where it is in the text, from 1.
+         *
+         *     What a sale gained isn't always written, and then hledger adds a part for it. That one has the
+         *     transaction's own line.
+         */
+        ReadPartOut: {
+            /** Account */
+            account: string;
+            /** Amounts */
+            amounts: components["schemas"]["AmountOut"][];
+            /** Is New */
+            is_new: boolean;
+            /** Is Rest */
+            is_rest: boolean;
+            /** Line */
+            line: number;
+        };
+        /**
+         * ReadProblemOut
+         * @description hledger's own message. `line` is null if it's about the whole transaction.
+         */
+        ReadProblemOut: {
+            /** Line */
+            line: number | null;
+            /** Message */
+            message: string;
+        };
+        /**
+         * ReadingOut
+         * @description How hledger reads a text that isn't saved yet. With a `problem` there are no parts.
+         */
+        ReadingOut: {
+            /** Parts */
+            parts: components["schemas"]["ReadPartOut"][];
+            problem: components["schemas"]["ReadProblemOut"] | null;
+            review: components["schemas"]["Review"] | null;
         };
         /** RegisterEntryOut */
         RegisterEntryOut: {
@@ -923,6 +987,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CategoriesOut"];
+                };
+            };
+        };
+    };
+    read_unsaved_entry_api_entries_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntryReadIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

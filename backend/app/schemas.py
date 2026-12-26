@@ -299,6 +299,39 @@ class EntryUpdateIn(_Input):
     text: str
 
 
+class EntryReadIn(_Input):
+    text: str
+
+
+class ReadPartOut(BaseModel):
+    """One posting. `line` is where it is in the text, from 1.
+
+    What a sale gained isn't always written, and then hledger adds a part for it. That one has the
+    transaction's own line.
+    """
+
+    line: int
+    account: str
+    amounts: list[AmountOut]
+    is_rest: bool
+    is_new: bool
+
+
+class ReadProblemOut(BaseModel):
+    """hledger's own message. `line` is null if it's about the whole transaction."""
+
+    message: str
+    line: int | None
+
+
+class ReadingOut(BaseModel):
+    """How hledger reads a text that isn't saved yet. With a `problem` there are no parts."""
+
+    review: Review | None
+    parts: list[ReadPartOut]
+    problem: ReadProblemOut | None
+
+
 class CategoryOut(BaseModel):
     """`used` counts the parts of transactions in it."""
 

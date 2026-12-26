@@ -179,6 +179,12 @@ def posted_accounts(text: str) -> list[str]:
     return [_in_brackets(match[2])[1] for match in found if match]
 
 
+def posting_lines(text: str) -> list[int]:
+    """The line of each posting, from 1."""
+    lines = enumerate(text.split("\n"), 1)
+    return [number for number, line in lines if line[:1].isspace() and _POSTED_RE.match(line)]
+
+
 def without_given_id(text: str) -> str:
     """Undoes `with_id` for a transaction that had no id, apart from spaces at the line's end."""
     header, *rest = text.split("\n")

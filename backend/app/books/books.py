@@ -24,6 +24,7 @@ from .git import Commit
 from .hledger import MAIN, Hledger, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
+from .reading import ReadText, read_text
 from .records import Change, Entry, Snapshot
 from .store import Store
 from .undo import added_declarations, has_newer_account_under, standings, undo
@@ -156,6 +157,15 @@ class Books:
         return list(
             self._answer((*map(tuple, commands), also), lambda: self._run_some(commands, also))
         )
+
+    def read_text(self, text: str) -> ReadText:
+        """What the transaction in a text would be if it were saved, without saving it.
+
+        Raises `UnreadableError` if hledger refuses it. This doesn't wait for a write that's going
+        on, apart from the moment in which that one replaces the files.
+        """
+        documents, assets = self._documents(), self.names().assets
+        return read_text(text, documents=documents, assets=assets, hledger=self._hledger)
 
     def names(self) -> Names:
         """The names of the accounts and assets. The last check has listed them already."""
