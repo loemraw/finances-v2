@@ -12,6 +12,7 @@
 		type Transaction
 	} from './data';
 	import Reason from './Reason.svelte';
+	import { tellFailure } from './unsaved.svelte';
 
 	interface Props {
 		transaction: Transaction;
@@ -64,7 +65,11 @@
 	}
 
 	/** Save or delete, going by the text that was shown. */
-	async function run(doing: 'saving' | 'deleting', request: (expected: string) => Promise<void>) {
+	async function run(
+		doing: 'saving' | 'deleting',
+		failed: string,
+		request: (expected: string) => Promise<void>
+	) {
 		if (busy || entry === null) {
 			return;
 		}
@@ -75,15 +80,15 @@
 			try {
 				await request(expected);
 			} catch (err) {
-				await explain(err);
+				await explain(err, failed);
 			}
 		});
 		busy = null;
 	}
 
-	async function explain(err: unknown) {
+	async function explain(err: unknown, what: string) {
 		const { reason, isStale } = readFailure(err);
-		problem = reason;
+		tellFailure(isGone, { what, reason }, (text) => (problem = text));
 		if (isStale) {
 			try {
 				entry = await loadEntry(transaction.id);
@@ -99,7 +104,7 @@
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
 		const typed = text;
-		await run('saving', async (expected) => {
+		await run('saving', `${title} wasn't saved`, async (expected) => {
 			await unwrap(
 				api.PUT('/api/entries/{entry_id}', {
 					params: { path: { entry_id: transaction.id } },
@@ -114,7 +119,7 @@
 	}
 
 	async function remove() {
-		await run('deleting', async (expected) => {
+		await run('deleting', `${title} wasn't deleted`, async (expected) => {
 			await unwrap(
 				api.DELETE('/api/entries/{entry_id}', {
 					params: { path: { entry_id: transaction.id } },

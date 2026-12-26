@@ -13,6 +13,7 @@
 	} from './data';
 	import { refreshAfter, show } from './shown';
 	import TransactionRow from './TransactionRow.svelte';
+	import { tellFailure } from './unsaved.svelte';
 
 	interface Props {
 		/** What the page shows first. It refreshes itself after a save. */
@@ -121,7 +122,8 @@
 			await unwrap(api.POST('/api/transactions/review', { body: { q, count } }));
 			await finish(`Marked ${count} as reviewed.`);
 		} catch (err) {
-			markError = reasonFor(err);
+			const what = `What “${q}” finds wasn't marked as reviewed`;
+			tellFailure(isGone, { what, reason: reasonFor(err) }, (text) => (markError = text));
 			// There may be others now, and the number on the button should be right.
 			await refreshAfter('Nothing was marked.');
 		}

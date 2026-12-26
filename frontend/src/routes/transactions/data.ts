@@ -137,7 +137,7 @@ export function groupCategories(names: Names): SelectGroup[] {
 }
 
 /** "Whole Foods, Dec 1", which tells rows apart. */
-export function titleOf({ payee, date }: Transaction): string {
+export function titleOf({ payee, date }: Pick<Transaction, 'payee' | 'date'>): string {
 	return `${payee || 'No payee'}, ${formatRecentDate(date)}`;
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import { api, unwrap, type Schemas } from '$lib/api/client';
 	import { formatDate } from '$lib/format';
 	import { Button, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
@@ -19,6 +19,7 @@
 	import NewCategoryForm from './NewCategoryForm.svelte';
 	import Reason from './Reason.svelte';
 	import TransactionDetails from './TransactionDetails.svelte';
+	import { tellFailure } from './unsaved.svelte';
 
 	interface Props {
 		transaction: Transaction;
@@ -66,6 +67,11 @@
 	let saving = $state(false);
 	let error = $state<string | null>(null);
 	let row: HTMLTableRowElement | undefined = $state();
+	/** The save that's running or was last. */
+	let running: Promise<void> = Promise.resolve();
+	/** A category is being saved, or waits for another save of this row. */
+	let isChoosing = false;
+	let isGone = false;
 
 	/** Count a save, so that nothing starts that would get in its way. */
 	async function track(save: () => Promise<void>): Promise<void> {
@@ -77,15 +83,16 @@
 		}
 	}
 
-	/** Whether it worked. If it didn't, the row says why. */
+	/** Whether it worked. If it didn't, the row says why, or what wasn't saved if it's gone. */
 	async function change(
 		body: Omit<Schemas['TransactionUpdateIn'], 'expected'>,
-		saved: string
+		saved: string,
+		describeFailure: () => string
 	): Promise<boolean> {
 		error = null;
 		saving = true;
 		let isSaved = false;
-		await track(async () => {
+		running = track(async () => {
 			try {
 				const { text } = await loadEntry(id);
 				await unwrap(
@@ -100,11 +107,12 @@
 				if (isStale) {
 					await onsaved('Nothing was saved.');
 				}
-				error = reason;
+				tellFailure(isGone, { what: describeFailure(), reason }, (text) => (error = text));
 				return;
 			}
 			await onsaved(saved, body.new_category != null);
 		});
+		await running;
 		saving = false;
 		return isSaved;
 	}
@@ -115,16 +123,20 @@
 			return;
 		}
 		chosen = value;
-		if (saving) {
-			// The save that's running goes on with this one.
+		if (isChoosing) {
+			// The one that's being saved goes on with this one.
 			return;
 		}
+		isChoosing = true;
+		await running;
 		let wanted: string | null = null;
 		while (chosen !== null && chosen !== wanted) {
 			wanted = chosen;
 			const isSaved = await change(
 				{ category: wanted, review: 'reviewed' },
-				`${title} is in ${nameOf(wanted, names)} now.`
+				`${title} is in ${nameOf(wanted, names)} now.`,
+				// What was chosen last, which may be after this save started.
+				() => `${title} wasn't changed to ${nameOf(chosen ?? value, names)}`
 			);
 			if (!isSaved) {
 				break;
@@ -132,11 +144,13 @@
 		}
 		// From here on the picker shows what's in the books.
 		chosen = null;
+		isChoosing = false;
 	}
 
 	async function addCategory(name: string): Promise<void> {
 		const saved = `${title} is in ${nameOf(name, names)} now.`;
-		if (await change({ new_category: name, review: 'reviewed' }, saved)) {
+		const failed = `${title} wasn't changed to ${nameOf(name, names)}`;
+		if (await change({ new_category: name, review: 'reviewed' }, saved, () => failed)) {
 			await stopNaming();
 		}
 	}
@@ -149,7 +163,8 @@
 
 	async function markReviewed() {
 		if (!saving) {
-			await change({ review: 'reviewed' }, `${title} is marked as reviewed.`);
+			const failed = `${title} wasn't marked as reviewed`;
+			await change({ review: 'reviewed' }, `${title} is marked as reviewed.`, () => failed);
 		}
 	}
 
@@ -162,6 +177,10 @@
 		await tick();
 		row?.querySelector<HTMLElement>(selector)?.focus();
 	}
+
+	onDestroy(() => {
+		isGone = true;
+	});
 
 	const uid = $props.id();
 	const amounts = $derived(describeChange(transaction));

@@ -1532,6 +1532,13 @@
 		border: var(--border-thin) solid var(--color-ink);
 	}
 
+	/* It can come at any time, so it stays in view wherever the page is scrolled to. */
+	.ui-unsaved {
+		position: sticky;
+		z-index: 2;
+		top: var(--space-2);
+	}
+
 	/* A bank or account can have a name of two letters. */
 	.ui-page-back a {
 		min-width: var(--layout-touch-min);

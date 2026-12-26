@@ -9,6 +9,7 @@
 	import { HELP_ADDRESS, lastAccountNames, loadAccountNames } from './data';
 	import Reason from './Reason.svelte';
 	import TransactionList from './TransactionList.svelte';
+	import UnsavedNotice from './UnsavedNotice.svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -102,6 +103,8 @@
 	{/if}
 	<a class="ui-inline-link" href={HELP_ADDRESS} target="_blank" rel="noreferrer">Search help</a>
 </form>
+
+<UnsavedNotice />
 
 {#if data.state === 'ready'}
 	{#if isNamed}

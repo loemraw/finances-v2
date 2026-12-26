@@ -5,8 +5,10 @@
 	import { goOn } from '$lib/moves';
 	import { Button, focusFirstInvalid, Notice, SavingNote, SelectField, TextField } from '$lib/ui';
 	import type { Account } from '../../accounts/data';
-	import { groupCategories, nameOf, type Names } from '../data';
+	import { groupCategories, nameOf, titleOf, type Names } from '../data';
 	import Reason from '../Reason.svelte';
+	import { refreshAfter } from '../shown';
+	import { tellFailure } from '../unsaved.svelte';
 
 	interface Props {
 		/** What amounts are in. */
@@ -92,6 +94,7 @@
 		}
 		saving = true;
 		error = null;
+		const title = titleOf({ payee: payee.trim(), date });
 		try {
 			await unwrap(
 				api.POST('/api/transactions', {
@@ -106,10 +109,13 @@
 				})
 			);
 		} catch (err) {
-			error = reasonFor(err);
+			const failure = { what: `${title} wasn't added`, reason: reasonFor(err) };
+			tellFailure(isGone, failure, (text) => (error = text));
 			saving = false;
 			return;
 		}
+		// For someone who has gone to the list already.
+		void refreshAfter(`${title} is added.`);
 		// Still saving until the next page opens, so another click cannot add it again.
 		if (!isGone) {
 			await goOn('/transactions');
