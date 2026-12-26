@@ -37,7 +37,7 @@ function addAccounts(): { brokerage: StoredAccount; roth: StoredAccount } {
 		]),
 		roth: backend.addAccount({ name: 'Roth', bank: 'Fidelity' }, [
 			[etf, [DEC_15, '7', 'Rollover']],
-			[dollar, [DEC_15, '12.5', 'Dividend']]
+			[dollar, [DEC_15, '12.25', 'Dividend']]
 		])
 	};
 }
@@ -53,7 +53,7 @@ const PAGES: { page: string; path: (account: StoredAccount) => string; shows: ()
 		shows: () => {
 			heading('Accounts');
 			expectAmount(textOf(rowOf(table('Accounts'), 'Brokerage')), '$14,270.25');
-			expectAmount(textOf(document.body), '$16,347.75'); // net worth
+			expectAmount(textOf(document.body), '$16,347.50'); // net worth
 		}
 	},
 	{
@@ -62,7 +62,7 @@ const PAGES: { page: string; path: (account: StoredAccount) => string; shows: ()
 		shows: () => {
 			heading('Accounts');
 			expect(table('Assets')).toHaveTextContent(/Brokerage.*Roth|Roth.*Brokerage/);
-			expectAmount(textOf(document.body), '$16,347.75'); // net worth
+			expectAmount(textOf(document.body), '$16,347.50'); // net worth
 		}
 	},
 	{
@@ -309,7 +309,7 @@ describe('going from one account to another', () => {
 		expect(statusText().trim()).toBe('');
 		expect(screen.queryByRole('button', { name: /Try again|Keep entry|Delete entry$/ })).toBeNull();
 		expectAmount(textOf(rowOf(table('Holdings'), 'VTI')), '7');
-		expectAmount(textOf(rowOf(table('Holdings'), 'USD')), '12.5');
+		expectAmount(textOf(rowOf(table('Holdings'), 'USD')), '12.25');
 		expect(table('History')).toHaveTextContent(/Rollover|Dividend/);
 		const theirs = /Brokerage|Vanguard|42\.1|40\.5|1,850\.75|First buy|Second buy|Statement|1234/;
 		expect(textOf(document.body)).not.toMatch(theirs);

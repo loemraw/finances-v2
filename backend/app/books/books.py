@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from sys import getsizeof
@@ -25,7 +25,7 @@ from .journal import ACCOUNTS, Document, declared, decode
 from .names import account_name
 from .records import Change, Entry, Snapshot
 from .store import Store
-from .undo import added_declarations, undo
+from .undo import added_declarations, standings, undo
 
 _MAIN_TEXT = b"""\
 include accounts.journal
@@ -173,9 +173,12 @@ class Books:
     def history(self, *, limit: int = 50, before: str | None = None) -> list[Change]:
         """The changes, newest first. `before` is the last change of the previous page."""
         self._notice_changes(also_commits=True)
-        ids = self._store.git.history()
+        history = self._store.git.history()
+        ids = list(history)
         start = 0 if before is None else self._position(ids, before) + 1
-        return self._changes(ids[start : start + max(limit, 0)])
+        standing = standings(history)
+        changes = self._changes(ids[start : start + max(limit, 0)])
+        return [replace(change, undone=standing[change.id].undone) for change in changes]
 
     # Writing
 
@@ -195,16 +198,20 @@ class Books:
                     self._remember(_Seen(result.files, result, ""))
 
     def undo(self, change_id: str) -> Change:
-        """Put back what one change touched, as a new change."""
+        """Put back what one change touched, as a new change. Undoing that one redoes it."""
         with self._store.writing():
             start = self._accepted()
             git = self._store.git
-            ids = git.history()
-            [commit] = git.commits([ids[self._position(ids, change_id)]])
+            history = git.history()
+            self._position(list(history), change_id)
+            standing = standings(history)[change_id]
+            [commit, original] = git.commits([change_id, standing.original])
             if commit.parent is None:
                 raise ConflictError(
                     "The first change is where the books begin. It can't be undone."
                 )
+            if standing.undone:
+                raise ConflictError("This change is undone already.")
             before, after = git.files(commit.parent), git.files(commit.id)
             files = undo(before, after, start.files, start.documents)
             with self._store.scratch() as scratch:
@@ -215,13 +222,15 @@ class Books:
                         # What a later change uses as well has to stay declared.
                         workspace.show(files)
                         if keep := added & workspace.undeclared():
+                            _refuse_to_split(added_declarations(after, before), keep)
                             files = undo(before, after, start.files, start.documents, keep)
                     result = accept(files, workspace, start)
                 except DomainValidationError as exc:
                     raise ConflictError(
-                        f"The books wouldn't be right any more without this change: {exc}"
+                        f"The books wouldn't be right any more without this change:\n{exc}"
                     ) from exc
-            undone = self._store.apply(start.files, result.files, f"Undo: {commit.message}")
+            message = f"{'Redo' if standing.takes_back else 'Undo'}: {original.message}"
+            undone = self._store.apply(start.files, result.files, message, undoes=commit.id)
             self._remember(_Seen(result.files, result, ""))
             return self._changes([undone])[0]
 
@@ -262,7 +271,7 @@ class Books:
         recorded = store.git.files(store.head) if store.head else files
         seen = self._seen
         if seen is None or seen.files != files:
-            seen = self._look_at(files)
+            seen = self._look_at(files, recorded)
         if seen.accepted and seen.accepted.files != recorded:
             by_hand = files != recorded
             message = "Changed by hand" if by_hand else "Added missing ids"
@@ -275,10 +284,11 @@ class Books:
         self._seen = seen
         self._last_accepted = seen.accepted or self._last_accepted
 
-    def _look_at(self, files: Snapshot) -> _Seen:
+    def _look_at(self, files: Snapshot, recorded: Snapshot) -> _Seen:
         with self._store.scratch() as scratch:
             try:
-                accepted = accept(files, Workspace(scratch, self._hledger), self._last_accepted)
+                workspace = Workspace(scratch, self._hledger)
+                accepted = accept(files, workspace, self._last_accepted, recorded)
                 return _Seen(files, accepted, "")
             except DomainValidationError as exc:
                 return _Seen(files, None, str(exc))
@@ -341,3 +351,15 @@ class Books:
         commits: list[Commit] = self._store.git.commits(ids)
         diffs = self._store.git.diffs(commits)
         return [Change(c.id, c.at, c.message, diffs[c.id]) for c in commits]
+
+
+def _refuse_to_split(gone: Set[tuple[str, ...]], keep: Set[tuple[str, ...]]) -> None:
+    """Refuse to undo a new name that something newer uses.
+
+    The old name would come back for what was there before, and the rest would stay behind.
+    """
+    if all(any(kind == "account" for kind, *_ in keys) for keys in (gone, keep)):
+        raise ConflictError(
+            "The account was used again under its new name, so this can't be undone any more. "
+            "Change the name or the bank back on the account's page instead."
+        )

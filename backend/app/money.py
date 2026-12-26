@@ -107,3 +107,11 @@ def plain(number: Decimal) -> str:
     if "." in text:
         text = text.rstrip("0").removesuffix(".")
     return "0" if number == 0 else text
+
+
+def grouped(number: Decimal, decimals: int) -> str:
+    """For people: with commas between the thousands, and at least so many decimals."""
+    whole, _, fraction = plain(number).partition(".")
+    fraction = fraction.ljust(decimals, "0")
+    sign = "-" if whole.startswith("-") else ""
+    return f"{sign}{int(whole.lstrip('-')):,}" + (f".{fraction}" if fraction else "")

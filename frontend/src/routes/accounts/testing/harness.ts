@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
@@ -312,6 +313,38 @@ export async function findAlert(words: string): Promise<void> {
 	});
 }
 
+/** What the app's stylesheets say about white space. From the disk: Vitest empties imported ones. */
+const WHITE_SPACE = ['patterns', 'custom'].flatMap((file) =>
+	[
+		...readFileSync(`src/lib/design/${file}.css`, 'utf8')
+			.replace(/\/\*[^]*?\*\//g, '')
+			.matchAll(/([^{};]+)\{[^{}]*\bwhite-space:\s*([\w-]+)[^{}]*\}/g)
+	].map(([, selector, value]) => ({ selector: selector!.trim(), value: value! }))
+);
+
+/** Whether text in an element is shown with the line breaks and spaces it has. */
+function keepsWhiteSpace(element: Element): boolean {
+	for (let at: Element | null = element; at; at = at.parentElement) {
+		const styled = WHITE_SPACE.filter(({ selector }) => at!.matches(selector)).at(-1)?.value;
+		const value = styled ?? (at.tagName === 'PRE' ? 'pre' : null);
+		if (value) return ['pre', 'pre-wrap', 'break-spaces'].includes(value);
+	}
+	return false;
+}
+
+/** That an alert says this with the same line breaks and spaces, and shows them. */
+export async function findAlertAsWritten(words: string): Promise<void> {
+	await waitFor(() => {
+		const saying = screen
+			.getAllByRole('alert')
+			.flatMap((alert) => [alert, ...alert.querySelectorAll('*')])
+			.filter((element) => element.textContent.includes(words));
+		expect(saying, 'alerts with every line break and space').not.toEqual([]);
+		// The last one is the innermost.
+		expect(keepsWhiteSpace(saying.at(-1)!), 'the white space is shown').toBe(true);
+	});
+}
+
 /** What the page says about a save that stayed on the page. */
 export function statusText(): string {
 	return screen
@@ -433,6 +466,13 @@ export async function pick(name: Label): Promise<void> {
 
 /** Whether a long list has a next page. */
 export const offersOlder = () => screen.queryByRole('button', { name: 'Show older' }) !== null;
+
+/** Asks for older ones as with a keyboard, which leaves the focus on the button. */
+export async function showOlderFromKeyboard(): Promise<void> {
+	const button = await screen.findByRole('button', { name: 'Show older' });
+	button.focus();
+	await press('Show older');
+}
 
 const OWE_HINT = 'Use a minus sign for money you owe.';
 

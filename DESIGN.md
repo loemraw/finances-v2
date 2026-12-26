@@ -19,6 +19,7 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 - **Mobile (`< 768px`):** Top bar collapses to brand + bordered `Menu` button opening a flat stacked drawer. All interactive touch targets stay `>= 44×44px` with zero horizontal overflow.
 - **Buttons and links:** Buttons are always boxed, and underlined text is always a link. There are no exceptions, not even for small actions such as "Delete".
 - **Tables:** Full columns on desktop. On mobile each row folds into two lines, with secondary columns under the name, instead of scrolling sideways (`data-fold` in `Table.svelte`).
+- **hledger's messages:** Never wrapped, because they mark places in the lines above. The block scrolls sideways by itself, also with the keyboard (`Reason.svelte`, used for every error).
 - **Skip link:** First focusable control jumps to `<main id="main-content">`, rendering as a full-width top focus bar above the header when focused. Programmatic `tabindex="-1"` landmark targets suppress click outlines.
 
 ## Theming & Customization Conventions

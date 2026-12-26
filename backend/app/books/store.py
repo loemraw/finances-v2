@@ -138,11 +138,13 @@ class Store:
         with tempfile.TemporaryDirectory(dir=self._private, prefix=_SCRATCH_PREFIX) as name:
             yield Path(name)
 
-    def apply(self, before: Snapshot, after: Snapshot, message: str) -> str:
+    def apply(
+        self, before: Snapshot, after: Snapshot, message: str, *, undoes: str | None = None
+    ) -> str:
         """Turn the files from `before` into `after`, as one new commit. Needs the write lock."""
         with _explained(), self.scratch() as scratch:
             head = self.head
-            commit = self.git.commit(head, after, message, scratch)
+            commit = self.git.commit(head, after, message, scratch, undoes=undoes)
             if head and self.git.files(head) == before:
                 start = head
             else:
@@ -235,7 +237,9 @@ class Store:
             if not self.git.is_ancestor(commit, of=head):
                 [details] = self.git.commits([commit])
                 files = self.git.files(commit)
-                commit = self.git.commit(head, files, details.message, scratch)
+                commit = self.git.commit(
+                    head, files, details.message, scratch, undoes=details.undoes
+                )
                 self._set_pending(start, commit, scratch)
                 self.git.advance(commit, head)
         # The commit counts by now, so nothing may fail any more. The next one fills the index too.

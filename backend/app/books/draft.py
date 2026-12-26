@@ -17,6 +17,7 @@ from .journal import (
     Document,
     declared,
     new_id,
+    shown_decimals,
     single_transaction,
     transaction_id,
     with_id,
@@ -151,6 +152,10 @@ class Draft:
     def assets(self) -> dict[str, dict[str, str]]:
         """The assets declared in accounts.journal, with their tags."""
         return declared(self._documents, "commodity")
+
+    def decimals(self) -> dict[str, int]:
+        """How many decimals accounts.journal shows of each asset."""
+        return shown_decimals(self._documents)
 
     def tag_account(self, name: str, tags: Mapping[str, str | None]) -> None:
         """Set or (with None) remove tags of an account. All else on its line stays."""

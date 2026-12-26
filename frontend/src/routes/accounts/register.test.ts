@@ -18,8 +18,10 @@ import {
 	press,
 	rowOf,
 	settle,
+	showOlderFromKeyboard,
 	statusText,
 	textOf,
+	textOutsideTables,
 	type
 } from './testing/harness';
 import type { Entry, StoredAccount } from './testing/fake-backend';
@@ -93,6 +95,68 @@ describe('what happened in an account', () => {
 		const words = textOf(rowOf(await historyTable(), 'Lunch'));
 		expectAmount(words, '−0.123456789012345678');
 		expectAmount(words, '1.376543210987654322');
+	});
+
+	it.each<{ symbol: string; entries: string[]; rows: [string, string][] }>([
+		{
+			symbol: 'USD',
+			entries: ['13.8', '3766.2', '-1.005'],
+			rows: [
+				['13.80', '13.80'],
+				['3,766.20', '3,780.00'],
+				['−1.005', '3,778.995'] // every digit, never rounded
+			]
+		},
+		{
+			symbol: 'JPY',
+			entries: ['500', '1500', '-0.5'],
+			rows: [
+				['500', '500'],
+				['1,500', '2,000'],
+				['−0.5', '1,999.5']
+			]
+		},
+		{
+			symbol: 'VTI', // three letters, but not a currency
+			entries: ['0.5', '309.5', '-1.25'],
+			rows: [
+				['0.5', '0.5'],
+				['309.5', '310'],
+				['−1.25', '308.75']
+			]
+		}
+	])('shows the usual decimals of a currency, and others as recorded: $symbol', async (example) => {
+		const { symbol, entries, rows } = example;
+		const dollar = backend.addDollar();
+		const asset = symbol === 'USD' ? dollar : backend.addAsset(symbol);
+		const account = backend.addAccount({ name: 'Everyday' }, [
+			[asset, ['2026-10-01', entries[0]!, 'First.']]
+		]);
+		backend.addTransaction(account, asset, [NOV_15, entries[1]!, 'Second.']);
+		backend.addTransaction(account, asset, [DEC_15, entries[2]!, 'Third.']);
+		await open(pathTo(account));
+
+		const table = await historyTable();
+		for (const [index, name] of ['First.', 'Second.', 'Third.'].entries()) {
+			const words = textOf(rowOf(table, name)).replaceAll('$', '');
+			const [change, balance] = rows[index]!;
+			expectAmount(words, change);
+			expectAmount(words, balance);
+			if (change === balance) expect(countAmount(words, change)).toBeGreaterThan(1);
+		}
+	});
+
+	it('has the change of each entry before its balance, which has a name', async () => {
+		const account = addBrokerage();
+		await open(pathTo(account, '?holding=VTI'));
+
+		await waitFor(async () => expect(await historyTable()).toHaveTextContent('Second buy'));
+		const table = await historyTable();
+		const words = textOf(rowOf(table, 'Second buy'));
+		expect(words.indexOf('1.75')).toBeGreaterThan(-1);
+		expect(words.indexOf('42.25')).toBeGreaterThan(words.indexOf('1.75'));
+		// In each row on a phone, and above the column on a desktop.
+		expect(textOf(table)).toMatch(/\bBalance\b/);
 	});
 
 	it('shows what was just recorded, for the holding it was recorded for', async () => {
@@ -184,6 +248,18 @@ describe('what happened in an account', () => {
 		await press('Show older');
 		await waitFor(async () => expect((await entriesShown()).at(-1)).toBe(1));
 		expect(offersOlder(), 'nothing is older').toBe(false);
+	});
+
+	it('moves the focus to the first older entry once there is nothing older to ask for', async () => {
+		await openMany(103);
+
+		await showOlderFromKeyboard();
+
+		await waitFor(() => expect(offersOlder()).toBe(false));
+		await waitFor(async () => {
+			const row = rowOf(await historyTable(), 'Entry 3.');
+			expect(row).toContainElement(document.activeElement as HTMLElement);
+		});
 	});
 
 	it('offers nothing older when there is nothing', async () => {
@@ -282,12 +358,12 @@ describe('deleting an entry', () => {
 
 	it('names the quantity of the entry it asks about', async () => {
 		await openThree();
-		const before = countAmount(textOf(document.body).replaceAll('$', ''), '40.5');
+		const before = countAmount(textOf(document.body).replaceAll('$', ''), '40.50');
 
 		await press('Delete entry for Nov 15, 2026');
 		await screen.findByRole('button', { name: 'Keep entry' });
 
-		expect(countAmount(textOf(document.body).replaceAll('$', ''), '40.5')).toBeGreaterThan(before);
+		expect(countAmount(textOf(document.body).replaceAll('$', ''), '40.50')).toBeGreaterThan(before);
 	});
 
 	it('does not say the quantity changes when an older entry is deleted', async () => {
@@ -298,11 +374,64 @@ describe('deleting an entry', () => {
 		await screen.findByRole('button', { name: 'Keep entry' });
 		expect(countAmount(textOf(document.body), '38.25')).toBe(before);
 		// "goes back to 40.5" would be the entry being deleted.
-		expect(textOf(document.body)).not.toMatch(/\bto \$?(38\.25|40\.50?|0)(?!\d|[.,]\d)/);
+		expect(textOf(document.body)).not.toMatch(/\bto \$?(38\.25|40\.50?|0(\.00)?)(?!\d|[.,]\d)/);
 
 		await press('Delete entry');
 		await waitFor(() => expect(account.entries).toHaveLength(2));
 		expect(backend.quantityOf(account, dollar)).toBe('42.1');
+	});
+
+	it.each([
+		{ late: 'the account', path: /\/api\/account\?/ },
+		{ late: 'its history', path: /register/ }
+	])('never mixes old and new when $late comes late', async ({ path }) => {
+		const dollar = backend.addDollar();
+		const account = backend.addAccount({ name: 'Everyday' }, [
+			[dollar, [NOV_15, '40.5', 'First'], [DEC_15, '42.1', 'Second']]
+		]);
+		await open(pathTo(account));
+		await press('Delete entry for Dec 15, 2026');
+		await screen.findByRole('button', { name: 'Delete entry' });
+		await settle();
+
+		/** Which parts of the page are old, leaving out a table that isn't there. */
+		const old = () => {
+			const [entries, holdings] = ['History', 'Holdings'].map((name) =>
+				screen.queryByRole('table', { name })
+			);
+			return {
+				...(entries && { entries: textOf(entries).includes('Second') }),
+				...(holdings && { quantity: textOf(holdings).includes('42.1') }),
+				value: textOutsideTables().includes('$42.10')
+			};
+		};
+		expect(old()).toEqual({ entries: true, quantity: true, value: true });
+		const seen: ReturnType<typeof old>[] = [];
+		const watcher = new MutationObserver(() => seen.push(old()));
+		watcher.observe(document.body, { childList: true, characterData: true, subtree: true });
+		const release = backend.hold('GET', path);
+
+		await press('Delete entry');
+		await settle();
+		release();
+
+		await waitFor(() => expect(old()).toEqual({ entries: false, quantity: false, value: false }));
+		watcher.disconnect();
+		const mixed = seen.filter((state) => new Set(Object.values(state)).size > 1);
+		expect(mixed, 'moments with old and new together').toEqual([]);
+		expect(textOutsideTables()).toContain('$40.50');
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('says which entry was deleted', async () => {
+		await openThree();
+		await press('Delete entry for Nov 15, 2026');
+		expect(statusText()).not.toContain('Deleted');
+
+		await press('Delete entry');
+
+		await waitFor(() => expect(statusText()).toContain('Deleted the entry for Nov 15, 2026.'));
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
 	it('is refused when the entry was changed since it was opened', async () => {
