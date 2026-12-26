@@ -202,7 +202,7 @@ describe('a text that hledger cannot read', () => {
 		const waited = performance.now() - typedAt;
 		expect(waited).toBeGreaterThan(950);
 		expect(waited).toBeLessThan(2500);
-		expect(underlinedIn(editor()), 'the line it is about').toBe(written().split('\n')[0]);
+		expect(underlinedIn(editor()), 'the line it is about').toBe('2026-13-05 ! Big Store  ; ');
 		expect(labels(), 'nothing is known about it').toEqual({});
 
 		await rewrite('2026-13-05', '2026-12-05');

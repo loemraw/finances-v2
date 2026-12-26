@@ -197,14 +197,22 @@ async function pause(ms: number): Promise<void> {
 	vi.setSystemTime(Date.now() + ms);
 }
 
+/** What a suggestion is called, without the full name of its account, which is behind that. */
+const shortNameOf = (said: string) =>
+	said.startsWith('New category')
+		? said
+		: said.replace(/ (Assets|Liabilities|Equity|Income|Expenses):\S.*$/, '');
+
 /** The names in the list of suggestions, from top to bottom. Empty when it isn't open. */
 export function suggested(): string[] {
 	const list = screen.queryByRole('listbox', { name: 'Suggestions' });
-	return list ? within(list).getAllByRole('option').map(textOf) : [];
+	return list ? within(list).getAllByRole('option').map(textOf).map(shortNameOf) : [];
 }
 
 export const suggestion = (name: string | RegExp) =>
-	within(screen.getByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name });
+	within(screen.getByRole('listbox', { name: 'Suggestions' })).getByRole('option', {
+		name: (said) => (typeof name === 'string' ? shortNameOf(said) === name : name.test(said))
+	});
 
 /** Types where the cursor is, letter by letter. `rewrite` leaves it behind what it wrote. */
 export async function typeAt(text: string): Promise<void> {

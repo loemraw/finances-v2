@@ -66,15 +66,17 @@ async function openPurchase(): Promise<string> {
 	return wholeFoods;
 }
 
+const NO_NOTE = `2026-12-05 ! Big Store\n    Expenses:Rent  5.00 USD\n    ${CHECKING}`;
 const MOVE = `2026-12-05 * To savings\n    ${SAVINGS}  50.00 USD\n    ${CHECKING}`;
 
 describe('the buttons that change a text', () => {
 	it('are only those that make sense', async () => {
 		await openPurchase();
-		for (const name of ['Add a split', "It's a move", 'Mark as reviewed', 'Add a note']) {
+		for (const name of ['Add a split', "It's a move", 'Mark as reviewed']) {
 			await waitFor(() => expect(button(name), name).not.toBeNull());
 		}
 		expect(button('Mark to review')).toBeNull();
+		expect(button('Add a note'), 'it has one already').toBeNull();
 	});
 
 	it('do not make a move of a move', async () => {
@@ -87,7 +89,7 @@ describe('the buttons that change a text', () => {
 	it.each(['Add a split', "It's a move", 'Mark as reviewed', 'Add a note'])(
 		'change only the text, and one undo takes it back: %s',
 		async (name) => {
-			const id = await openPurchase();
+			const id = await (name === 'Add a note' ? openOne(NO_NOTE) : openPurchase());
 			const before = written();
 			await change(name);
 			expect(backend.sent).toEqual([]);
@@ -191,9 +193,7 @@ describe('the buttons that change a text', () => {
 	});
 
 	it('put the cursor where the note goes', async () => {
-		const id = await openOne(
-			`2026-12-05 ! Big Store\n    Expenses:Rent  5.00 USD\n    ${CHECKING}`
-		);
+		const id = await openOne(NO_NOTE);
 		await change('Add a note');
 		expect(editor()).toHaveFocus();
 		await typeAt('for the party');
