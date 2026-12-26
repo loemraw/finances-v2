@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onMount, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { formatMoney, formatMonth } from '$lib/format';
-	import { Button, Notice } from '$lib/ui';
-	import { refreshAfter, show } from '../transactions/shown';
+	import { Button } from '$lib/ui';
+	import SaveOutcome from '../transactions/SaveOutcome.svelte';
+	import { show, type Outcome } from '../transactions/shown';
 	import {
 		loadBudgetPage,
 		searchAddress,
@@ -15,33 +16,56 @@
 	import LinesTable from './LinesTable.svelte';
 	import MissingPrices from './MissingPrices.svelte';
 	import MonthFigure from './MonthFigure.svelte';
+	import { TargetDraft } from './target-draft.svelte';
 	import TargetForm from './TargetForm.svelte';
 
 	/** What the page shows first. It refreshes itself after a save. */
 	let { initial }: { initial: BudgetData } = $props();
 
-	const ADDING = 'add';
+	/** Where someone is on the page. */
+	interface Place {
+		element: HTMLElement;
+		line: string | null;
+		/** Which table the line is in, and where. */
+		isTarget: boolean;
+		index: number;
+		/** Which one of the form's controls has the focus, and where in its text. */
+		control: number;
+		caret: number | null;
+	}
 
 	let loaded = $state.raw<BudgetData>(untrack(() => initial));
-	/** The line whose target is open, or ADDING. No line has such an id. */
-	let openForm = $state<string | null>(null);
-	/** While something is being saved, nothing else on the page can start. */
-	let busy = $state(false);
-	/** What was saved. */
-	let done = $state<string | null>(null);
+	/** The target that someone is setting. */
+	let draft = $state.raw<TargetDraft | null>(null);
+	/** What failed to load is loading again. */
+	let retrying = $state(false);
+	/** What was saved last. */
+	let done = $state.raw<Outcome | null>(null);
 	/** What was saved before a load failed, so the page still shows the figures from before it. */
-	let stale = $state<string | null>(null);
+	let stale = $state.raw<Outcome | null>(null);
 	let body: HTMLElement | undefined = $state();
+	let result: HTMLElement | undefined = $state();
+	let lastFocused: HTMLElement | null = null;
 	let started = 0;
+	let shown = 0;
 
 	const id = $props.id();
 	const isStale = $derived(stale !== null);
+	/** While something is being saved, nothing else on the page can start. */
+	const busy = $derived(retrying || (draft !== null && draft.running !== null));
 	const budget = $derived(loaded.budget);
 	const withTarget = $derived(budget.lines.filter((line) => line.target !== null));
 	const others = $derived(budget.lines.filter((line) => line.target === null));
-	const targetable = $derived(
-		budget.targetable.filter((place) => !withTarget.some((line) => line.id === place))
-	);
+	/** What the open form is about, unless that's chosen there or the month doesn't list it any more. */
+	const openLine = $derived(budget.lines.find((line) => line.id === draft?.line) ?? null);
+	/** What there's no target for yet. What someone has chosen stays, whatever is saved meanwhile. */
+	const targetable = $derived.by(() => {
+		const chosen = draft?.place;
+		const places = budget.targetable.filter(
+			(place) => place === chosen || !withTarget.some((line) => line.id === place)
+		);
+		return chosen && !places.includes(chosen) ? [...places, chosen] : places;
+	});
 
 	function hasAny({ value, missing }: Total): boolean {
 		return value !== '0' || missing.length > 0;
@@ -55,68 +79,143 @@
 			?.focus();
 	}
 
-	function open(what: string) {
-		if (openForm === what) {
-			void focusOn('form :is(select, input)');
-			return;
+	/** Set the target of a line, or of whatever is chosen in the form. */
+	async function open(line: Line | null) {
+		if (draft?.line !== (line?.id ?? null)) {
+			if (!isStale) {
+				done = null;
+			}
+			draft = new TargetDraft(line);
 		}
-		if (!isStale) {
-			done = null;
-		}
-		openForm = what;
+		await focusOn('form :is(select, input)');
 	}
 
 	/** Close the form and return to the button that opened it. */
 	async function close() {
-		const opener = openForm;
-		openForm = null;
+		const opener = draft?.line ?? null;
+		draft = null;
 		await focusOn(
-			opener === ADDING ? '[data-add-target]' : `[data-target="${CSS.escape(opener ?? '')}"]`
+			...(opener === null ? [] : [`[data-target="${CSS.escape(opener)}"]`]),
+			'[data-add-target]'
 		);
 	}
 
-	/** Get the month again after a save, here or elsewhere. If that fails, what's shown stays. */
-	async function refresh(saved: string) {
+	/**
+	 * Load the month again after a save, here or elsewhere, and say what was saved. If that fails,
+	 * what's shown stays.
+	 */
+	async function refresh(outcome: Outcome) {
 		const refreshing = ++started;
+		// What was saved before this load is in it.
+		const finished = draft?.isSaved ? draft : null;
 		const next = await loadBudgetPage(budget.month);
-		if (refreshing !== started) {
-			return; // a later one has all that this one has
+		const from = findPlace();
+		if (finished && draft === finished) {
+			draft = null;
 		}
+		const isNewer = refreshing > shown;
 		if (next.state === 'ready') {
-			loaded = next;
-			stale = null;
-		} else {
-			stale = saved.replace(/\.$/, '');
+			// Each load has every change from before it started, so an older one adds nothing.
+			if (isNewer) {
+				shown = refreshing;
+				loaded = next;
+				stale = null;
+			}
+			done = outcome.isSaved ? outcome : null;
+		} else if (isNewer) {
+			stale = outcome;
+		}
+		await tick();
+		if (from && !from.element.isConnected && document.activeElement === document.body) {
+			returnTo(from);
 		}
 	}
 
-	async function finish(place: string, message: string) {
-		await refreshAfter(`Saved. ${message}.`);
-		done = message;
-		busy = false;
-		openForm = null;
-		await focusOn(`[data-target="${CSS.escape(place)}"]`, '[data-result]');
+	/** What has the focus, or had it until a save made that something that can't be pressed. */
+	function findPlace(): Place | null {
+		const { activeElement } = document;
+		const isWaiting = activeElement === document.body && lastFocused?.matches(':disabled');
+		const element = isWaiting ? lastFocused : activeElement;
+		if (!(element instanceof HTMLElement) || !body?.contains(element)) {
+			return null;
+		}
+		const line = element.closest<HTMLElement>('[data-line]')?.dataset.line ?? null;
+		const isTarget = withTarget.some(({ id }) => id === line);
+		return {
+			element,
+			line,
+			isTarget,
+			index: (isTarget ? withTarget : others).findIndex(({ id }) => id === line),
+			control: listControls().indexOf(element),
+			caret: element instanceof HTMLInputElement ? element.selectionStart : null
+		};
+	}
+
+	/** What the open form is filled in with, and then its buttons. */
+	function listControls(): HTMLElement[] {
+		return ['select, input', 'button'].flatMap((selector) => [
+			...(body?.querySelector('form')?.querySelectorAll<HTMLElement>(selector) ?? [])
+		]);
+	}
+
+	/** Keep the focus where it was. If the line has moved, that's on the one now in its place. */
+	function returnTo({ line, isTarget, index, control, caret }: Place) {
+		const again = control >= 0 ? listControls()[control] : undefined;
+		if (again) {
+			again.focus();
+			if (caret !== null && again instanceof HTMLInputElement) {
+				again.setSelectionRange(caret, caret);
+			}
+			return;
+		}
+		const lines = isTarget ? withTarget : others;
+		const next = lines.find(({ id }) => id === line) ?? lines[Math.min(index, lines.length - 1)];
+		const selectors =
+			next && index >= 0
+				? ['button', 'a'].map((what) => `[data-line="${CSS.escape(next.id)}"] ${what}`)
+				: ['[data-add-target]'];
+		const found = selectors
+			.map((selector) => body?.querySelector<HTMLElement>(selector))
+			.find((element) => element && !element.matches(':disabled'));
+		if (found) {
+			found.focus();
+		} else {
+			focusResult();
+		}
+	}
+
+	/** What the page says about a save, or the month if it says nothing. Nothing scrolls. */
+	function focusResult() {
+		const target = stale || done ? result : document.querySelector<HTMLElement>('[data-month]');
+		target?.focus({ preventScroll: true });
 	}
 
 	async function refreshAgain() {
-		busy = true;
-		await refresh(stale ?? '');
-		busy = false;
-		await focusOn('[data-result]');
+		retrying = true;
+		await refresh(stale ?? { text: '', isSaved: false });
+		retrying = false;
+		await tick();
+		focusResult();
 	}
 
 	onMount(() => show(refresh, initial.askedAt));
+
+	onDestroy(() => {
+		if (draft) {
+			draft.isLeft = true;
+		}
+	});
 </script>
 
-{#snippet form(line: Line | null)}
+{#snippet targetForm(draft: TargetDraft)}
 	<TargetForm
-		{line}
+		{draft}
+		target={openLine?.target ?? null}
 		month={budget.month}
 		main={loaded.main}
 		accounts={loaded.accounts}
 		{targetable}
-		bind:busy
-		onsaved={finish}
+		{busy}
 		oncancel={close}
 	/>
 {/snippet}
@@ -129,14 +228,20 @@
 		main={loaded.main}
 		assets={loaded.assets}
 		accounts={loaded.accounts}
-		openId={openForm}
+		openId={draft?.line ?? null}
 		disabled={busy || isStale}
 		onopen={open}
-		{form}
-	/>
+	>
+		{#snippet form()}
+			{#if draft}{@render targetForm(draft)}{/if}
+		{/snippet}
+	</LinesTable>
 {/snippet}
 
-<div bind:this={body}>
+<div
+	onfocusin={({ target }) => (lastFocused = target instanceof HTMLElement ? target : null)}
+	bind:this={body}
+>
 	<div class="ui-figures">
 		<MonthFigure label="Money in" total={budget.in} main={loaded.main} assets={loaded.assets} />
 		<MonthFigure label="Money out" total={budget.out} main={loaded.main} assets={loaded.assets} />
@@ -163,27 +268,17 @@
 		{@const { value, missing } = budget.not_shown}
 		<div class="ui-section">
 			<p>
-				{value === null ? "There's more that" : `${formatMoney(value, loaded.main)} more`}
-				isn't in these figures. It's in transactions whose parts have different dates or don't balance.
+				{#if value === null || value === '0'}
+					There's more that
+				{:else}
+					{formatMoney(size(value), loaded.main)} that {value.startsWith('-')
+						? 'went out'
+						: 'came in'}
+				{/if}
+				isn't in these figures. It's in transactions written by hand, whose parts have different dates
+				or don't balance.
 				<MissingPrices {missing} assets={loaded.assets} />
 			</p>
-		</div>
-	{/if}
-
-	{#if done !== null || stale !== null}
-		<div class="ui-section" tabindex="-1" data-result>
-			<Notice tone="status">
-				{#if stale !== null}
-					<div class="ui-stack ui-stack--sm">
-						<p>
-							{stale}, but the page couldn't refresh. The figures shown may be from before.
-						</p>
-						<div><Button disabled={busy} onclick={refreshAgain}>Try again</Button></div>
-					</div>
-				{:else}
-					{done}.
-				{/if}
-			</Notice>
 		</div>
 	{/if}
 
@@ -195,16 +290,16 @@
 					<Button
 						data-add-target
 						disabled={busy || isStale}
-						aria-expanded={openForm === ADDING ? 'true' : undefined}
-						onclick={() => open(ADDING)}
+						aria-expanded={draft?.line === null ? 'true' : undefined}
+						onclick={() => open(null)}
 					>
 						Add a target
 					</Button>
 				</div>
 			{/if}
 		</div>
-		{#if openForm === ADDING}
-			<div class="ui-panel">{@render form(null)}</div>
+		{#if draft && !openLine}
+			<div class="ui-panel">{@render targetForm(draft)}</div>
 		{/if}
 		{#if withTarget.length > 0}
 			{@render table('Targets', withTarget)}
@@ -226,4 +321,6 @@
 			<p>No {withTarget.length > 0 ? 'other ' : ''}money went in or out.</p>
 		{/if}
 	</section>
+
+	<SaveOutcome {stale} {done} disabled={busy} onretry={refreshAgain} bind:element={result} />
 </div>
