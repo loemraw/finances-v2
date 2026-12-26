@@ -33,11 +33,11 @@ class Workspace:
     def run(self, *args: str) -> str:
         return self._hledger.run(self._folder, *args)
 
-    def check(self) -> list[str]:
-        return self._hledger.check(self._folder)
+    def included_files(self) -> frozenset[str]:
+        return self._hledger.included_files(self._folder)
 
-    def transactions(self) -> list[Transaction]:
-        return self._hledger.transactions(self._folder)
+    def check(self) -> list[Transaction]:
+        return self._hledger.check(self._folder)
 
 
 @dataclass(frozen=True)
@@ -49,21 +49,38 @@ class Accepted:
     ids: frozenset[str]
 
 
-def accept(files: Snapshot, workspace: Workspace) -> Accepted:
-    """Check the files and give ids where they're missing. Raises if hledger refuses them."""
+def accept(files: Snapshot, workspace: Workspace, start: Accepted | None = None) -> Accepted:
+    """Check the files and give ids where they're missing. Raises if hledger refuses them.
+
+    `start` is what they were made from. It saves asking again which files belong to the books.
+    """
+    workspace.show(files)
+    if start and _includes(start.files) == _includes(files):
+        included = start.included
+    else:
+        included = workspace.included_files()
     for _ in range(2):
         workspace.show(files)
-        included = workspace.check()
-        transactions = workspace.transactions()
+        transactions = workspace.check()
         complete = _give_ids(files, included, transactions)
         if complete == files:
             ids = frozenset(found.id for found in transactions if found.id)
-            return Accepted(files, frozenset(included), ids)
+            return Accepted(files, included, ids)
         files = complete
     raise DomainValidationError("Some transactions couldn't be given an id.")
 
 
-def _give_ids(files: Snapshot, included: list[str], transactions: list[Transaction]) -> Snapshot:
+def _includes(files: Snapshot) -> dict[str, list[bytes]]:
+    """All that decides which files hledger reads: their names, and any line that may include."""
+    return {
+        name: [line for line in content.split(b"\n") if b"include" in line]
+        for name, content in files.items()
+    }
+
+
+def _give_ids(
+    files: Snapshot, included: frozenset[str], transactions: list[Transaction]
+) -> Snapshot:
     documents = {name: Document(decode(files[name])) for name in included}
     at = {
         (name, line): index

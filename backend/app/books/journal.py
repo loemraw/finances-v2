@@ -203,7 +203,7 @@ class Document:
         self.blocks[index] = Block(text, self.blocks[index].gap)
 
     def in_own_newlines(self, text: str) -> str:
-        return text.replace("\n", self._newline)
+        return text.replace("\r\n", "\n").replace("\n", self._newline)
 
     def append(self, text: str, *, blank_line: bool) -> None:
         """Add an entry at the end."""

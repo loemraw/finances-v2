@@ -29,6 +29,7 @@ include prices.journal
 include budget.journal
 include transactions/*.journal
 """
+_FIRST_MESSAGE = "New books"
 _ATTEMPTS = 5
 _KEPT_REPORTS = 200
 
@@ -60,11 +61,14 @@ class Books:
         books = cls(Store(folder.resolve()), program)
         store = books._store
         taken = ConflictError("The folder for the new books isn't empty.")
+        if store.begins_with(_FIRST_MESSAGE):
+            # An earlier try was killed halfway. Opening the books finishes it.
+            return cls.open(folder, hledger=hledger)
         if not store.is_unused:
             raise taken
         with store.writing():
-            # Someone else may have been faster, or a creation that was killed is now finished.
-            if store.git.head() is not None or not store.is_unused:
+            # Someone else may have been faster.
+            if store.head is not None or not store.is_unused:
                 raise taken
             store.folder.chmod(0o700)
             files = {
@@ -74,7 +78,7 @@ class Books:
                 "budget.journal": b"",
                 f"transactions/{date.today().year}.journal": b"",
             }
-            store.apply({}, files, "New books")
+            store.apply({}, files, _FIRST_MESSAGE)
             books._settle()
         return books
 
@@ -149,7 +153,7 @@ class Books:
             files = undo(before, after, start.files, start.included)
             with self._store.scratch() as scratch:
                 try:
-                    result = accept(files, Workspace(scratch, self._hledger))
+                    result = accept(files, Workspace(scratch, self._hledger), start)
                 except DomainValidationError as exc:
                     raise ConflictError(
                         f"The books wouldn't be right any more without this change: {exc}"
@@ -190,10 +194,9 @@ class Books:
         store = self._store
         with store.reading() as files:
             pass
-        head = store.git.head()
-        if head is None:
+        if store.head is None:
             store.apply(files, files, "Books as found")
-        recorded = files if head is None else store.git.files(head)
+        recorded = store.git.files(store.head) if store.head else files
         seen = self._seen
         if seen is None or seen.files != files:
             seen = self._look_at(files)

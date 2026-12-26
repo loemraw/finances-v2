@@ -51,26 +51,29 @@ class Hledger:
         result = self._run("-n", "-f", str(folder / MAIN), *args)
         if result.returncode:
             message = result.stderr.strip().removeprefix("hledger: ").removeprefix("Error: ")
-            raise DomainValidationError(message.replace(f"{folder}/", ""))
+            raise DomainValidationError(without_folder(message, folder))
         return result.stdout
 
-    def check(self, folder: Path) -> list[str]:
-        """The files the books consist of, in reading order. Raises if hledger refuses them."""
-        files: list[str] = []
-        # Listing the files comes first, because it runs none of the commands a file may name.
+    def included_files(self, folder: Path) -> frozenset[str]:
+        """The files the books consist of. This runs none of the commands a file may name."""
+        files = set()
         for path in map(Path, self.run(folder, "files").splitlines()):
             if not path.is_relative_to(folder) or path.suffix != ".journal":
                 raise DomainValidationError(
-                    f"The books can only include .journal files from their own folder, not {path}"
+                    "The books can only include .journal files from their own folder, not "
+                    f"{path.name}"
                 )
-            files.append(str(path.relative_to(folder)))
-        self.run(folder, "check", "commodities", "accounts")
-        return list(dict.fromkeys(files))
+            files.add(str(path.relative_to(folder)))
+        return frozenset(files)
 
-    def transactions(self, folder: Path) -> list[Transaction]:
-        """Every transaction of the books, in reading order."""
+    def check(self, folder: Path) -> list[Transaction]:
+        """Every transaction of the books, in reading order. Raises if hledger refuses them."""
         found: dict[tuple[str, int], Transaction] = {}
-        for item in json.loads(self.run(folder, "print", "-O", "json")):
+        # One process for both, so the files are read only once.
+        output = self.run(
+            folder, "run", "--", "check", "commodities", "accounts", "--", "print", "-O", "json"
+        )
+        for item in json.loads(output):
             start = item["tsourcepos"][0]
             file = str(Path(start["sourceName"]).relative_to(folder))
             entry_id = next((v for name, v in item["ttags"] if name == "id" and v), None)
@@ -93,8 +96,15 @@ class Hledger:
                 env=env,
                 timeout=_TIMEOUT_SECONDS,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ServiceUnavailableError(f"hledger couldn't be run: {exc}") from exc
+        except OSError as exc:
+            raise ServiceUnavailableError(f"hledger couldn't be run: {exc.strerror}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ServiceUnavailableError("hledger took too long and was stopped.") from exc
+
+
+def without_folder(message: str, folder: Path) -> str:
+    """An error message that says which file it's about, but not where on the disk."""
+    return message.replace(f"{folder}/", "").replace(str(folder), "the folder")
 
 
 def parse_report(output: str) -> Any:

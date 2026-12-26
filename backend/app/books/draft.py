@@ -73,20 +73,15 @@ class Draft:
         return entry_id
 
     def replace(self, entry_id: str, text: str, *, expected: str) -> None:
-        """Give a transaction a new text. It moves along if its date is now in another year."""
-        text, year = single_transaction(text)
+        """Give a transaction a new text, in the same place."""
+        text, _ = single_transaction(text)
         given = transaction_id(text)
         if given is None:
             text = with_id(text, entry_id)
         elif given != entry_id:
             raise DomainValidationError("The id of a transaction can't be changed.")
         document, index, entry = self._expected_entry(entry_id, expected)
-        file = f"transactions/{year}.journal"
-        if _YEAR_FILE_RE.fullmatch(entry.file) and entry.file != file:
-            document.remove(index)
-            self._append(file, text, blank_line=True)
-        else:
-            document.replace(index, document.in_own_newlines(text))
+        document.replace(index, document.in_own_newlines(text))
         self._changed.add(entry.file)
 
     def delete(self, entry_id: str, *, expected: str) -> None:
@@ -121,7 +116,7 @@ class Draft:
         files = self._current_files()
         if files == self._start.files:
             return self._start
-        accepted = accept(files, self._workspace)
+        accepted = accept(files, self._workspace, self._start)
         if unread := sorted(self._changed - accepted.included):
             raise DomainValidationError(f"main.journal doesn't include {', '.join(unread)}.")
         return accepted

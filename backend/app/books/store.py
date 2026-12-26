@@ -27,8 +27,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from ..services.errors import ConflictError, DomainValidationError
-from .git import Git, GitError, create_repository, is_journal
+from ..services.errors import ConflictError, DomainValidationError, ServiceUnavailableError
+from .git import UNFINISHED, Git, GitError, create_repository, is_journal
 from .records import Snapshot
 from .undo import merge
 
@@ -44,6 +44,8 @@ class Store:
         self._repository = folder / ".git"
         self._private = self._repository / _PRIVATE
         self._pending = self._private / "pending"
+        # The newest commit when the write lock was taken, and after each `apply`.
+        self.head: str | None = None
 
     # Reading
 
@@ -51,10 +53,19 @@ class Store:
     def has_pending_write(self) -> bool:
         return self._pending.exists()
 
+    def begins_with(self, message: str) -> bool:
+        """Whether a killed process left the very first entry of the history unfinished."""
+        with _locked(self.folder, fcntl.LOCK_SH):
+            if not self.has_pending_write:
+                return False
+            commit = json.loads(self._pending.read_bytes())["commit"]
+            [details] = self.git.commits([commit])
+            return details.parent is None and details.message == message
+
     @property
     def is_unused(self) -> bool:
-        """Whether the folder is empty, or was left behind by a creation that didn't finish."""
-        names = {path.name for path in self.folder.iterdir()} - {".git.new"}
+        """Whether the folder is empty, or was left behind by a creation that didn't get far."""
+        names = {path.name for path in self.folder.iterdir()} - {UNFINISHED}
         return not names or (
             names == {".git"} and self._private.is_dir() and not self.has_pending_write
         )
@@ -67,7 +78,15 @@ class Store:
             for name in sorted(names):
                 path = Path(directory, name)
                 relative = str(path.relative_to(self.folder))
-                if is_journal(relative) and (content := _read(path)) is not None:
+                if not is_journal(relative):
+                    continue
+                try:
+                    content = _read(path)
+                except OSError as exc:
+                    raise DomainValidationError(
+                        f"{relative} can't be read: {exc.strerror}"
+                    ) from exc
+                if content is not None:
                     found[relative] = content
         return found
 
@@ -117,26 +136,30 @@ class Store:
 
     def apply(self, before: Snapshot, after: Snapshot, message: str) -> str:
         """Turn the files from `before` into `after`, as one new commit. Needs the write lock."""
-        with self.scratch() as scratch:
-            head = self.git.head()
+        with _explained(), self.scratch() as scratch:
+            head = self.head
             commit = self.git.commit(head, after, message, scratch)
-            start = self.git.tree(head, before, scratch)
+            if head and self.git.files(head) == before:
+                start = head
+            else:
+                start = self.git.tree(head, before, scratch)
             with _locked(self.folder, fcntl.LOCK_EX):
                 if self.files() != before:
                     raise ConflictError(
                         "A file of the books was changed by hand in the meantime, so nothing was "
                         "saved. Try again."
                     )
-                self._set_pending(start, commit, scratch)
                 try:
+                    self._set_pending(start, commit, scratch)
                     self._replace_files(before, after, scratch)
-                    commit = self._publish(start, commit, scratch)
+                    commit = self._publish(start, commit, head, scratch)
                 except Exception:
                     # If this fails too, `pending` stays, and the write is finished later on.
                     self._replace_files(after, before, scratch)
                     self._clear_pending()
                     raise
                 self._clear_pending()
+                self.head = commit
         self.git.tidy()
         return commit
 
@@ -154,12 +177,13 @@ class Store:
     def _prepare(self) -> None:
         """Leave the repository usable and without remains of a killed write."""
         with _locked(self.folder, fcntl.LOCK_EX):
-            if not self.has_pending_write:
-                try:
-                    self.git.head()
-                except GitError:
-                    self.git.complete()
             self._recover()
+            try:
+                self.head = self.git.head()
+            except GitError:
+                self.git.complete()
+                self.head = self.git.head()
+            shutil.rmtree(self.folder / UNFINISHED, ignore_errors=True)
             for path in self._private.glob(f"{_SCRATCH_PREFIX}*"):
                 shutil.rmtree(path, ignore_errors=True)
 
@@ -175,22 +199,30 @@ class Store:
             if head is None or not self.git.is_ancestor(commit, of=head):
                 before, after = self.git.files(start), self.git.files(commit)
                 self._replace_files(before, after, scratch)
-            self._publish(start, commit, scratch)
+                [details] = self.git.commits([commit])
+                self._publish(start, commit, details.parent, scratch)
+            else:
+                with suppress(GitError, OSError):
+                    self.git.update_index(head, None, scratch)
         self._clear_pending()
 
-    def _publish(self, start: str, commit: str, scratch: Path) -> str:
-        """Make a commit part of the history, on top of one made by hand if need be."""
-        head = self.git.head()
-        [details] = self.git.commits([commit])
-        if head is None or details.parent == head or not self.git.is_ancestor(commit, of=head):
-            if details.parent != head:
+    def _publish(self, start: str, commit: str, parent: str | None, scratch: Path) -> str:
+        """Make a commit part of the history. Its id changes if someone committed in between."""
+        try:
+            self.git.advance(commit, parent)
+        except GitError:
+            head = self.git.head()
+            if head is None or head == parent:
+                raise
+            if not self.git.is_ancestor(commit, of=head):
+                [details] = self.git.commits([commit])
                 files = self.git.files(commit)
                 commit = self.git.commit(head, files, details.message, scratch)
                 self._set_pending(start, commit, scratch)
-            self.git.advance(commit, head)
+                self.git.advance(commit, head)
         # The commit counts by now, so nothing may fail any more. The next one fills the index too.
         with suppress(GitError, OSError):
-            self.git.update_index(commit, scratch)
+            self.git.update_index(commit, parent, scratch)
         return commit
 
     def _replace_files(self, before: Snapshot, after: Snapshot, scratch: Path) -> None:
@@ -230,6 +262,15 @@ class Store:
     def _clear_pending(self) -> None:
         self._pending.unlink(missing_ok=True)
         _sync_folder(self._private)
+
+
+@contextmanager
+def _explained() -> Iterator[None]:
+    """A full disk or a missing permission, told without the path of the folder."""
+    try:
+        yield
+    except OSError as exc:
+        raise ServiceUnavailableError(f"The books couldn't be saved: {exc.strerror}") from exc
 
 
 @contextmanager

@@ -17,10 +17,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..services.errors import ServiceUnavailableError
+from .hledger import without_folder
 from .records import Snapshot
 
 _TIMEOUT_SECONDS = 120
 _REF_LOCK_SECONDS = 2
+_LOOSE_OBJECTS = 1000
+_KEPT_TREES = 6
 _SETTINGS = {
     "core.hooksPath": os.devnull,
     "core.quotePath": "false",
@@ -30,7 +33,7 @@ _SETTINGS = {
     "i18n.commitEncoding": "UTF-8",
     "init.defaultBranch": "main",
     # Each write stores its files anew. Pack them well before that takes up real space.
-    "gc.auto": "1000",
+    "gc.auto": str(_LOOSE_OBJECTS),
     "gc.autoDetach": "false",
 }
 _ENVIRONMENT = {
@@ -60,6 +63,9 @@ class Commit:
     message: str
 
 
+UNFINISHED = ".git.new"
+
+
 def is_journal(path: str) -> bool:
     """Whether a file belongs to the books. Hidden files don't, and hledger skips them as well."""
     return path.endswith(".journal") and not any(part[0] == "." for part in path.split("/"))
@@ -67,19 +73,22 @@ def is_journal(path: str) -> bool:
 
 def create_repository(folder: Path, private: str) -> None:
     """Give the folder a repository of its own, which is either there completely or not at all."""
-    aside = folder / ".git.new"
+    aside = folder / UNFINISHED
     shutil.rmtree(aside, ignore_errors=True)
     aside.mkdir(0o700)
-    _git(["init", "--quiet", "--template=", str(aside)])
+    _checked(_start(["init", "--quiet", "--template=", str(aside)]), (0,), folder)
     (aside / ".git" / private).mkdir(0o700)
     (aside / ".git").rename(folder / ".git")
-    aside.rmdir()
+    aside.rmdir()  # a kill just before this leaves it empty, for `Store` to remove
 
 
 class Git:
     def __init__(self, folder: Path) -> None:
         self._folder = folder
         self._directory = folder / ".git"
+        # What a commit or tree holds never changes, so the last few needn't be read again.
+        self._blobs: dict[str, dict[str, str]] = {}
+        self._files: dict[str, Snapshot] = {}
 
     # Reading
 
@@ -98,14 +107,17 @@ class Git:
 
     def files(self, tree: str) -> Snapshot:
         """The books' files in a commit or tree."""
-        blobs = self._blobs(tree)
-        return dict(zip(blobs, self._contents(blobs.values()), strict=True))
+        if tree not in self._files:
+            blobs = self._blobs_of(tree)
+            contents = dict(zip(blobs, self._contents(blobs.values()), strict=True))
+            _remember(self._files, tree, contents)
+        return self._files[tree]
 
     def history(self) -> list[str]:
         """The ids of all commits, newest first. A merge made by hand counts as one."""
-        if self.head() is None:
-            return []
-        return self._run("rev-list", "--first-parent", "HEAD").decode().split()
+        # Fails if there are no commits, just like `head` finds none.
+        found = self._run("rev-list", "--first-parent", "HEAD", codes=(0, 128))
+        return found.decode().split()
 
     def commits(self, ids: Sequence[str]) -> list[Commit]:
         contents = self._contents(ids)
@@ -139,20 +151,22 @@ class Git:
         self._run("read-tree", base or "--empty", env=index)
         known = self.files(base) if base else {}
         changed = {path: content for path, content in files.items() if known.get(path) != content}
-        blobs = {
-            path: self._run("hash-object", "-w", "--no-filters", "--stdin", input=content)
-            for path, content in changed.items()
-        }
-        self._change_index({path: blob.decode().strip() for path, blob in blobs.items()}, index)
-        self._remove_from_index([path for path in known if path not in files], index)
-        return self._run("write-tree", env=index).decode().strip()
+        blobs = self._store_blobs(changed, scratch)
+        self._change_index(blobs, [path for path in known if path not in files], index)
+        tree = self._run("write-tree", env=index).decode().strip()
+        unchanged = self._blobs_of(base) if base else {}
+        _remember(self._blobs, tree, {path: blobs.get(path) or unchanged[path] for path in files})
+        return tree
 
     def commit(self, parent: str | None, files: Snapshot, message: str, scratch: Path) -> str:
         """Store a commit. It becomes part of the history with `advance`."""
         tree = self.tree(parent, files, scratch)
         parents = ["-p", parent] if parent else []
         text = message.replace("\0", "").strip() + "\n"
-        return self._run("commit-tree", tree, *parents, input=text.encode()).decode().strip()
+        commit = self._run("commit-tree", tree, *parents, input=text.encode()).decode().strip()
+        _remember(self._blobs, commit, self._blobs[tree])
+        _remember(self._files, commit, dict(files))
+        return commit
 
     def advance(self, commit: str, parent: str | None) -> None:
         """Make a commit the newest one, unless another one came in since `parent`."""
@@ -164,24 +178,25 @@ class Git:
                 raise
             self._run(*update)
 
-    def update_index(self, commit: str, scratch: Path) -> None:
+    def update_index(self, commit: str, before: str | None, scratch: Path) -> None:
         """Keep `git status` clean for someone who uses git by hand. Nothing here depends on it."""
         index = self._directory / "index"
         copy = scratch / "their-index"
         if index.exists():
             shutil.copyfile(index, copy)
-        env = {"GIT_INDEX_FILE": str(copy)}
-        blobs = self._blobs(commit)
-        listed = map(os.fsdecode, self._run("ls-files", "-z", env=env).split(b"\0"))
-        self._remove_from_index([p for p in listed if is_journal(p) and p not in blobs], env)
-        self._change_index(blobs, env)
+        blobs = self._blobs_of(commit)
+        gone = [path for path in self._blobs_of(before) if path not in blobs] if before else []
+        self._change_index(blobs, gone, {"GIT_INDEX_FILE": str(copy)})
         # While someone's own git command holds the index, it's theirs.
         if copy.exists() and not (self._directory / "index.lock").exists():
             copy.replace(index)
 
     def tidy(self) -> None:
         """Pack old versions now and then. It doesn't matter if that fails."""
-        self._succeeds("gc", "--auto", "--quiet")
+        # git estimates the number of objects from this folder as well. Asking it costs a process.
+        sample = self._directory / "objects" / "17"
+        if sample.is_dir() and len(os.listdir(sample)) > _LOOSE_OBJECTS // 256:
+            self._succeeds("gc", "--auto", "--quiet")
 
     # Running git
 
@@ -199,23 +214,36 @@ class Git:
             position = start + int(header[2]) + 1
         return contents
 
-    def _blobs(self, tree: str) -> dict[str, str]:
+    def _blobs_of(self, tree: str) -> dict[str, str]:
         """The books' files in a commit or tree, each with the id of its content."""
-        entries = self._run("ls-tree", "-r", "-z", tree).split(b"\0")
-        split = [entry.split(b"\t", 1) for entry in entries if entry]
-        blobs = {os.fsdecode(path): details.split()[2].decode() for details, path in split}
-        return {path: blob for path, blob in blobs.items() if is_journal(path)}
+        if tree not in self._blobs:
+            entries = self._run("ls-tree", "-r", "-z", tree).split(b"\0")
+            split = [entry.split(b"\t", 1) for entry in entries if entry]
+            blobs = {os.fsdecode(path): details.split()[2].decode() for details, path in split}
+            books = {path: blob for path, blob in blobs.items() if is_journal(path)}
+            _remember(self._blobs, tree, books)
+        return self._blobs[tree]
 
-    def _change_index(self, blobs: Mapping[str, str], env: Mapping[str, str]) -> None:
-        lines = b"".join(
-            b"100644 %s\t%s\0" % (blob.encode(), os.fsencode(p)) for p, blob in blobs.items()
-        )
-        if lines:
+    def _store_blobs(self, files: Snapshot, scratch: Path) -> dict[str, str]:
+        if not files:
+            return {}
+        paths = [scratch / f"blob-{number}" for number in range(len(files))]
+        for path, content in zip(paths, files.values(), strict=True):
+            path.write_bytes(content)
+        names = b"".join(os.fsencode(path) + b"\n" for path in paths)
+        blobs = self._run("hash-object", "-w", "--no-filters", "--stdin-paths", input=names)
+        return dict(zip(files, blobs.decode().split(), strict=True))
+
+    def _change_index(
+        self, blobs: Mapping[str, str], gone: Sequence[str], env: Mapping[str, str]
+    ) -> None:
+        if blobs:
+            lines = b"".join(
+                b"100644 %s\t%s\0" % (blob.encode(), os.fsencode(p)) for p, blob in blobs.items()
+            )
             self._run("update-index", "-z", "--index-info", input=lines, env=env)
-
-    def _remove_from_index(self, paths: Sequence[str], env: Mapping[str, str]) -> None:
-        if paths:
-            names = b"".join(os.fsencode(path) + b"\0" for path in paths)
+        if gone:
+            names = b"".join(os.fsencode(path) + b"\0" for path in gone)
             self._run("update-index", "-z", "--force-remove", "--stdin", input=names, env=env)
 
     def _remove_stale_ref_locks(self) -> bool:
@@ -245,7 +273,7 @@ class Git:
         env: Mapping[str, str] | None = None,
         codes: tuple[int, ...] = (0,),
     ) -> bytes:
-        return _checked(self._start(list(args), input=input, env=env), codes)
+        return _checked(self._start(list(args), input=input, env=env), codes, self._folder)
 
     def _succeeds(self, *args: str) -> bool:
         return self._start(list(args)).returncode == 0
@@ -264,13 +292,17 @@ def _parse_commit(id: str, raw: bytes) -> Commit:
     return Commit(id, parent[1] if parent else None, at, message.strip())
 
 
-def _git(args: list[str]) -> bytes:
-    return _checked(_start(args), (0,))
+def _remember[T](kept: dict[str, T], id: str, value: T) -> None:
+    kept[id] = value
+    while len(kept) > _KEPT_TREES:
+        kept.pop(next(iter(kept)))
 
 
-def _checked(result: subprocess.CompletedProcess[bytes], codes: tuple[int, ...]) -> bytes:
+def _checked(
+    result: subprocess.CompletedProcess[bytes], codes: tuple[int, ...], folder: Path
+) -> bytes:
     if result.returncode not in codes:
-        message = result.stderr.decode("utf-8", errors="replace").strip()
+        message = without_folder(result.stderr.decode("utf-8", errors="replace").strip(), folder)
         raise GitError(f"git couldn't keep the books' history: {message}")
     return result.stdout
 
@@ -295,5 +327,7 @@ def _start(
             umask=0o077,
             timeout=_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ServiceUnavailableError(f"git couldn't be run: {exc}") from exc
+    except OSError as exc:
+        raise ServiceUnavailableError(f"git couldn't be run: {exc.strerror}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ServiceUnavailableError("git took too long and was stopped.") from exc
