@@ -2,7 +2,6 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
-	CHANGED,
 	choose,
 	field,
 	findAlert,
@@ -30,6 +29,7 @@ import {
 	HARDWARE,
 	listed,
 	MARKET,
+	markIn,
 	openList,
 	openText,
 	picker,
@@ -45,8 +45,9 @@ import {
 const GROCERIES = { account: 'Expenses:Food:Groceries', name: 'Food: Groceries' };
 const HOUSEHOLD = { account: 'Expenses:Household', name: 'Household' };
 
-const markIn = (who: string) =>
-	within(row(who)).getByRole<HTMLButtonElement>('button', { name: 'Mark as reviewed' });
+/** What a row says when it was changed elsewhere before someone changed it. */
+const NOT_SAVED =
+	"This changed since you opened it, so your change wasn't saved. Check it and try again.";
 
 const toReview = (count: number) => screen.findByRole('link', { name: `${count} to review` });
 
@@ -155,7 +156,7 @@ describe('a change that is not saved', () => {
 	it.each([
 		{ ...PICK, why: 'saving fails', reason: 'The disk is full' },
 		{ ...PICK, why: 'the app is unreachable', reason: "Couldn't reach the app" },
-		{ ...PICK, why: 'it changed elsewhere meanwhile', reason: CHANGED },
+		{ ...PICK, why: 'it changed elsewhere meanwhile', reason: NOT_SAVED },
 		{ ...MARK, why: 'saving fails', reason: 'The disk is full' }
 	])('does not look saved: $what, when $why', async ({ act, reason }) => {
 		const { wholeFoods } = addBooks();
@@ -165,7 +166,7 @@ describe('a change that is not saved', () => {
 		await waitFor(() => expect(backend.sent).toHaveLength(1));
 
 		if (reason === 'The disk is full') backend.failNext('PATCH', /./, reason);
-		else if (reason === CHANGED) {
+		else if (reason === NOT_SAVED) {
 			const text = transactions.textOf(wholeFoods);
 			transactions.edit(wholeFoods, text.replace('coupon', 'voucher'));
 		} else backend.offline = true;
@@ -191,11 +192,11 @@ describe('a row that is not what is in the books any more', () => {
 		transactions.edit(wholeFoods, seen.replace('84.20', '94.20'));
 		await act();
 
-		await findAlert(CHANGED);
+		await findAlert(NOT_SAVED);
 		await waitFor(() => expectMoney(words(WHOLE_FOODS), '−94.20'));
 		await settle();
-		expect(wordsAt(WHOLE_FOODS)).toContain(CHANGED);
-		expect(wordsAt(MARKET)).not.toContain(CHANGED);
+		expect(wordsAt(WHOLE_FOODS)).toContain(NOT_SAVED);
+		expect(wordsAt(MARKET)).not.toContain(NOT_SAVED);
 		expect(words(WHOLE_FOODS)).not.toContain('84.20');
 		expect(backend.sent.map(({ body }) => body.expected)).toEqual([seen]);
 		expect(backend.saved).toEqual([]);
@@ -218,7 +219,7 @@ describe('a row that is not what is in the books any more', () => {
 		transactions.edit(wholeFoods, changed);
 		await fireEvent.click(submitOf(form));
 
-		await findAlert(CHANGED);
+		await findAlert(NOT_SAVED);
 		await waitFor(() => expectMoney(words(WHOLE_FOODS), '−94.20'));
 		expect(backend.saved).toEqual([]);
 		expect(transactions.textOf(wholeFoods)).toBe(changed);

@@ -172,6 +172,87 @@ describe('editing the text', () => {
 	});
 });
 
+describe('a text that nobody has typed in', () => {
+	const NEWER = 'paid twice';
+
+	/** Opens the text, and changes the transaction elsewhere. */
+	async function openAndChange() {
+		const { wholeFoods: id } = addBooks();
+		await openList();
+		const { value: before } = await openText(WHOLE_FOODS, id);
+		const theirs = before.replace('with the coupon', NEWER);
+		transactions.edit(id, theirs);
+		return { id, before, theirs };
+	}
+
+	/** That the field has the text in the books, which is there only once and without a warning. */
+	async function expectTakenOver(text: string): Promise<void> {
+		await waitFor(() => expect(field(LABEL)).toHaveValue(text));
+		await settle();
+		expect(field(LABEL)).toHaveValue(text);
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(screen.queryByText('In the books now')).toBeNull();
+	}
+
+	it('is replaced when it changed elsewhere, instead of saved', async () => {
+		const { theirs } = await openAndChange();
+		await press('Save');
+
+		await expectTakenOver(theirs);
+		expect(backend.saved).toEqual([]);
+	});
+
+	it('is replaced after a refused delete, once it is kept', async () => {
+		const { id, theirs } = await openAndChange();
+		await askToDelete();
+		await press('Delete');
+		await findAlert(CHANGED);
+		await press('Keep it');
+
+		await expectTakenOver(theirs);
+
+		const mine = theirs.replace('84.20', '48.20');
+		await type(field(LABEL), mine);
+		await press('Save');
+		await waitFor(() => expect(transactions.textOf(id)).toBe(mine));
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it("is replaced after one's own change of the category", async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		await openText(WHOLE_FOODS, wholeFoods);
+		await choose(picker(WHOLE_FOODS), 'Household');
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+
+		expect(transactions.textOf(wholeFoods)).toContain('Expenses:Household');
+		await expectTakenOver(transactions.textOf(wholeFoods));
+	});
+
+	it('is replaced when the list loads again for another row', async () => {
+		const { theirs } = await openAndChange();
+		await choose(picker(HARDWARE), 'Rent');
+		await waitFor(() => expect(backend.saved).toHaveLength(1));
+
+		await expectTakenOver(theirs);
+	});
+
+	it('is not replaced once something is typed, also after a refused delete', async () => {
+		const { id, before, theirs } = await openAndChange();
+		const mine = before.replace('84.20', '48.20');
+		await type(field(LABEL), mine);
+		await askToDelete();
+		await press('Delete');
+		await findAlert(CHANGED);
+		await press('Keep it');
+		await settle();
+
+		expect(field(LABEL)).toHaveValue(mine);
+		await waitFor(() => expect(pageText()).toContain(NEWER));
+		expect(transactions.textOf(id)).toBe(theirs);
+	});
+});
+
 describe('deleting', () => {
 	it('asks first, and then deletes only this one', async () => {
 		const { wholeFoods } = addBooks();
