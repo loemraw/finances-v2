@@ -15,7 +15,13 @@ export function textIn(element: HTMLElement): string {
 }
 
 /** Types something in place of a part of the text, and leaves the cursor behind it. */
-function typeInstead(element: HTMLElement, from: number, to: number, text: string): void {
+function typeInstead(
+	element: HTMLElement,
+	from: number,
+	to: number,
+	text: string,
+	how = 'input.paste'
+): void {
 	element.focus();
 	if (element instanceof HTMLTextAreaElement) {
 		element.setRangeText(text, from, to, 'end');
@@ -25,13 +31,28 @@ function typeInstead(element: HTMLElement, from: number, to: number, text: strin
 	viewOf(element).dispatch({
 		changes: { from, to, insert: text },
 		selection: { anchor: from + text.length },
-		userEvent: 'input.type'
+		userEvent: how
 	});
 }
 
 /** Types over all of the text. */
 export function typeOver(element: HTMLElement, text: string): void {
 	typeInstead(element, 0, textIn(element).length, text);
+}
+
+/** What its line has before the cursor. */
+export function beforeCursor(element: HTMLElement): string {
+	const { doc, selection } = viewOf(element).state;
+	const { head } = selection.main;
+	return doc.sliceString(doc.lineAt(head).from, head);
+}
+
+/** Types where the cursor is, letter by letter and over what is selected. */
+export function typeHere(element: HTMLElement, text: string): void {
+	for (const letter of text) {
+		const { from, to } = viewOf(element).state.selection.main;
+		typeInstead(element, from, to, letter, 'input.type');
+	}
 }
 
 /** Types over some words, which are in the text once, and changes nothing else. */

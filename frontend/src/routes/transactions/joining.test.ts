@@ -1,0 +1,144 @@
+import { screen, waitFor, within } from '@testing-library/svelte';
+import { describe, expect, it } from 'vitest';
+import {
+	backend,
+	CHANGED,
+	findAlert,
+	press,
+	settle,
+	textOf,
+	transactions
+} from '../accounts/testing/harness';
+import {
+	addBooks,
+	click,
+	labels,
+	listed,
+	openList,
+	openText,
+	WHOLE_FOODS,
+	written
+} from './testing/helpers';
+
+const PAYMENT = 'Card payment, Dec 22';
+const CLOSEST = 'Payment Thank You, Dec 23';
+const FARTHER = 'Refund, Dec 18';
+const QUESTION = 'Join these two into one move?';
+const HALVES = 'Could be its other half';
+
+/** A payment to a card, once in each account, with a refund of the same amount before it. */
+async function openPayment() {
+	addBooks();
+	backend.addAccount({ name: 'Sapphire', bank: 'Chase', kind: 'credit_card' });
+	const card = '\n    Income:Other  -250.00 USD\n    Liabilities:Chase:Sapphire';
+	const refund = transactions.add(`2026-12-18 ! Refund${card}`);
+	const other = transactions.add(`2026-12-23 ! Payment Thank You${card}`);
+	const id = transactions.add(
+		'2026-12-22 ! Card payment\n    Expenses:Other  250.00 USD\n    Assets:Ally Bank:Checking'
+	);
+	await openList();
+	await openText(PAYMENT, id);
+	await waitFor(() => expect(labels()).not.toEqual({}));
+	return { id, other, refund };
+}
+
+const halves = () => screen.getByRole('list', { name: HALVES });
+const half = (name: string) => within(halves()).getByRole('button', { name: new RegExp(name) });
+
+async function choose(name: string): Promise<void> {
+	await press("It's a move");
+	await waitFor(() => expect(half(name)).toBeEnabled());
+	await click(half(name));
+	await waitFor(() => expect(textOf(document.body)).toContain(QUESTION));
+}
+
+const question = () => screen.getByText(QUESTION).closest<HTMLElement>('[role], dialog, form')!;
+
+describe('joining two transactions into a move', () => {
+	it('offers what could be the other half, the closest first, and asks', async () => {
+		const { id, other } = await openPayment();
+		await press("It's a move");
+		await waitFor(() => expect(halves()).toBeInTheDocument());
+		const names = within(halves()).getAllByRole('button').map(textOf);
+		expect(names).toEqual([`${CLOSEST}, Sapphire at Chase`, `${FARTHER}, Sapphire at Chase`]);
+
+		await click(half(CLOSEST));
+		await waitFor(() => expect(textOf(document.body)).toContain(QUESTION));
+		for (const half of ['Card payment', 'Payment Thank You', 'Checking', 'Sapphire']) {
+			expect(textOf(question()), 'both are shown').toContain(half);
+		}
+		await settle();
+		expect(backend.sent).toEqual([]);
+		const [text, otherText] = [id, other].map((one) => transactions.textOf(one));
+		await press('Join them');
+
+		await waitFor(() => expect(listed()).not.toContain(CLOSEST));
+		expect(backend.sent).toHaveLength(1);
+		expect(backend.sent[0]).toMatchObject({
+			path: `/api/transactions/${id}/join`,
+			body: { expected: text, other, other_expected: otherText }
+		});
+		expect(transactions.get(id).kind).toBe('move');
+		expect(listed().filter((who) => who === PAYMENT)).toHaveLength(1);
+		expect(screen.queryByText(QUESTION)).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('changes nothing for "Keep both"', async () => {
+		const { id } = await openPayment();
+		const before = written();
+		await choose(CLOSEST);
+		await press('Keep both');
+
+		await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
+		await settle();
+		expect(backend.sent).toEqual([]);
+		expect(listed()).toEqual(expect.arrayContaining([PAYMENT, CLOSEST]));
+		expect(transactions.textOf(id)).toBe(before);
+		expect(document.body, 'the focus is not lost').not.toHaveFocus();
+	});
+
+	it('joins none that has changed meanwhile, and says so', async () => {
+		const { id, other } = await openPayment();
+		await choose(CLOSEST);
+		transactions.edit(other, transactions.textOf(other).replace('Income:Other', 'Income:Gifts'));
+		await press('Join them');
+
+		await findAlert(CHANGED);
+		expect(backend.saved).toEqual([]);
+		expect(transactions.get(id).kind).toBe('spending');
+	});
+
+	it('says why it failed', async () => {
+		await openPayment();
+		await choose(CLOSEST);
+		backend.failNext('POST', /\/join$/, 'The disk is full');
+		await press('Join them');
+
+		await findAlert('The disk is full');
+		await settle();
+		expect(listed()).toEqual(expect.arrayContaining([PAYMENT, CLOSEST]));
+	});
+
+	it('offers nothing when there is no other half', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		await openText(WHOLE_FOODS, wholeFoods);
+		await press("It's a move");
+		await settle();
+		expect(screen.queryByRole('list', { name: HALVES })).toBeNull();
+	});
+
+	it('leaves the move by hand when the halves cannot be loaded', async () => {
+		addBooks();
+		backend.failAll('GET', /\/halves$/, 'The disk is full');
+		await openList();
+		await openText(WHOLE_FOODS, transactions.all[1]!.id);
+		const button = await screen.findByRole('button', { name: "It's a move" });
+		await waitFor(() => expect(button).toBeEnabled());
+		await click(button);
+		await settle();
+		expect(screen.queryByRole('list', { name: HALVES })).toBeNull();
+		expect(screen.getByRole('textbox', { name: 'hledger text' })).toBeInTheDocument();
+	});
+});

@@ -2,8 +2,8 @@
 
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import { expect } from 'vitest';
-import { labelsIn, retype, textIn, typeOver } from '$lib/ui/testing/editor';
+import { expect, vi } from 'vitest';
+import { labelsIn, retype, textIn, typeHere, typeOver } from '$lib/ui/testing/editor';
 import {
 	address,
 	backend,
@@ -188,6 +188,51 @@ export async function write(text: string): Promise<void> {
 /** Types something else over some words, as someone who changes only those. */
 export async function rewrite(words: string, others: string): Promise<void> {
 	retype(editor(), words, others);
+	await tick();
+}
+
+/** Lets time pass, also on the clock, which stands still in the tests. */
+async function pause(ms: number): Promise<void> {
+	await new Promise((resolve) => setTimeout(resolve, ms));
+	vi.setSystemTime(Date.now() + ms);
+}
+
+/** The names in the list of suggestions, from top to bottom. Empty when it isn't open. */
+export function suggested(): string[] {
+	const list = screen.queryByRole('listbox', { name: 'Suggestions' });
+	return list ? within(list).getAllByRole('option').map(textOf) : [];
+}
+
+export const suggestion = (name: string | RegExp) =>
+	within(screen.getByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name });
+
+/** Types where the cursor is, letter by letter. `rewrite` leaves it behind what it wrote. */
+export async function typeAt(text: string): Promise<void> {
+	typeHere(editor(), text);
+	await tick();
+}
+
+/** Waits until the suggestions are there, and as long as it takes someone to see them. */
+export async function findSuggestion(name: string | RegExp): Promise<HTMLElement> {
+	await waitFor(() => expect(suggestion(name)).toBeInTheDocument());
+	await pause(120);
+	return suggestion(name);
+}
+
+/** Everything a mouse or a finger tells a page about a press. */
+export async function pressWith(pointer: 'mouse' | 'touch', on: HTMLElement): Promise<void> {
+	const [as, inside] = [{ pointerType: pointer, button: 0 }, () => document.contains(on)];
+	await fireEvent.pointerDown(on, as);
+	if (pointer === 'mouse') await fireEvent.mouseDown(on, { button: 0 });
+	else await fireEvent.touchStart(on);
+	if (inside()) await fireEvent.pointerUp(on, as);
+	if (pointer === 'touch' && inside()) {
+		// Browsers send these after a tap, for pages that only know a mouse.
+		await fireEvent.touchEnd(on);
+		if (inside()) await fireEvent.mouseDown(on, { button: 0 });
+	}
+	if (inside()) await fireEvent.mouseUp(on, { button: 0 });
+	if (inside()) await fireEvent.click(on);
 	await tick();
 }
 

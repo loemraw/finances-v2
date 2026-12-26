@@ -75,7 +75,6 @@ export const LIST_CHANGED = 'What there is to review changed since you opened it
 const isOwn = (account: string) => /^(Assets|Liabilities):/.test(account);
 const isCategory = (account: string) => /^(Income|Expenses):/.test(account);
 const isPosting = (line: string) => /^\s+[^\s;]/.test(line);
-const isCalled = (name: string) => (account: { id: string }) => account.id === name;
 const unique = (names: string[]) => [...new Set(names)];
 
 /** hledger's refusal, and the line it is about if it is a single one. */
@@ -198,6 +197,9 @@ export class FakeTransactions {
 			['GET', /^\/api\/transactions$/, (query) => this.list(query)],
 			['GET', /^\/api\/categories$/, () => ({ status: 200, body: this.categories() })],
 			['POST', /^\/api\/transactions$/, (_, body) => this.create(body)],
+			['GET', /^\/api\/payees$/, () => ({ status: 200, body: this.payees() })],
+			['GET', /^\/api\/transactions\/([^/]+)\/halves$/, (_, __, id) => this.halves(id)],
+			['POST', /^\/api\/transactions\/([^/]+)\/join$/, (_, body, id) => this.join(id, body)],
 			['POST', /^\/api\/transactions\/review$/, (_, body) => this.markAll(body)],
 			['PATCH', /^\/api\/transactions\/([^/]+)$/, (_, body, id) => this.change(id, body)],
 			['POST', /^\/api\/entries\/read$/, (_, body) => this.readUnsaved(body)],
@@ -339,6 +341,64 @@ export class FakeTransactions {
 		return { categories };
 	}
 
+	private isKnown(name: string): boolean {
+		return this.declared.has(name) || this.backend.accounts.some(({ id }) => id === name);
+	}
+
+	/** The most used first, and in the order of the alphabet if they are used as much. */
+	private payees() {
+		const names = this.all.map(({ payee }) => payee);
+		const payees = unique(names).map((name) => ({
+			name,
+			used: names.filter((other) => other === name).length
+		}));
+		return { payees: payees.sort((a, b) => b.used - a.used || compare(a.name, b.name)) };
+	}
+
+	/** Those that could be the other half of a move, the closest first. */
+	halvesOf(id: string): Transaction[] {
+		const one = this.get(id);
+		const isHalf = ({ accounts, categories, change }: Transaction) =>
+			accounts.length === 1 && categories.length === 1 && change.length === 1;
+		const days = ({ date }: Transaction) =>
+			Math.abs(Date.parse(date) - Date.parse(one.date)) / 86_400_000;
+		if (!isHalf(one)) return [];
+		return this.all
+			.filter((other) => isHalf(other) && other.accounts[0] !== one.accounts[0])
+			.filter(({ change }) => sum([...change, ...one.change]).length === 0)
+			.filter((other) => days(other) <= 10)
+			.sort((a, b) => days(a) - days(b))
+			.slice(0, 5);
+	}
+
+	private halves(id: string): Answer | null {
+		if (!this.has(id)) return null;
+		return { status: 200, body: { transactions: this.halvesOf(id) } };
+	}
+
+	private join(id: string, body: Body): Answer | null {
+		if (!this.has(id)) return null;
+		only(body, ['expected', 'other', 'other_expected']);
+		const stored = this.expected(id, body);
+		const second = this.expected(required(body, 'other'), {
+			expected: required(body, 'other_expected')
+		});
+		if (!this.halvesOf(id).some((other) => other.id === second.id)) {
+			throw new Refusal(422, "These aren't the two halves of a move");
+		}
+		const [first = ''] = stored.text.split('\n');
+		const [own] = this.get(id).change;
+		const [account] = this.get(second.id).accounts;
+		const written = (name: string, { asset, quantity }: Amount) =>
+			`    ${name}  ${quantity} ${asset}`;
+		const text = [first, written(this.get(id).accounts[0]!, own!), `    ${account!}`].join('\n');
+		return this.backend.write(`Join ${this.get(id).payee}`, () => {
+			this.edit(id, text);
+			this.stored.splice(this.stored.indexOf(second), 1);
+			return { status: 200, body: this.get(id) };
+		});
+	}
+
 	private knownCategory(id: string): string {
 		if (!this.declared.has(id)) throw new Refusal(422, `There is no category called ${id}`);
 		return id;
@@ -444,7 +504,7 @@ export class FakeTransactions {
 		});
 		const parts = found.postings.map(({ account, amount }, index) => {
 			const { line, said } = lines[index]!;
-			const is_new = !this.declared.has(account) && !this.backend.accounts.some(isCalled(account));
+			const is_new = !this.isKnown(account);
 			return { line, account, amounts: [amount], is_rest: !/\S {2,}\S/.test(said), is_new };
 		});
 		return { review: found.review, parts, problem: null };
@@ -456,10 +516,18 @@ export class FakeTransactions {
 	}
 
 	private replace(id: string, body: Body): Answer {
-		only(body, ['expected', 'text']);
+		only(body, ['expected', 'text', 'new_categories']);
 		this.expected(id, body);
 		const entry = required(body, 'text');
-		read({ id, text: entry });
+		const { accounts, categories } = read({ id, text: entry });
+		const added = (body.new_categories ?? []) as string[];
+		if (!added.every((name) => isCategory(name) && categories.includes(name))) {
+			throw new Refusal(422, 'A new category is under Income or Expenses, and in the text');
+		}
+		const unknown = [...accounts, ...categories].find(
+			(name) => !added.includes(name) && !this.isKnown(name)
+		);
+		if (unknown) throw new Refusal(422, `There is no account called ${unknown}`);
 		return this.backend.write(`Edit ${this.get(id).payee}`, () => {
 			this.edit(id, entry);
 			return this.entry(id)!;
