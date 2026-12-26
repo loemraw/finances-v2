@@ -2,9 +2,8 @@
 
 Each line is a comment with JSON in it. One with an `id` is a transaction at the bank. One without
 says how far an account is: from which day on it takes transactions (`since`), when its last
-complete sync was (`synced`), which accounts at the bank it was before (`before`), whether it had
-transactions already, so that someone may have entered what posts later (`continues`), and whether
-its opening balance waits until someone says what the bank's sign means (`unopened`).
+complete sync was (`synced`), which accounts at the bank it was before (`before`), and whether it
+had transactions already, so that someone may have entered what posts later (`continues`).
 
 `account` is what the `synced:` tag of an account in the books says. As all of this is in the
 books, undoing a sync also undoes what the app knows about it.
@@ -40,7 +39,6 @@ class Progress:
     synced: date | None = None
     before: tuple[str, ...] = ()
     continues: bool = False
-    unopened: bool = False
 
     def takes(self, sent: BankTransaction) -> bool:
         """Whether it's from the time that the bank keeps the account."""
@@ -101,7 +99,6 @@ class BankJournal:
                 synced=datetime.fromisoformat(synced).astimezone().date() if synced else None,
                 before=tuple(line.get("before", ())),
                 continues=bool(line.get("continues")),
-                unopened=bool(line.get("unopened")),
             )
         except (KeyError, TypeError, ValueError):
             return None  # someone has changed the line by hand
@@ -114,7 +111,6 @@ class BankJournal:
         synced: datetime | None,
         before: Iterable[str],
         continues: bool,
-        unopened: bool = False,
     ) -> None:
         line: _Line = {
             "account": account,
@@ -125,8 +121,6 @@ class BankJournal:
             line["before"] = before
         if continues:
             line["continues"] = True
-        if unopened:
-            line["unopened"] = True
         self._put(self._progress.setdefault(account, len(self._lines)), line)
 
     def names_of(self, account: str) -> tuple[str, ...]:

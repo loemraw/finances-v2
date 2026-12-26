@@ -401,6 +401,7 @@ export interface components {
         AccountOut: {
             /** Bank */
             bank: string | null;
+            bank_problem: components["schemas"]["ProblemOut"] | null;
             bank_says: components["schemas"]["BankSaysOut"] | null;
             /** Closed */
             closed: string | null;

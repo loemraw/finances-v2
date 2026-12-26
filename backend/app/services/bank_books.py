@@ -23,7 +23,6 @@ from ..books import (
     exact_account,
     exactly,
     table,
-    without_lot,
 )
 from ..money import plain
 from ..schemas import BankAccountIn
@@ -228,7 +227,9 @@ def _choose(
                 raise DomainValidationError("Say whether its balance is what you owe.")
         except (ConflictError, DomainValidationError, NotFoundError) as exc:
             raise type(exc)(f"{for_a_line(choice.name)}: {exc}") from exc
-        draft.tag_account(account_id, {"synced": reference})
+        # One without any transactions gets an opening balance, like a new one.
+        unopened = "yes" if after_latest is None else None
+        draft.tag_account(account_id, {"synced": reference, "unopened": unopened})
         if kind in OWED_KINDS and asked.owed is not None:
             say_owed(draft, account_id, asked.owed)
         journal.set_progress(
@@ -236,7 +237,6 @@ def _choose(
             since=after_latest or since,
             synced=None,
             before=before,
-            # One without any transactions gets an opening balance, like a new one.
             continues=after_latest is not None,
         )
 
@@ -288,11 +288,7 @@ def bring_in(
     whole = {link.id for link, at in present if not (is_incomplete or at.problem)}
     # A first sync that isn't complete would leave the opening balance wrong, so it waits.
     ready = [(link, at) for link, at in present if link.progress.synced or link.id in whole]
-    is_empty = {link.id for link, _ in ready if not link.progress.synced}
-    if is_empty:
-        used = draft.lines("accounts", "--used", OWNED)
-        is_empty -= set(map(without_lot, used))
-    unopened = is_empty | {link.id for link, _ in ready if link.progress.unopened}
+    unopened = {link.id for link, _ in ready if link.account.is_unopened}
     # Until someone says what a positive balance means, what the account holds waits.
     waiting = {link.id for link, at in ready if link.account.asks_owed(at.balance)}
     settled = [(link, at) for link, at in ready if link.id in whole - waiting]
@@ -304,6 +300,9 @@ def bring_in(
     work.open([(link, at) for link, at in settled if link.account.is_everyday], unopened)
     kept = [(link, at) for link, at in settled if not link.account.is_everyday]
     work.record_holdings(kept, unopened)
+    for link, _ in settled:
+        if link.id in unopened:
+            draft.tag_account(link.id, {"unopened": None})
     work.confirm()
 
     is_first = any(not link.progress.synced for link, _ in ready)
@@ -316,7 +315,6 @@ def bring_in(
                     synced=started,
                     before=link.progress.before,
                     continues=link.progress.continues,
-                    unopened=link.id in unopened & waiting,
                 )
         draft.put(FILE, journal.text())
     summary = str(work.counts)
@@ -542,18 +540,36 @@ class _Work:
     # What accounts hold
 
     def open(self, everyday: Sequence[tuple[Link, BankAccount]], unopened: Set[str]) -> None:
-        """Start accounts so that they end at what the bank says."""
+        """Start accounts so that they end at what the bank says.
+
+        What someone has entered meanwhile stays. An update leaves its account with the same
+        amount whatever came before, so what it changed doesn't tell how the account started.
+        """
         opening = [(link, at) for link, at in everyday if link.id in unopened]
         if not opening:
             return
         self._draft.declare_account(OPENING)
-        [said] = self._draft.outputs(quantities_command(self._assets.values()))
+        today = date.today()
+        said, printed = self._draft.outputs(
+            quantities_command(self._assets.values(), today),
+            [
+                *("print", "-O", "json", "-e", str(today + timedelta(days=1))),
+                *(exact_account(link.id) for link, _ in opening),
+            ],
+        )
         has = read_quantities(said)
+        updates = list(read_updates(printed))
         for link, at in opening:
             asset, holds = self._money(at.asset), _signed(link, at)
-            # What hledger says has many zeros at its end.
-            amount = Decimal(plain(holds - has.get(link.id, {}).get(asset, Decimal(0))))
             day = link.progress.since - timedelta(days=1)
+            changed = [
+                update.changed
+                for update in updates
+                if (update.account, update.asset) == (link.id, asset) and update.day > str(day)
+            ]
+            others = has.get(link.id, {}).get(asset, Decimal(0)) - sum(changed)
+            # What hledger says has many zeros at its end.
+            amount = Decimal(plain(holds - others))
             entry_id = self._draft.add(
                 f"{day} Opening balance\n"
                 f"    {link.id}    {self._draft.amount(amount, asset)}\n"
@@ -561,7 +577,8 @@ class _Work:
             )
             self.counts.balances.add(link.id)
             self._sample(entry_id, link, day, amount, asset)
-            self._questions.append(_ends_at(link.id, holds, asset))
+            if not changed:
+                self._questions.append(_ends_at(link.id, holds, asset, today))
 
     def record_holdings(self, kept: Sequence[tuple[Link, BankAccount]], unopened: Set[str]) -> None:
         """Record shares, prices and cash where the books have something else."""
@@ -704,14 +721,14 @@ def _decimals(number: Decimal) -> int:
     return len(f"{number:f}".partition(".")[2])
 
 
-def _ends_at(account_id: str, holds: Decimal, asset: str) -> Question:
+def _ends_at(account_id: str, holds: Decimal, asset: str, day: date) -> Question:
     def judge(answer: str) -> None:
         if read_quantities(answer).get(account_id, {}).get(asset, 0) != holds:
             raise DomainValidationError(
                 f"{account_id} wouldn't end at what the bank says, so nothing was brought in."
             )
 
-    return Question(quantities_command([asset]), judge)
+    return Question(quantities_command([asset], day), judge)
 
 
 # Moves

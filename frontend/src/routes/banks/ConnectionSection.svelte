@@ -57,7 +57,7 @@
 			.filter((at) => at.account !== null)
 			.map((at) => {
 				const account = accounts.find((known) => known.id === at.account);
-				return { at, name: account?.name ?? at.name, bank: account?.bank ?? at.bank };
+				return { at, account, name: account?.name ?? at.name, bank: account?.bank ?? at.bank };
 			})
 	);
 	const names = $derived(tellApart(here));
@@ -250,16 +250,16 @@
 
 	{#if here.length > 0}
 		<ul class="ui-rows">
-			{#each here as account (account.at.id)}
-				{@const { at } = account}
+			{#each here as shown (shown.at.id)}
+				{@const { at, account } = shown}
 				{@const answer = owedAnswer(at)}
 				{@const saying = said?.id === at.id && said.state === 'saving' ? said.owed : null}
 				<li class="ui-rows__item">
 					<div class="ui-rows__line">
 						<a class="ui-inline-link" href={accountAddress(at.account ?? '')}>
-							{names.get(account)}
+							{names.get(shown)}
 						</a>
-						<BankBalance {at} />
+						<BankBalance {at} {account} />
 					</div>
 					{#if at.problem}
 						<ProblemNotice problem={at.problem} />
