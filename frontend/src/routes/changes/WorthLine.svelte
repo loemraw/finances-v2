@@ -7,7 +7,7 @@
 	import type { Day } from './data';
 
 	interface Props {
-		/** What the line is of. */
+		/** Whose worth it is. */
 		name: string;
 		/** The latest first. */
 		days: Day[];
@@ -16,19 +16,21 @@
 		since: string;
 		until: string;
 		of: string | null;
-		onchoose: (asked: { since: string; until: string }) => void;
 	}
 
-	let { name, days, main, since, until, of, onchoose }: Props = $props();
+	let { name, days, main, since, until, of }: Props = $props();
 
 	const HEIGHT = 200;
 	const TOP = 20;
-	const BOTTOM = 6;
+	const BOTTOM = 26;
+	/** What stays free at both ends, and about what a digit takes. */
+	const EDGE = 8;
+	const DIGIT = 7.5;
 	const TICKS = 3;
 
 	const id = $props.id();
 	let width = $state(0);
-	/** The day under the pointer, or the one that the keyboard has got to. */
+	/** The day under the pointer. */
 	let reached = $state<number | null>(null);
 
 	interface Point {
@@ -57,12 +59,15 @@
 
 	/** Until the page is laid out, any width will do. */
 	const across = $derived(width || 640);
-	const x = $derived(scaleLinear([0, Math.max(dates.length - 1, 1)], [1, across - 1]));
 	const y = $derived.by(() => {
 		const [low, high] = [lowest?.value ?? 0, highest?.value ?? 0];
 		const domain = low === high ? [low - 1, high + 1] : [low, high];
-		return scaleLinear(domain, [HEIGHT - BOTTOM, TOP]).nice(TICKS);
+		return scaleLinear(domain, [HEIGHT - BOTTOM - EDGE, TOP]).nice(TICKS);
 	});
+	const ticks = $derived(y.ticks(TICKS));
+	/** The amounts stand left of the line, so that it never crosses them. */
+	const left = $derived(2 * EDGE + Math.max(...ticks.map((tick) => label(tick).length), 0) * DIGIT);
+	const x = $derived(scaleLinear([0, Math.max(dates.length - 1, 1)], [left, across - EDGE]));
 	const draw = $derived(
 		line<{ index: number; value: number | null }>()
 			.defined(({ value }) => value !== null)
@@ -97,90 +102,79 @@
 		return Number.isInteger(tick) ? text.replace(/\.0+(?!\d)/, '') : text;
 	}
 
-	/** The period that ends on a day, if that's the only one in it. */
-	function dayAt(index: number): { since: string; until: string } | null {
-		const day = dates[index];
-		return day === undefined ? null : { since: addDays(day, -1), until: day };
-	}
+	/** Everything from halfway after the day before to halfway before the next one. */
+	const step = $derived((across - EDGE - left) / Math.max(dates.length - 1, 1));
 
-	function indexAt(event: MouseEvent & { currentTarget: HTMLElement }): number {
-		const box = event.currentTarget.getBoundingClientRect();
-		const index = Math.round(x.invert(event.clientX - box.left));
-		return Math.min(Math.max(index, 0), dates.length - 1);
-	}
-
-	function choose(index: number) {
-		const day = dayAt(index);
-		if (day) {
-			onchoose(day);
-		}
-	}
-
-	function press(event: KeyboardEvent) {
-		if (event.key === 'Enter') {
-			choose(reached ?? to);
-		} else if (event.key === 'Escape') {
-			reached = null;
-		}
+	function nameOf(day: Day): string {
+		const value = day.end.value === null ? 'no price' : formatMoney(day.end.value, main);
+		return `${formatRecentDate(day.date)}, ${value}`;
 	}
 </script>
 
-<div class="ui-line" data-stay>
+<div class="ui-line">
 	<div class="ui-line__plot" bind:clientWidth={width}>
 		<svg
 			class="ui-line__drawing"
 			viewBox="0 0 {across} {HEIGHT}"
 			height={HEIGHT}
-			role="img"
+			role="group"
 			aria-label={title}
 			aria-describedby="{id}-description"
 		>
 			<desc id="{id}-description">{description}</desc>
 			{#if to > from}
-				<rect class="ui-line__period" x={x(from)} width={x(to) - x(from)} y="0" height={HEIGHT} />
+				<rect
+					class="ui-line__period"
+					x={x(from)}
+					width={x(to) - x(from)}
+					y="0"
+					height={HEIGHT - BOTTOM}
+				/>
 			{/if}
-			{#each y.ticks(TICKS) as tick (tick)}
-				<line class="ui-line__rule" x1="0" x2={across} y1={y(tick)} y2={y(tick)} />
-				<text class="ui-line__label" x="0" y={y(tick) - 4}>{label(tick)}</text>
+			{#each ticks as tick (tick)}
+				<line class="ui-line__rule" x1={left} x2={across} y1={y(tick)} y2={y(tick)} />
+				<text class="ui-line__label" x={EDGE} y={y(tick)} dy="0.35em">{label(tick)}</text>
 			{/each}
+			<text class="ui-line__label" x={x(0)} y={HEIGHT - EDGE}>
+				{formatRecentDate(dates[0] ?? since)}
+			</text>
+			<text class="ui-line__label" x={across - EDGE} y={HEIGHT - EDGE} text-anchor="end">
+				{formatRecentDate(dates.at(-1) ?? until)}
+			</text>
 			<path class="ui-line__path" d={draw(all)} />
 			{#if to > from}
 				<path class="ui-line__path" data-period d={draw(all.slice(from, to + 1))} />
 			{/if}
 			{#if at}
-				<line class="ui-line__pointer" x1={x(at.index)} x2={x(at.index)} y1="0" y2={HEIGHT} />
+				<line
+					class="ui-line__pointer"
+					x1={x(at.index)}
+					x2={x(at.index)}
+					y1="0"
+					y2={HEIGHT - BOTTOM}
+				/>
 				<circle class="ui-line__point" cx={x(at.index)} cy={y(at.value)} r="4" />
 			{/if}
+			<!-- Not stops for the Tab key, because there can be hundreds. The table has the same links. -->
+			{#each days as day, back (day.date)}
+				{@const index = days.length - 1 - back}
+				<a
+					href={changesAddress({ since: addDays(day.date, -1), until: day.date, of })}
+					aria-label={nameOf(day)}
+					tabindex="-1"
+					data-sveltekit-noscroll
+					onpointerenter={() => (reached = index)}
+					onpointerleave={() => (reached = null)}
+				>
+					<rect class="ui-line__day" x={x(index) - step / 2} width={step} y="0" height={HEIGHT} />
+				</a>
+			{/each}
 		</svg>
-		<!-- One stop for the keyboard, where the arrow keys go from day to day. -->
-		<input
-			type="range"
-			class="ui-line__days"
-			aria-label="Day"
-			aria-valuetext={at
-				? `${formatRecentDate(at.date)}, ${formatMoney(at.amount, main)}`
-				: formatRecentDate(dates[reached ?? to] ?? until)}
-			min="0"
-			max={dates.length - 1}
-			value={reached ?? to}
-			oninput={(event) => (reached = event.currentTarget.valueAsNumber)}
-			onpointermove={(event) => (reached = indexAt(event))}
-			onpointerleave={(event) => event.pointerType === 'mouse' && (reached = null)}
-			onclick={(event) => choose(indexAt(event))}
-			onkeydown={press}
-		/>
-	</div>
-	<div class="ui-line__ends">
-		<span>{formatRecentDate(dates[0] ?? since)}</span>
-		<span>{formatRecentDate(dates.at(-1) ?? until)}</span>
 	</div>
 	<p class="ui-line__said">
 		{#if at}
-			{@const day = dayAt(at.index)}
-			{formatRecentDate(at.date)}: <span class="ui-amount">{formatMoney(at.amount, main)}</span>.
-			{#if day}
-				<a class="ui-inline-link" href={changesAddress({ ...day, of })}>What changed that day</a>
-			{/if}
+			{formatRecentDate(at.date)}:
+			<span class="ui-amount">{formatMoney(at.amount, main)}</span>
 		{:else if highest && lowest}
 			Highest <span class="ui-amount">{formatMoney(highest.amount, main)}</span> on
 			{formatRecentDate(highest.date)}, lowest

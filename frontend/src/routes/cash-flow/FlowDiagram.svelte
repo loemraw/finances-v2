@@ -11,7 +11,7 @@
 	const ROW = 30;
 	const THICK = 10;
 	/** About what a letter takes. */
-	const LETTER = 7;
+	const LETTER = 6.5;
 
 	let width = $state(0);
 	/** What someone points at, or has got to with the keyboard. */

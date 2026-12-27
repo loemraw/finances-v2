@@ -2,7 +2,6 @@ import { api, unwrap, type Schemas } from '$lib/api/client';
 import { withBook, type Asset, type Failed, type Fetch, type Ready } from '$lib/books/book';
 import { addDays, daysBetween, isDay, monthsBefore } from '$lib/days';
 import { formatMonth, formatMonthName, formatRecentDate } from '$lib/format';
-import { today } from '$lib/input';
 import { loadAccounts } from '../accounts/data';
 
 export type Flow = Schemas['FlowOut'];
@@ -18,6 +17,8 @@ export interface Period {
 }
 
 export interface FlowData {
+	/** Where the books are, which may not be the browser's. */
+	today: string;
 	period: Period;
 	flow: Flow;
 	main: string;
@@ -35,12 +36,12 @@ export type FlowPage =
 	  });
 
 export function loadFlowPage(params: URLSearchParams, fetch?: Fetch): Promise<FlowPage> {
-	const period = readPeriod(params);
 	return withBook<FlowPage>(fetch, async (loading) => {
-		const { main, assets, problem } = await loading;
+		const { today, main, assets, problem } = await loading;
 		if (main === null) {
 			return { state: 'no-main', problem };
 		}
+		const period = readPeriod(params, today);
 		if (period === null) {
 			const reason = "The address asks for a period that there isn't.";
 			return { state: 'failed', problem, reason, isNoPeriod: true };
@@ -53,15 +54,15 @@ export function loadFlowPage(params: URLSearchParams, fetch?: Fetch): Promise<Fl
 		if (!accounts.some((account) => account.everyday)) {
 			return { state: 'no-everyday', problem };
 		}
-		return { state: 'ready', problem, period, flow, main, assets };
+		return { state: 'ready', problem, today, period, flow, main, assets };
 	});
 }
 
 export const KINDS: { value: PeriodKind; label: string }[] = [
-	{ value: 'month', label: 'A month' },
-	{ value: 'quarter', label: 'A quarter' },
-	{ value: 'year', label: 'A year' },
-	{ value: 'days', label: 'Any two days' }
+	{ value: 'month', label: 'Month' },
+	{ value: 'quarter', label: 'Quarter' },
+	{ value: 'year', label: 'Year' },
+	{ value: 'days', label: 'Other days…' }
 ];
 
 const MONTHS = { month: 1, quarter: 3, year: 12 };
@@ -75,7 +76,7 @@ export function periodAround(kind: Exclude<PeriodKind, 'days'>, day: string): Pe
 }
 
 /** What the address asks for, which is this month if it says nothing. */
-function readPeriod(params: URLSearchParams): Period | null {
+function readPeriod(params: URLSearchParams, today: string): Period | null {
 	const [from, to] = [params.get('from'), params.get('to')];
 	if (from !== null || to !== null) {
 		const isReal = from !== null && to !== null && isDay(from) && isDay(to) && from <= to;
@@ -89,7 +90,7 @@ function readPeriod(params: URLSearchParams): Period | null {
 			? `${params.get('year')}-01-01`
 			: params.has('month')
 				? `${params.get('month')}-01`
-				: today();
+				: today;
 	const kind = params.has('quarter') ? 'quarter' : params.has('year') ? 'year' : 'month';
 	// The books and hledger both go on beyond these, but nobody's money does.
 	return isDay(day) && day >= '1000' && day < '9000' ? periodAround(kind, day) : null;
@@ -117,15 +118,13 @@ export function periodAfter(period: Period, count: 1 | -1): Period {
 }
 
 /** Another kind of period, around what's shown now: today if that's in it, or its end. */
-export function switchTo(kind: PeriodKind, { from, to }: Period): Period {
-	const now = today();
+export function switchTo(kind: PeriodKind, { from, to }: Period, now: string): Period {
 	return kind === 'days'
 		? { kind, from, to }
 		: periodAround(kind, from <= now && now <= to ? now : to);
 }
 
-export function isCurrent({ from, to }: Period): boolean {
-	const now = today();
+export function isCurrent({ from, to }: Period, now: string): boolean {
 	return from <= now && now <= to;
 }
 

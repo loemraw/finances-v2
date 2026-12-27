@@ -2,7 +2,8 @@
 	import { DayField, SelectField } from '$lib/ui';
 	import { KINDS, switchTo, type Period, type PeriodKind } from './data';
 
-	let { period, onask }: { period: Period; onask: (period: Period) => void } = $props();
+	let { today, period, onask }: { today: string; period: Period; onask: (period: Period) => void } =
+		$props();
 
 	let error = $state<string | undefined>();
 
@@ -25,7 +26,7 @@
 		label="Period"
 		options={KINDS}
 		value={period.kind}
-		onchoose={(kind) => onask(switchTo(kind as PeriodKind, period))}
+		onchoose={(kind) => onask(switchTo(kind as PeriodKind, period, today))}
 	/>
 	{#if period.kind === 'days'}
 		<DayField label="From" value={period.from} onchoose={(from) => choose({ from })} {error} />

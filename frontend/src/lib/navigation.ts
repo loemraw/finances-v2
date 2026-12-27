@@ -3,9 +3,9 @@
 /** The main sections, in the order the main navigation shows them. */
 export const MAIN_SECTIONS = [
 	{ label: 'Accounts', href: '/accounts' },
-	{ label: 'What changed', href: '/changes' },
 	{ label: 'Transactions', href: '/transactions' },
 	{ label: 'Budgets', href: '/budgets' },
+	{ label: 'What changed', href: '/changes' },
 	{ label: 'Cash flow', href: '/cash-flow' },
 	{ label: 'History', href: '/history' }
 ];

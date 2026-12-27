@@ -13,14 +13,26 @@
 
 	let { reasons, main, accounts }: Props = $props();
 
-	/** With whom it was. If there may be others, it starts with how many transactions there are. */
-	function describe({ count, payees }: Reason): string {
+	/** The backend names no more than these, so there may be others. */
+	const MOST_PAYEES = 3;
+
+	/** With whom it was, or what it means if it wasn't with anyone. */
+	function describe({ kind, count, payees }: Reason): string {
+		if (kind === 'added') {
+			return 'What accounts already held when they were added';
+		}
+		if (kind === 'unexplained') {
+			return 'Balances were updated without a transaction that says why';
+		}
 		const names = formatList(payees);
 		if (payees.length > 0 && count <= payees.length) {
 			return names;
 		}
 		const found = `${count} ${count === 1 ? 'transaction' : 'transactions'}`;
-		return names ? `${found}, mostly ${names}` : found;
+		if (!names) {
+			return found;
+		}
+		return `${found}${payees.length < MOST_PAYEES ? ' with' : ', mostly'} ${names}`;
 	}
 </script>
 

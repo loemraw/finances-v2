@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { formatRecentDate } from '$lib/format';
-	import { today } from '$lib/input';
 	import { DayField, SelectField } from '$lib/ui';
 	import type { Account } from '../accounts/data';
 	import { dayOfStep, ofOptions, OTHER, sinceFor, sinceOptions, stepOf } from './data';
 
 	interface Props {
+		today: string;
 		since: string;
 		until: string;
 		of: string | null;
@@ -14,7 +14,7 @@
 		onask: (asked: { since?: string; until?: string; of?: string | null }) => void;
 	}
 
-	let { since, until, of, accounts, onask }: Props = $props();
+	let { today, since, until, of, accounts, onask }: Props = $props();
 
 	/** Someone wants another day than the list has, and hasn't chosen it yet. */
 	let isOther = $state(false);
@@ -51,7 +51,7 @@
 	}
 
 	function chooseUntil(day: string) {
-		untilError = day <= today() ? undefined : "Choose a day that isn't after today";
+		untilError = day <= today ? undefined : "Choose a day that isn't after today";
 		if (!untilError) {
 			onask({ until: day, since: sinceFor(day, since, until) });
 		}
@@ -68,7 +68,7 @@
 	/>
 	<SelectField
 		label="Since"
-		options={sinceOptions(until)}
+		options={sinceOptions(until, today)}
 		value={step}
 		onchoose={(id) => void chooseStep(id)}
 	/>
@@ -82,5 +82,5 @@
 			onchoose={chooseSince}
 		/>
 	{/if}
-	<DayField label="Until" value={until} max={today()} error={untilError} onchoose={chooseUntil} />
+	<DayField label="Until" value={until} max={today} error={untilError} onchoose={chooseUntil} />
 </div>

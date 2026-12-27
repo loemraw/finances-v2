@@ -1,8 +1,7 @@
-import { api, ApiError, unwrap, type Schemas } from '$lib/api/client';
+import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import { withBook, type Asset, type Failed, type Fetch, type Ready } from '$lib/books/book';
 import { addDays, daysBetween, isDay, monthsBefore } from '$lib/days';
 import { formatRecentDate } from '$lib/format';
-import { today } from '$lib/input';
 import type { SelectGroup, SelectOption } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
 import { placeName } from '../budgets/data';
@@ -20,14 +19,19 @@ export interface Asked {
 	of: string | null;
 }
 
+/** One that can't be loaded doesn't keep the others from being shown. */
+export type Part<T> = { value: T } | { reason: string };
+
 export interface ChangesData {
+	/** Where the books are, which may not be the browser's. */
+	today: string;
 	since: string;
 	until: string;
 	/** An account, or null for the net worth. */
 	of: string | null;
-	change: Change;
+	change: Part<Change>;
 	/** Each day of the line, the latest first. */
-	days: Day[];
+	days: Part<Day[]>;
 	main: string;
 	assets: Asset[];
 	accounts: Account[];
@@ -47,48 +51,56 @@ const MOST_DAYS = 370;
 const NO_DAYS = 'The address asks for days that nothing can have changed between.';
 
 export async function loadChangesPage(asked: Asked, fetch?: Fetch): Promise<ChangesPage> {
-	const until = asked.until ?? today();
-	const isReal = isDay(until) && (asked.since === null || isDay(asked.since));
-	const since = isReal ? (asked.since ?? addDays(until, -2)) : '';
 	const { of } = asked;
 	return withBook<ChangesPage>(fetch, async (loading) => {
-		const { main, assets, problem } = await loading;
+		const { today, main, assets, problem } = await loading;
 		if (main === null) {
 			return { state: 'no-main', problem };
 		}
+		const until = asked.until ?? today;
+		const isReal = isDay(until) && (asked.since === null || isDay(asked.since));
+		const since = isReal ? (asked.since ?? addDays(until, -2)) : '';
 		if (!isReal || since >= until) {
 			return { state: 'failed', problem, reason: NO_DAYS, isNothing: true };
 		}
 		const account = of ?? undefined;
-		const line = lineOf(since, until);
-		try {
-			const [{ accounts }, change, { days }] = await Promise.all([
-				loadAccounts(fetch),
-				unwrap(
-					api.GET('/api/changes', { params: { query: { from: since, to: until, account } }, fetch })
-				),
-				unwrap(api.GET('/api/changes/days', { params: { query: { ...line, account } }, fetch }))
-			]);
-			return { state: 'ready', problem, since, until, of, change, days, main, assets, accounts };
-		} catch (err) {
-			if (err instanceof ApiError && err.status === 422) {
-				return { state: 'failed', problem, reason: err.message, isNothing: true };
+		const inPeriod = { from: since, to: until, account };
+		const inLine = { to: until, days: daysOfLine(since, until), account };
+		const [{ accounts }, changing, asking] = await Promise.all([
+			loadAccounts(fetch),
+			settle(unwrap(api.GET('/api/changes', { params: { query: inPeriod }, fetch }))),
+			settle(unwrap(api.GET('/api/changes/days', { params: { query: inLine }, fetch })))
+		]);
+		if ('error' in changing && 'error' in asking) {
+			const { error } = changing;
+			if (error instanceof ApiError && error.status === 422) {
+				return { state: 'failed', problem, reason: error.message, isNothing: true };
 			}
-			throw err;
+			throw error;
 		}
+		const change = 'error' in changing ? { reason: reasonFor(changing.error) } : changing;
+		const days =
+			'error' in asking ? { reason: reasonFor(asking.error) } : { value: asking.value.days };
+		const period = { today, since, until, of };
+		return { state: 'ready', problem, ...period, change, days, main, assets, accounts };
 	});
 }
 
-/**
- * The days of the line: the period that's chosen, and at least a month. In the last month it's
- * always that one, so that it stays the same while someone looks at one day after another.
- */
-function lineOf(since: string, until: string): { to: string; days: number } {
-	const now = today();
-	const to = until < now && until >= monthsBefore(now, 1) ? now : until;
-	const month = monthsBefore(to, 1);
-	const count = daysBetween(since < month ? since : month, to) + 1;
-	return { to, days: Math.min(count, MOST_DAYS) };
+function settle<T>(asked: Promise<T>): Promise<{ value: T } | { error: unknown }> {
+	return asked.then(
+		(value) => ({ value }),
+		(error: unknown) => ({ error })
+	);
+}
+
+/** The most days in "Day by day". */
+export const LISTED = 30;
+
+/** How many days the line has up to the last one: the period that's chosen, and at least a month. */
+function daysOfLine(since: string, until: string): number {
+	const month = monthsBefore(until, 1);
+	const count = daysBetween(since < month ? since : month, until) + 1;
+	return Math.min(Math.max(count, LISTED), MOST_DAYS);
 }
 
 /** What the books said at the end of a day, if that isn't what they say now. */
@@ -113,8 +125,8 @@ const STEPS: { id: string; ago: string; before: string; from: (until: string) =>
 	{ id: '1y', ago: 'A year ago', before: 'A year before', from: (day) => monthsBefore(day, 12) }
 ];
 
-export function sinceOptions(until: string): SelectOption[] {
-	const isToday = until === today();
+export function sinceOptions(until: string, today: string): SelectOption[] {
+	const isToday = until === today;
 	return [
 		...STEPS.map(({ id, ago, before }) => ({ value: id, label: isToday ? ago : before })),
 		{ value: OTHER, label: 'Another day…' }
@@ -161,8 +173,8 @@ export function reasonName(
 }
 
 /** "since Dec 24", "on Dec 24" for a single day, or "from Dec 10 to Dec 12". */
-export function periodWords(since: string, until: string): string {
-	if (until === today()) {
+export function periodWords(since: string, until: string, today: string): string {
+	if (until === today) {
 		return `since ${formatRecentDate(since)}`;
 	}
 	return addDays(since, 1) === until

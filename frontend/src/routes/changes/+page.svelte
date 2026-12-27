@@ -2,7 +2,6 @@
 	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
-	import { today } from '$lib/input';
 	import { reload } from '$lib/moves';
 	import { changesAddress } from '$lib/navigation';
 	import { LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
@@ -17,18 +16,20 @@
 	/** Go to what was chosen, without moving anything that's in view. */
 	function ask(asked: { since?: string; until?: string; of?: string | null }) {
 		if (data.state === 'ready') {
-			const { since, until, of } = { ...data, ...asked };
+			const { today, since, until, of } = { ...data, ...asked };
 			// Without a last day, a link that someone keeps goes on until the day it's opened.
-			const address = changesAddress({ since, until: until === today() ? null : until, of });
+			const address = changesAddress({ since, until: until === today ? null : until, of });
 			void goto(address, { keepFocus: true, noScroll: true });
 		}
 	}
 
-	/** Whoever followed a link gets to the answer. In a picker or the line, they stay there. */
+	/** Whoever followed a link gets to the answer. In a picker, they stay there. */
 	async function arrive() {
 		await tick();
 		if (!document.activeElement?.closest('[data-stay]')) {
-			const answer = document.querySelector<HTMLElement>('[data-answer], [data-retry], h1');
+			const answer =
+				document.querySelector<HTMLElement>('[data-answer], [data-retry]') ??
+				document.querySelector('h1');
 			answer?.focus({ preventScroll: true });
 		}
 	}
@@ -63,5 +64,5 @@
 	</div>
 {:else}
 	<Pickers {...data} onask={ask} />
-	<Answer {data} onask={ask} />
+	<Answer {data} />
 {/if}

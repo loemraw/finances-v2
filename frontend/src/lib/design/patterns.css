@@ -1148,21 +1148,9 @@
 		}
 	}
 
-	/* =========================================================================
-	 * Desktop Breakpoint (>= 768px)
-	 * ========================================================================= */
-
-	@media (min-width: 768px) {
-		.ui-skip-link__inner {
-			padding-inline: var(--layout-gutter-desktop);
-		}
-
-		.ui-topbar {
-			border-bottom: var(--topbar-border-width) solid var(--topbar-border-color);
-		}
-
+	/* The top bar needs more than the rest of the desktop layout, to fit its links in one row. */
+	@media (min-width: 880px) {
 		.ui-topbar__inner {
-			padding-inline: var(--layout-gutter-desktop);
 			min-height: 3rem;
 			align-items: stretch;
 		}
@@ -1206,6 +1194,24 @@
 
 		.ui-topbar__mobile-panel {
 			display: none;
+		}
+	}
+
+	/* =========================================================================
+	 * Desktop Breakpoint (>= 768px)
+	 * ========================================================================= */
+
+	@media (min-width: 768px) {
+		.ui-skip-link__inner {
+			padding-inline: var(--layout-gutter-desktop);
+		}
+
+		.ui-topbar {
+			border-bottom: var(--topbar-border-width) solid var(--topbar-border-color);
+		}
+
+		.ui-topbar__inner {
+			padding-inline: var(--layout-gutter-desktop);
 		}
 
 		.ui-container {
@@ -1697,7 +1703,6 @@
 
 	/* A line over days. Nothing in it is only said by a color. */
 	.ui-line__plot {
-		position: relative;
 		background-color: var(--table-bg);
 		border: var(--border-thin) solid var(--table-border-color);
 	}
@@ -1720,10 +1725,6 @@
 		fill: var(--table-aside-ink);
 		font-size: var(--text-xs);
 		font-variant-numeric: tabular-nums;
-	}
-
-	.ui-line__label {
-		transform: translateX(var(--space-2));
 	}
 
 	.ui-line__path {
@@ -1749,37 +1750,13 @@
 		stroke-width: 2;
 	}
 
-	/* The browser's own slider, over the whole drawing. Only its thumb isn't shown. */
-	.ui-line__days {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		margin: 0;
-		opacity: 0;
-		cursor: pointer;
+	/* One day's part of the drawing, which is a link. */
+	.ui-line__day {
+		fill: transparent;
 	}
 
-	.ui-line__plot:has(.ui-line__days:focus-visible) {
-		outline: var(--border-active) solid var(--color-focus-bg);
-		box-shadow: none;
-		border-color: var(--color-focus-ink);
-	}
-
-	.ui-line__ends {
-		display: flex;
-		justify-content: space-between;
-		font-size: var(--text-xs);
-		color: var(--table-aside-ink);
-	}
-
-	/* As high with a link in it as without. */
 	.ui-line__said {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		column-gap: 0.5ch;
-		min-height: var(--layout-touch-min);
+		margin-top: var(--space-2);
 		font-size: var(--text-sm);
 		color: var(--table-aside-ink);
 	}
@@ -1827,6 +1804,7 @@
 
 	.ui-flow a .ui-flow__name {
 		text-decoration: underline;
+		text-decoration-skip-ink: none;
 		text-underline-offset: 0.15em;
 	}
 
@@ -1844,9 +1822,10 @@
 		stroke-width: 10px;
 	}
 
+	/* A phone is too narrow for four columns with names. The table under it says the same. */
 	@media (max-width: 767.98px) {
 		.ui-flow__diagram {
-			order: 1;
+			display: none;
 		}
 	}
 

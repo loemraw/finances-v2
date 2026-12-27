@@ -2,7 +2,6 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
-	import { today } from '$lib/input';
 	import { reload } from '$lib/moves';
 	import { focusLost, LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import MonthFigure from '../budgets/MonthFigure.svelte';
@@ -32,8 +31,10 @@
 	$effect(() => {
 		if (data !== shown) {
 			shown = data;
-			void focusLost(() =>
-				document.querySelector<HTMLElement>('[data-period-title], [data-retry], h1')
+			void focusLost(
+				() =>
+					document.querySelector<HTMLElement>('[data-period-title], [data-retry]') ??
+					document.querySelector('h1')
 			);
 		}
 	});
@@ -68,15 +69,15 @@
 		<div><LinkButton href="/accounts">Go to Accounts</LinkButton></div>
 	</div>
 {:else}
-	{@const { period, flow, main, assets } = data}
-	<PeriodPicker {period} onask={ask} />
+	{@const { today, period, flow, main, assets } = data}
+	<PeriodPicker {today} {period} onask={ask} />
 	<div class="ui-section__header">
 		<h2 class="ui-section__title" tabindex="-1" data-period-title>{periodTitle(period)}</h2>
 		<nav class="ui-views" aria-label="Period" data-sveltekit-keepfocus data-sveltekit-noscroll>
 			<a href={periodAddress(periodAfter(period, -1))}>Previous</a>
 			<a href={periodAddress(periodAfter(period, 1))}>Next</a>
-			{#if period.kind !== 'days' && !isCurrent(period)}
-				<a href={periodAddress(periodAround(period.kind, today()))}>This {period.kind}</a>
+			{#if period.kind !== 'days' && !isCurrent(period, today)}
+				<a href={periodAddress(periodAround(period.kind, today))}>This {period.kind}</a>
 			{/if}
 		</nav>
 	</div>
