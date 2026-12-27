@@ -371,6 +371,79 @@ describe('a text that hledger cannot read', () => {
 	});
 });
 
+describe('the message of a save that failed', () => {
+	const said = (why: string) => textOf(document.body).split(why).length - 1;
+	const undo = () => fireEvent.keyDown(editor(), { key: 'z', ctrlKey: true });
+
+	/** Saves a text whose parts don't add up. */
+	async function saveInVain(): Promise<void> {
+		await openStore();
+		await rewrite('Sapphire', 'Sapphire  -1.00 USD');
+		await press('Save');
+		await findAlert(UNBALANCED);
+		await settle();
+		expect(said(UNBALANCED)).toBe(1);
+	}
+
+	it.each([
+		{ how: 'an undo', fix: undo },
+		{ how: 'typing', fix: () => rewrite('-1.00', '-62.10') }
+	])('goes with $how, and none comes when the text is right', async ({ fix }) => {
+		await saveInVain();
+		await fix();
+		await settle();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(said(UNBALANCED)).toBe(0);
+
+		await waitFor(() => expect(labels()[3]).toContain(CARD));
+		await wait(1500);
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(said(UNBALANCED)).toBe(0);
+	});
+
+	it('goes with typing, and comes back once if the text is still wrong', async () => {
+		await saveInVain();
+		await rewrite('-1.00', '-2.00');
+		const typedAt = performance.now();
+		await settle();
+		expect(said(UNBALANCED), 'nobody complains while someone is typing').toBe(0);
+
+		await waitFor(() => expect(said(UNBALANCED)).toBeGreaterThan(0), { timeout: 3000 });
+		expect(performance.now() - typedAt).toBeGreaterThan(950);
+		await wait(500);
+		expect(said(UNBALANCED)).toBe(1);
+	});
+
+	it('goes with typing when the app could not be reached', async () => {
+		await openStore();
+		await rewrite('62.10', '70.35');
+		backend.failNext('PUT', /./, undefined, 502);
+		await press('Save');
+		await findAlert(NO_ANSWER);
+		await settle();
+
+		await rewrite('70.35', '70.36');
+		await settle();
+		expect(screen.queryByRole('alert')).toBeNull();
+		await wait(1500);
+		expect(said(NO_ANSWER)).toBe(0);
+	});
+
+	it('stays when it is still true, because the transaction is gone', async () => {
+		const id = await openStore();
+		await rewrite('62.10', '70.35');
+		transactions.drop(id);
+		await press('Save');
+		await findAlert("isn't in your books any more");
+		await settle();
+
+		await undo();
+		await wait(1500);
+		expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+		await findAlert("isn't in your books any more");
+	});
+});
+
 describe('an account whose line break was deleted', () => {
 	const FOOD = 'Expenses:Food:Groceries';
 	const LINE = `    ${FOOD}  62.10 USD`;
