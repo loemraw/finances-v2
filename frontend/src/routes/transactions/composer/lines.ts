@@ -51,10 +51,13 @@ export function insideOf({ from, to, text }: Piece): Piece {
 		: { from, to, text };
 }
 
-/** What someone means who double-clicks: a payee, an account, or a number with its sign. */
+/**
+ * What someone means who double-clicks: a payee, an account, or a number. Its sign stays, so that
+ * typing another number doesn't make a refund of a purchase.
+ */
 export function wholeAt(line: string, number: number, at: number): Piece | null {
 	const { payee, account, amount } = readLine(line, number);
-	const numbers = [...(amount?.text.matchAll(/"[^"]*"|[-+]?\d[\d.,]*/g) ?? [])]
+	const numbers = [...(amount?.text.matchAll(/"[^"]*"|\d[\d.,]*/g) ?? [])]
 		.filter(([text]) => !text.startsWith('"'))
 		.map(({ index, 0: text }) => {
 			const from = (amount?.from ?? 0) + index;

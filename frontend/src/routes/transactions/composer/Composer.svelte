@@ -59,6 +59,8 @@
 	let waiting: Action['id'] | null = null;
 	/** What the last button wants to be suggested, until the list closes. */
 	let wanted: Wanted | null = null;
+	/** The line that "Add a split" made, for as long as the cursor stays there. */
+	let splitLine: number | null = null;
 	let words = $state.raw(lastWords());
 	let editor: TextEditor | undefined = $state();
 	let frame: HTMLElement | undefined = $state();
@@ -191,6 +193,8 @@
 		}
 		const action = actionsFor(text, read.reading, names).find((one) => one.id === pressed);
 		if (action && editor) {
+			// It's the last one, whatever else changes.
+			splitLine = action.id === 'split' ? text.trimEnd().split('\n').length + 1 : null;
 			void editor.edit(action.edit);
 			if (action.wanted) {
 				wanted = action.wanted;
@@ -209,7 +213,7 @@
 
 	function suggest(place: TypingPlace) {
 		const found = suggestFor(
-			{ ...place, wanted },
+			{ ...place, wanted, isSplit: place.number === splitLine },
 			{
 				names,
 				words,
@@ -278,7 +282,12 @@
 			wanted = null;
 			isChoosing = false;
 		}}
-		oncursor={(line) => (cursorLine = line)}
+		oncursor={(line) => {
+			cursorLine = line;
+			if (line !== null && line !== splitLine) {
+				splitLine = null;
+			}
+		}}
 		{onsubmit}
 		bind:this={editor}
 	/>
