@@ -2007,6 +2007,37 @@ def test_an_account_line_by_hand_keeps_its_settings(
     assert file.read_bytes() == text.replace("1234", "9876").encode()
 
 
+def test_two_lines_about_one_account_are_read_and_changed_as_one(
+    home: Home, books: Books
+) -> None:
+    """An earlier version added the second line, because of the space in the first."""
+    (home.path / "accounts.journal").write_text(
+        "account Assets:Cash \n"
+        "    ; from the drawer\n"
+        "    ; kind:cash, last4:1234, bank:River Bank\n"
+        "account Expenses:Food\n"
+        "commodity USD\n"
+        "account Assets:Cash  ; kind:savings, last4:9876, note:rainy day\n"
+    )
+    tags = {
+        "kind": "savings",
+        "last4": "9876",
+        "bank": "River Bank",
+        "note": "rainy day",
+    }
+    assert books.accounts() == {"Assets:Cash": tags, "Expenses:Food": {}}
+
+    with books.write("Change") as draft:
+        draft.tag_account("Assets:Cash", {"last4": "5555", "bank": "Lake Bank"})
+    tags |= {"last4": "5555", "bank": "Lake Bank"}
+    assert books.accounts() == {"Assets:Cash": tags, "Expenses:Food": {}}
+
+    with books.write("Remove") as draft:
+        draft.tag_account("Assets:Cash", {"last4": None, "bank": None})
+    tags = {"kind": "savings", "note": "rainy day"}
+    assert books.accounts() == {"Assets:Cash": tags, "Expenses:Food": {}}
+
+
 # Names
 
 
