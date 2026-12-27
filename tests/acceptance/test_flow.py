@@ -68,20 +68,33 @@ def read(app: App, start: str, end: str, places: Places) -> dict[str, Any]:
         assert name in coming or name in going, f"nothing goes through {node}"
         assert coming.get(name, amount) == going.get(name, amount) == amount, node
 
-    # The sources and the ends are the places, each by itself, and what makes up for the rest.
-    def of(ends: Mapping[str, Decimal], label: str) -> tuple[Counter[Decimal], Decimal]:
+    # The sources are places, each by itself, and what makes up for the rest.
+    def of(
+        ends: Mapping[str, Decimal], label: str
+    ) -> tuple[list[dict[str, Any]], Decimal]:
         shown = [node for name, node in nodes.items() if name not in ends]
         rest = [number(node["value"]) for node in shown if node["label"] == label]
         assert len(rest) <= 1
-        amounts = [node["value"] for node in shown if node["label"] != label]
-        return Counter(map(number, amounts)), sum(rest, NOTHING)
+        return [node for node in shown if node["label"] != label], sum(rest, NOTHING)
 
-    ins = Counter(amount for amount in places.values() if amount > 0)
-    outs = Counter(-amount for amount in places.values() if amount < 0)
+    ins = [amount for amount in places.values() if amount > 0]
     sources, was_there = of(coming, WAS_THERE)
+    assert Counter(number(node["value"]) for node in sources) == Counter(ins)
+
+    # The ends are categories, each with what's deeper down, and with the loan that it's for.
+    under = {name: account["budget_under"] for name, account in app.accounts().items()}
+    outs: defaultdict[str, list[Decimal]] = defaultdict(list)
+    for place, amount in places.items():
+        if amount < 0:
+            outs[_category(under.get(place) or place)].append(-amount)
     ends, left_over = of(going, LEFT_OVER)
-    assert (sources, ends) == (ins, outs)
-    money_in, money_out = sum(ins.elements(), NOTHING), -sum(outs.elements(), NOTHING)
+    assert Counter(_made_of(node) for node in ends) == Counter(
+        (sum(amounts), tuple(sorted(amounts)) if len(amounts) > 1 else ())
+        for amounts in outs.values()
+    )
+
+    money_in = sum(ins, NOTHING)
+    money_out = -sum((sum(amounts) for amounts in outs.values()), NOTHING)
     left = money_in + money_out
     assert (left_over, was_there) == (max(left, NOTHING), max(-left, NOTHING))
     assert value(flow["in"]) == (money_in, [])
@@ -92,6 +105,29 @@ def read(app: App, start: str, end: str, places: Places) -> dict[str, Any]:
         assert through["label"] == (MONEY_OUT if left < 0 else MONEY_IN)
         assert number(through["value"]) == max(money_in, -money_out)
     return flow
+
+
+def _category(place: str) -> str:
+    """The one right below its group. An own account stays what it is."""
+    is_category = place.startswith(("Income:", "Expenses:"))
+    return ":".join(place.split(":")[:3]) if is_category else place
+
+
+def _made_of(node: dict[str, Any]) -> tuple[Decimal, tuple[Decimal, ...]]:
+    return number(node["value"]), tuple(
+        sorted(number(part["value"]) for part in node["parts"])
+    )
+
+
+def check_links(app: App, flow: dict[str, Any]) -> None:
+    """Each figure links to what's behind it, and what counted there adds up to it."""
+    for node in flow["nodes"]:
+        if node["label"] in (LEFT_OVER, WAS_THERE, MONEY_IN, MONEY_OUT):
+            continue
+        for figure in (node, *node["parts"]):
+            assert figure["label"]
+            found = counted(app, figure["query"])
+            assert abs(found) == number(figure["value"]), figure
 
 
 def budget_places(budget: dict[str, Any]) -> dict[str, Decimal]:
@@ -146,12 +182,8 @@ def test_a_month_is_what_budgets_says(app: App, books: Folder) -> None:
     [shopping] = [node for node in flow["nodes"] if node["label"] == "Shopping"]
     assert shopping["column"] == 2
     assert shopping["id"] not in {link["source"] for link in flow["links"]}
-
-    # Each figure links to what's behind it, and the parts that counted add up to it.
-    for node in flow["nodes"]:
-        if node["label"] in (LEFT_OVER, WAS_THERE, MONEY_IN):
-            continue
-        assert abs(counted(app, node["query"])) == number(node["value"]), node
+    assert categories["Mortgage"] == Decimal("900.40")  # only its interest
+    check_links(app, flow)
 
     # With the loan shown under its category and a target, which change no figure.
     books.fill(
@@ -161,7 +193,10 @@ def test_a_month_is_what_budgets_says(app: App, books: Folder) -> None:
         budget=f"~ monthly from 2024-09\n    ({FOOD})  200 USD\n",
     )
     joined = same_as_budget(app, "2024-11")
-    assert by_label(joined, 2)["Home"] == 1500
+    assert by_label(joined, 2)["Home"] == by_label(joined, 3)["Mortgage"] == 1500
+    [mortgage] = [node for node in joined["nodes"] if node["label"] == "Mortgage"]
+    assert _made_of(mortgage)[1] == (Decimal("599.60"), Decimal("900.40"))
+    check_links(app, joined)
     for total in ("in", "out", "left"):
         assert joined[total] == flow[total]
 
@@ -191,8 +226,9 @@ def test_any_days_add_up(app: App, books: Folder) -> None:
 
 
 def test_refunds_and_more_out_than_in(app: App, books: Folder) -> None:
+    accounts = ACCOUNTS.replace("kind:loan", f"kind:loan, budget:{MORTGAGE}")
     books.fill(
-        accounts=ACCOUNTS.replace("kind:loan", f"kind:loan, budget:{MORTGAGE}"),
+        accounts=f"{accounts}account {GROCERIES}:Bakery\n",
         entries=f"""\
 2024-11-03 Lamp
     {SHOPPING}  20 USD
@@ -204,6 +240,7 @@ def test_refunds_and_more_out_than_in(app: App, books: Folder) -> None:
 
 2024-11-05 Market
     {GROCERIES}  50 USD
+    {GROCERIES}:Bakery  7 USD
     {FOOD}  5 USD
     {CARD}
 
@@ -229,12 +266,12 @@ def test_refunds_and_more_out_than_in(app: App, books: Folder) -> None:
     flow = same_as_budget(app, "2024-11")
     # What came back is a source, also when the rest of its group is money out.
     sources = by_label(flow, 0)
-    assert sources.pop(WAS_THERE) == 322
+    assert sources.pop(WAS_THERE) == 329
     assert sorted(sources.values()) == [12, 70]  # dinner and shopping
-    assert by_label(flow, 2)["Food"] == 55
-    assert by_label(flow, 3)["Groceries"] == 50
+    assert by_label(flow, 2)["Food"] == 62
+    assert by_label(flow, 3)["Groceries"] == 57
     assert by_label(flow, 3)["Food itself"] == 5
-    assert value(flow["left"]) == usd("-322")
+    assert value(flow["left"]) == usd("-329")
 
 
 def test_with_nothing_to_show(app: App, books: Folder) -> None:
