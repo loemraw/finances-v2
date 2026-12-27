@@ -5,7 +5,8 @@ says how far an account is: from which day on it takes transactions (`since`), u
 has everything (`synced`), which accounts at the bank it was before (`before`), and the day of the
 latest transaction it had already, so that someone may have entered what posts later (`continues`).
 It also has the moment it was saved (`saved`). Every sync that finds something writes the lines
-of all its accounts, so an older one can only be undone after the newer ones.
+of all its accounts, and of what these were before, so an older one can only be undone after the
+newer ones.
 
 `account` is what the `synced:` tag of an account in the books says. As all of this is in the
 books, undoing a sync also undoes what the app knows about it.
@@ -146,6 +147,9 @@ class BankJournal:
         if continues:
             line["continues"] = str(continues)
         self._put(self._progress.setdefault(account, len(self._lines)), line)
+        for name in before:
+            if (number := self._progress.get(name)) is not None:
+                self._put(number, {**(self._lines[number] or {}), "saved": line["saved"]})
 
     def names_of(self, account: str) -> tuple[str, ...]:
         """What an account in the books is and was at the bank."""
