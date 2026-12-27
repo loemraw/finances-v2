@@ -59,7 +59,7 @@ def hledger_program() -> str:
     return program
 
 
-def _time_zone() -> str:
+def server_time_zone() -> str:
     """One where today is another day than in UTC, and midnight is at least two hours away.
 
     So the tests can't run into midnight, and they notice when the app uses the wrong day.
@@ -105,7 +105,7 @@ def run_live_stack(
     """The app on the folder `books`, which may be missing, empty, or hold books."""
     workdir.mkdir(parents=True, exist_ok=True)
     program = hledger_program()
-    time_zone = _time_zone()
+    time_zone = server_time_zone()
 
     # In a fixed place, so that CI can upload the logs of a failed run.
     log_path = LOG_DIR / log_filename

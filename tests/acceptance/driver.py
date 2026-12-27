@@ -319,9 +319,10 @@ def _amounts(raw: list[dict[str, Any]]) -> Amounts:
     for amount in raw:
         quantity = amount["aquantity"]
         exact = Decimal(quantity["decimalMantissa"]).scaleb(-quantity["decimalPlaces"])
-        if exact:
-            found[amount["acommodity"]] = exact
-    return found
+        # What was bought at different prices comes in parts.
+        asset = amount["acommodity"]
+        found[asset] = found.get(asset, Decimal(0)) + exact
+    return {asset: quantity for asset, quantity in found.items() if quantity}
 
 
 def _run(*command: str, time_zone: str | None = None) -> str:
