@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import cached_property
+from itertools import chain
 
 from ..books import (
     EXACT_PLACES,
@@ -50,6 +51,7 @@ from .overview import (
     quantities_command,
     read_quantities,
 )
+from .places import Neighbor, Place, Updates, choose_place
 from .unmoved import read_updates
 
 OPENING = "Equity:Opening balances"
@@ -388,6 +390,14 @@ class _Half:
     entry: Entry | None = None
 
 
+@dataclass(frozen=True)
+class _Move:
+    left: _Half
+    arrived: _Half
+    day: date
+    place: Place | None  # None if the entry that's there already is in a good one
+
+
 class _Work:
     def __init__(self, draft: Draft, journal: BankJournal, links: Mapping[str, Link]) -> None:
         self._draft = draft
@@ -557,19 +567,65 @@ class _Work:
 
     def write_entries(self) -> None:
         pairs = _pairs([*self._new, *self._older_halves()])
-        in_moves = {id(half) for pair in pairs for half in pair}
-        singles = [
-            half for half in self._new if half.link.account.is_everyday and id(half) not in in_moves
-        ]
-        groups = [*pairs, *((half,) for half in singles)]
+        halves = {id(half): half for half in (*self._new, *chain.from_iterable(pairs))}
+        groups = [*pairs, *((half,) for half in halves.values())]
         days = days_to_write(
             self._draft, [[(half.sent, half.link.id) for half in group] for group in groups]
         )
-        for (left, arrived), day in zip(pairs, days, strict=False):
-            self._write_move(left, arrived, day)
-        for half, day in zip(singles, days[len(pairs) :], strict=True):
-            self._write_single(half, day)
-            self.counts.added += 1
+        alone = dict(zip(halves, days[len(pairs) :], strict=True))
+        moves = self._placed(pairs, days[: len(pairs)], alone)
+        for move in moves:
+            self._write_move(move)
+        in_moves = {id(half) for move in moves for half in (move.left, move.arrived)}
+        for half in self._new:
+            if half.link.account.is_everyday and id(half) not in in_moves:
+                self._write_single(half, alone[id(half)])
+                self.counts.added += 1
+
+    def _placed(
+        self,
+        pairs: Sequence[tuple[_Half, _Half]],
+        days: Sequence[date],
+        alone: Mapping[int, date],
+    ) -> list[_Move]:
+        """Where each move goes, so that its accounts have what they'd have with both halves alone.
+
+        `days` is when each move would be, and `alone` the same for its halves. An update between
+        the two can leave no such place, and then they stay two transactions.
+        """
+        if not pairs:
+            return []
+        halves = [*chain.from_iterable(pairs)]
+        updates = Updates(
+            self._draft,
+            {half.link.id for half in halves},
+            min(half.sent.day for half in halves),
+        )
+
+        def around(half: _Half) -> list[Neighbor]:
+            account, asset, day = half.link.id, half.sent.asset, alone[id(half)]
+            if half.entry:
+                return updates.around(half.entry.id, account, asset)
+            found = updates.around_new(day, account, asset)
+            # One that came earlier into an account that lists nothing is in what was recorded.
+            return found if half.is_new else [one for one in found if one.update.day < day]
+
+        moves = []
+        for (left, arrived), preferred in zip(pairs, days, strict=True):
+            both = (left, arrived)
+            known = {day for half in both for day in (half.sent.day, half.sent.posted)}
+            choices = [preferred, *sorted({min(day, date.today()) for day in known} - {preferred})]
+            # What the others hold is recorded after this in any case.
+            everyday = [half for half in both if half.link.account.is_everyday]
+            for that_count in (both, everyday):
+                with suppress(DomainValidationError):
+                    sides = [around(half) for half in that_count]
+                    day, place = choose_place(choices, sides, {}, refuse="A move would change")
+                    there = left.entry or arrived.entry
+                    stays = there is not None and place.has(updates.number_of(there.id))
+                    moves.append(_Move(left, arrived, day, None if stays else place))
+                    break
+        return moves
 
     def _older_halves(self) -> list[_Half]:
         """What came earlier and may belong to something new, if nobody has changed it."""
@@ -618,7 +674,8 @@ class _Work:
         self._journal.became(half.sent, entry_id, fingerprint(text, half.link.id))
         self._sample(entry_id, half.link, day, half.sent.amount, half.sent.asset)
 
-    def _write_move(self, left: _Half, arrived: _Half, day: date) -> None:
+    def _write_move(self, move: _Move) -> None:
+        left, arrived, day, place = move.left, move.arrived, move.day, move.place
         names = [half.link.account.name for half in (left, arrived)]
         if names[0] == names[1]:
             names = [half.link.account.title for half in (left, arrived)]
@@ -632,8 +689,12 @@ class _Work:
         if there := left.entry or arrived.entry:
             self._draft.replace(there.id, text, expected=there.text)
             entry_id = there.id
+            if place:
+                self._draft.move(entry_id, **place.ids)
         else:
-            entry_id = self._draft.add(text)
+            # At the end, it's after every update that it has to be after.
+            before = place.before.id if place and place.before else None
+            entry_id = self._draft.add(text, before=before)
         for half in (left, arrived):
             self._journal.became(half.sent, entry_id, fingerprint(text, half.link.id))
         self.counts.moves += 1
