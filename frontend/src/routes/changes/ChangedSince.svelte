@@ -98,7 +98,7 @@
 							{#each later.transactions as transaction, index (transaction.id || index)}
 								<tr>
 									<th scope="row" data-fold="main">
-										{transaction.payee || 'No payee'}
+										<span>{transaction.payee || 'No payee'}</span>
 										<span class="ui-table__tag">{SINCE[transaction.since]}</span>
 									</th>
 									<td data-fold="detail">
