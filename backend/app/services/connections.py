@@ -73,6 +73,9 @@ class KeptAccount(BaseModel):
     synced: datetime | None = None
     # Whether the bank's last answer had it.
     is_listed: bool = True
+    # When someone chose to share it, if that was after connecting the bank. Its history may still
+    # be on its way then. None once all of it has been there.
+    shared: datetime | None = None
 
 
 class Kept(BaseModel):

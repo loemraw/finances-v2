@@ -162,6 +162,7 @@ class Banks:
         tags_of = books.accounts()
         connections: list[ConnectionOut] = []
         gave_up = False
+        gave_up_on: str | None = None
         failure: DomainError | None = None
         with self._links.in_use:
             for link in self._links.open():
@@ -172,11 +173,14 @@ class Banks:
                     failure = exc  # the other ones may lead to something
                     continue
                 connections += done
-                gave_up = gave_up or was_given_up
+                if was_given_up:
+                    gave_up, gave_up_on = True, link.connection
             waiting = self._is_waiting()
         if failure and not connections and not gave_up:
             raise failure
-        return LinksFinishedOut(connections=connections, gave_up=gave_up, waiting=waiting)
+        return LinksFinishedOut(
+            connections=connections, gave_up=gave_up, gave_up_on=gave_up_on, waiting=waiting
+        )
 
     def _is_waiting(self) -> bool:
         return any(link.is_waiting for link in self._links.open())
@@ -218,15 +222,14 @@ class Banks:
         try:
             visits = self._plaid.visits(link.token)
             with self._connections.using(link.connection) as connection:
-                problem = connection.kept.problem
-                # Plaid still asks for a phone number then, but the bank is connected already.
-                is_through = visits.is_logged_in and problem is not None and problem.needs_login
-                if not (visits.is_finished or is_through):
+                if not visits.is_through:
                     return [], self._note_given_up(link, visits.given_up, visits.is_given_up)
-                found = self._look(connection, tags_of)
+                found = self._look(connection, tags_of, shared=visits.started)
         except (LinkOverError, NotFoundError):
             self._links.remove(link)
             return [], False
+        except ConflictError:
+            return [], False  # it's syncing, so this is for later
         self._links.remove(link)
         return ([], True) if found.problem else ([found], False)
 
@@ -312,7 +315,9 @@ class Banks:
         self._connections.make_sure_it_can_store()
         return self._simplefin.claim(address)
 
-    def _look(self, connection: Connection, tags_of: TagsOf) -> ConnectionOut:
+    def _look(
+        self, connection: Connection, tags_of: TagsOf, *, shared: datetime | None = None
+    ) -> ConnectionOut:
         """What a new access leads to. It's stored by now, so a failure is only a problem."""
         connection.kept.problem = None
         try:
@@ -322,7 +327,7 @@ class Banks:
         except DomainError as exc:
             connection.kept.problem = Problem(message=str(exc))
         else:
-            remember(connection.kept, answer)
+            remember(connection.kept, answer, shared=shared)
         _save_after(connection)
         return self._shown(connection.id, connection.kept, tags_of)
 
@@ -426,6 +431,9 @@ class Banks:
                 if at_bank.problem is None and not answer.is_incomplete:
                     connection.kept.accounts[reference.removeprefix(prefix)].synced = now
                     behind.discard(reference)
+            for key, said in answer.accounts.items():
+                if f"{prefix}{key}" in starts and said.problem is None:
+                    connection.kept.accounts[key].shared = None  # all of its history was there
             if not (answer.is_incomplete and answer.problem and answer.problem.url):
                 connection.kept.synced = now
         for choice in choices:
@@ -454,6 +462,11 @@ class Banks:
             starts={key: first_day(how_far) for key, how_far in so_far.items()},
             reached={key: how_far.synced for key, how_far in so_far.items() if how_far.synced},
             new={choice.asked.id for choice in choices},
+            shared={
+                key: account.shared
+                for key, account in connection.kept.accounts.items()
+                if account.shared and key in so_far
+            },
             known=known | so_far.keys(),
             unlikely={
                 key

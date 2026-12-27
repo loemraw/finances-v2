@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 
 from ..money import plain
 from ..schemas import AmountOut, BankAccountOut, ConnectionOut
@@ -15,9 +15,18 @@ from .overview import identities, shown_problem
 type TagsOf = Mapping[str, Mapping[str, str]]
 
 
-def remember(kept: Kept, answer: Answer) -> None:
-    """Keep what the pages show, for the time until the next sync."""
+def remember(kept: Kept, answer: Answer, *, shared: datetime | None = None) -> None:
+    """Keep what the pages show, for the time until the next sync.
+
+    `shared` is when someone began to share what's new, or else it's now.
+    """
     before = kept.accounts
+
+    def since(key: str) -> datetime | None:
+        if (last := before.get(key)) and last.is_listed:
+            return last.shared
+        return shared or datetime.now(UTC) if before else None
+
     kept.name = answer.name or kept.name
     kept.problem = answer.problem
     kept.accounts = {
@@ -33,13 +42,14 @@ def remember(kept: Kept, answer: Answer) -> None:
             kind=account.kind,
             last4=account.last4,
             synced=before[key].synced if key in before else None,
+            shared=since(key),
         )
         for key, account in answer.accounts.items()
     }
     for key, unreadable in answer.unreadable.items():
         last = before.get(key)
         if last and last.balance is not None:
-            now = {"problem": unreadable.problem, "is_listed": True}
+            now = {"problem": unreadable.problem, "is_listed": True, "shared": since(key)}
             kept.accounts[key] = last.model_copy(update=now)
         else:
             kept.accounts[key] = KeptAccount(
@@ -52,6 +62,7 @@ def remember(kept: Kept, answer: Answer) -> None:
                 problem=unreadable.problem,
                 kind=unreadable.kind,
                 last4=unreadable.last4,
+                shared=since(key),
             )
     for key, last in before.items():
         if gone := answer.missing.get(key):
