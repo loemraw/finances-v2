@@ -11,14 +11,14 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft, Parts, parts_of, with_comments, with_own_id
+from ..books import Books, Draft, Entry, Parts, parts_of, with_comments, with_own_id
 from ..money import plain
 from ..schemas import HalvesOut, JoinIn, Review, TransactionOut
 from .accounts import accounts_in
 from .bank_books import named_move
 from .bank_journal import FILE, BankJournal, Sent, fingerprint
 from .bank_text import for_a_line
-from .errors import DomainValidationError
+from .errors import ConflictError, DomainValidationError, NotFoundError
 from .overview import Identity, is_category, is_owned
 from .places import Updates, balances_commands, choose_place, keep_balances
 from .transaction_edits import MARKS, confirm_reading, titled
@@ -94,18 +94,19 @@ def read_halves(books: Books, entry_id: str) -> HalvesOut:
 def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
     """Write the move in the place of the one where the money left, and take out the other."""
     with books.plainly(), books.write("Join two transactions") as draft:
-        given = [(entry_id, body.expected), (body.other, body.other_expected)]
-        texts = [draft.unchanged(some_id, expected).text for some_id, expected in given]
+        texts = [
+            draft.unchanged(entry_id, body.expected).text,
+            _other_unchanged(draft, body).text,
+        ]
         assets = draft.names().assets
-        commands = [transaction_commands(assets, some_id) for some_id, _ in given]
+        ids = [entry_id, body.other]
+        commands = [transaction_commands(assets, some_id) for some_id in ids]
         *answers, has, has_later = draft.outputs(
             *commands[0], *commands[1], *balances_commands(assets)
         )
         this, other = (
             _half(read_transaction(said, some_id, text))
-            for said, (some_id, _), text in zip(
-                (answers[:2], answers[2:]), given, texts, strict=True
-            )
+            for said, some_id, text in zip((answers[:2], answers[2:]), ids, texts, strict=True)
         )
         if not this or not other or not this.fits(other):
             raise DomainValidationError("These aren't the two halves of a move.")
@@ -148,6 +149,18 @@ def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
         )
         joined = confirm_reading(draft, assets, move_id, is_as_meant)
     return joined[0]
+
+
+def _other_unchanged(draft: Draft, body: JoinIn) -> Entry:
+    """The same for the other half. Raises with a message that says that it is that one."""
+    try:
+        return draft.unchanged(body.other, body.other_expected)
+    except ConflictError:
+        raise ConflictError(
+            "The other half changed since you opened it. Look at it again first."
+        ) from None
+    except NotFoundError:
+        raise NotFoundError("The other half isn't in your books any more.") from None
 
 
 def _compose(
