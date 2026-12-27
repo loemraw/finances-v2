@@ -24,6 +24,8 @@
 	let isGone = false;
 	let section: HTMLElement | undefined = $state();
 
+	const SINCE = { added: 'Added', changed: 'Changed', deleted: 'Deleted' };
+
 	const id = $props.id();
 	const count = $derived(later?.transactions.length ?? 0);
 	const others = $derived(later && isVisible(later.others, main) ? later.others : null);
@@ -50,7 +52,7 @@
 
 {#if problem !== null || later}
 	<section class="ui-budget" aria-labelledby="{id}-title" bind:this={section}>
-		<h3 id="{id}-title" class="ui-section__title" tabindex="-1">Came in later</h3>
+		<h3 id="{id}-title" class="ui-section__title" tabindex="-1">What changed since</h3>
 		{#if problem !== null}
 			<LoadProblem
 				reason={problem}
@@ -64,14 +66,15 @@
 				<span class="ui-amount">{formatMoney(later.said, main)}</span>.
 				{#if count > 0}
 					Since then, {count}
-					{count === 1 ? 'transaction' : 'transactions'} from before came in,
+					{count === 1 ? 'transaction' : 'transactions'} from before
+					{count === 1 ? 'was' : 'were'} added, changed or deleted,
 					<span class="ui-amount">{formatGain(later.effect, main)}</span>.
 				{/if}
 				{#if others !== null}
 					{count > 0
-						? 'Other changes from before, such as prices,'
-						: 'Changes from before, such as prices,'}
-					made it <span class="ui-amount">{formatGain(others, main)}</span>.
+						? 'Something else, such as a price or an archived account,'
+						: 'Since then, something such as a price or an archived account'}
+					changed it by <span class="ui-amount">{formatGain(others, main)}</span>.
 				{/if}
 				Now they say <span class="ui-amount">{formatMoney(later.says, main)}</span> for that day.
 			</p>
@@ -83,7 +86,7 @@
 					</Button>
 				</div>
 				{#if isOpen}
-					<Table label="Came in later" class="ui-table--reasons">
+					<Table label="What changed since" class="ui-table--reasons">
 						<thead>
 							<tr>
 								<th scope="col" data-fold="main">Payee</th>
@@ -94,7 +97,10 @@
 						<tbody>
 							{#each later.transactions as transaction, index (transaction.id || index)}
 								<tr>
-									<th scope="row" data-fold="main">{transaction.payee || 'No payee'}</th>
+									<th scope="row" data-fold="main">
+										{transaction.payee || 'No payee'}
+										<span class="ui-table__tag">{SINCE[transaction.since]}</span>
+									</th>
 									<td data-fold="detail">
 										{formatDate(transaction.date)}, {describeAccounts(transaction, names)}
 									</td>

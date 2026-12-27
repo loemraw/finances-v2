@@ -23,7 +23,7 @@
 			return `Got its first price, ${price(to)}`;
 		}
 		if (from === null || to === null) {
-			return "Bought or sold for something else than the day's price";
+			return "It has no price, so it isn't counted";
 		}
 		return from === to
 			? `${price(to)}, bought or sold for something else`

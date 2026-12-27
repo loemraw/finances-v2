@@ -91,7 +91,7 @@
 			<FlowDiagram {flow} {main} label="Cash flow {periodWords(period)}" />
 			<FlowTable {flow} {main} />
 		</div>
-	{:else}
+	{:else if flow.in.missing.length === 0 && flow.out.missing.length === 0}
 		<p>No money came in or went out {periodWords(period)}.</p>
 	{/if}
 {/if}

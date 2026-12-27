@@ -4,7 +4,7 @@
 	import { reload } from '$lib/moves';
 	import { LoadProblem } from '$lib/ui';
 	import MissingPrices from '../budgets/MissingPrices.svelte';
-	import CameLater from './CameLater.svelte';
+	import ChangedSince from './ChangedSince.svelte';
 	import DaysTable from './DaysTable.svelte';
 	import MoneyTable from './MoneyTable.svelte';
 	import PricesTable from './PricesTable.svelte';
@@ -88,14 +88,14 @@
 				<h3 id="{id}-rest" class="ui-section__title">Not explained</h3>
 				<strong class="ui-total__figure">{formatGain(change.not_explained, main)}</strong>
 			</div>
-			<p>It's in transactions written by hand that don't balance.</p>
+			<p>It's in transactions written by hand that don't balance within these days.</p>
 		</section>
 	{/if}
 {/if}
 
 {#if of === null}
 	{#key since}
-		<CameLater day={since} {main} {accounts} />
+		<ChangedSince day={since} {main} {accounts} />
 	{/key}
 {/if}
 
