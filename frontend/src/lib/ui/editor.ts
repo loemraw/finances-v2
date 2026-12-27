@@ -432,18 +432,19 @@ function hiding({ find, attach }: Hidden): Extension {
 		if (isThere || isReplaced) {
 			return null;
 		}
-		const isInLine = moved && moved.from >= line.from && moved.to <= line.to;
-		const rest = isInLine
-			? line.text.slice(0, moved.from - line.from) + line.text.slice(moved.to - line.from)
+		// It may have the end of its line in it. What comes after it is then in the same line.
+		const inLine = moved && moved.from <= line.to ? moved : null;
+		const lineEnd = inLine ? newDoc.lineAt(inLine.to).to : line.to;
+		const rest = inLine
+			? newDoc.sliceString(line.from, inLine.from) + newDoc.sliceString(inLine.to, lineEnd)
 			: line.text;
 		const text = attach(rest);
 		// What's taken away before it moves it.
-		const isBefore = moved !== null && moved.from < line.to;
-		const from = line.to - (isBefore ? moved.to - moved.from : 0);
+		const from = lineEnd - (inLine ? inLine.to - inLine.from : 0);
 		return {
 			changes: [
 				...(moved ? [{ from: moved.from, to: moved.to }] : []),
-				{ from: line.to, insert: text }
+				{ from: lineEnd, insert: text }
 			],
 			place: { from, to: from + text.length, text, isLast: true }
 		};
