@@ -31,8 +31,11 @@ const CLOSEST = 'Payment Thank You, Dec 23';
 const FARTHER = 'Refund, Dec 18';
 const QUESTION = 'Join these two into one move?';
 const HALVES = 'Could be its other half';
-const IN_THE_WAY =
-	'Joining these would change the balance of Sapphire at Chase, because of its update on Dec 23.';
+/** Why the balance of an account is in the way, as the app says it. */
+const UPDATED =
+	'Joining these would change the balance of Sapphire at Chase, because of its update on 2026-12-23.';
+const TO_COME =
+	'Joining these would change the balance of Sapphire at Chase, because one of them is on 2026-12-28, which is still to come. Join them then.';
 
 /** A payment to a card, once in each account, with a refund of the same amount before it. */
 async function openPayment() {
@@ -164,8 +167,13 @@ describe('joining two transactions into a move', () => {
 		},
 		{
 			what: 'an update of the balance is in the way',
-			act: () => backend.failNext('POST', /\/join$/, IN_THE_WAY, 422),
-			why: IN_THE_WAY
+			act: () => backend.failNext('POST', /\/join$/, UPDATED, 422),
+			why: UPDATED
+		},
+		{
+			what: 'one of them is still to come',
+			act: () => backend.failNext('POST', /\/join$/, TO_COME, 422),
+			why: TO_COME
 		}
 	])('joins nothing when $what, and says which one it is about', async ({ act, why }) => {
 		const books = await openPayment();

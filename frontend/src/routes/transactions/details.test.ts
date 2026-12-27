@@ -280,8 +280,9 @@ describe('an error that nobody expected', () => {
 		await act();
 
 		const alert = await screen.findByRole('alert');
-		expect(textOf(alert)).not.toMatch(/HTTP|\b500\b|request/i);
-		expect(textOf(alert)).toMatch(/\b(try|again|check)\b/i);
+		expect(textOf(alert)).toBe(
+			"Something went wrong in the app (error 500). Try again. If it happens again, the app's log says why."
+		);
 		await settle();
 		expect(written()).toBe(typed);
 		expect(inBooks(wholeFoods)).toBe(before);

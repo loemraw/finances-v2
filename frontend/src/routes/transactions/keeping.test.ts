@@ -274,14 +274,61 @@ describe('a text whose transaction is gone', () => {
 		expect(dismiss()).toBeNull();
 	});
 
-	it('is shown when saving it finds out, with nothing left to save', async () => {
+	it('is nothing to mention when only spaces were typed', async () => {
+		const { wholeFoods: id } = addBooks();
+		await visit(LIST);
+		await openText(WHOLE_FOODS, id);
+		await rewrite('Checking', 'Checking  ');
+		await visit('/history');
+		transactions.drop(id);
+		await visit(LIST);
+		await settle();
+		expect(listed()).not.toContain(WHOLE_FOODS);
+		expect(alerts()).toEqual([]);
+		expect(asksBeforeClosing()).toBe(false);
+	});
+
+	const CANNOT_SAVE = `${WHOLE_FOODS} isn't in your books any more, so this can't be saved. If it was deleted by mistake, undo that on the History page.`;
+	const inDetails = () => {
+		const details = screen.getByRole('region', { name: `Details of ${WHOLE_FOODS}` });
+		const group = within(details).queryByRole('group', { name: 'Change the text' });
+		return within(details)
+			.getAllByRole<HTMLButtonElement>('button')
+			.filter((button) => !group?.contains(button) && !button.disabled)
+			.map(textOf);
+	};
+	const saveInVain = async () => {
 		const { id, typed } = await start();
 		transactions.drop(id);
-		await click(screen.getByRole('button', { name: 'Save' }));
+		await press('Save');
+		await findAlert(CANNOT_SAVE);
+		await settle();
+		expect(alerts(), 'said once').toEqual([CANNOT_SAVE]);
+		expect(written(), 'to copy it').toBe(typed);
+		return { id, typed };
+	};
 
-		await expectNotice(id, typed);
+	it('stays where someone tries to save it, with nothing left but to close it', async () => {
+		await saveInVain();
+		expect(inDetails()).toEqual(['Close']);
 		expect(backend.saved).toEqual([]);
+		await fireEvent.keyDown(editor(), { key: 'Enter', ctrlKey: true });
+		await settle();
+		expect(backend.sent, 'the keyboard saves nothing either').toHaveLength(1);
+
+		await click(screen.getByRole('button', { name: 'Close' }));
+		await waitFor(() => expect(listed()).not.toContain(WHOLE_FOODS));
+		await settle();
+		expect(alerts(), 'they have seen it').toEqual([]);
+		expect(asksBeforeClosing()).toBe(false);
 		expect(document.body, 'the focus is not lost').not.toHaveFocus();
+	});
+
+	it('is shown to someone who goes away without closing it', async () => {
+		const { id, typed } = await saveInVain();
+		await visit('/accounts');
+		await visit(LIST);
+		await expectNotice(id, typed);
 	});
 
 	it('is not called gone when only the search does not find it', async () => {
