@@ -226,7 +226,7 @@
 			options={[CHOOSE, ...accounts]}
 			bind:value={kept.fields.account}
 			error={errors.account}
-			hint={warnAbout(form.account)}
+			hint={warnAbout(fields.account)}
 		/>
 		<SelectField
 			label="Category or account"
@@ -234,7 +234,7 @@
 			options={targets}
 			bind:value={kept.fields.target}
 			error={errors.target}
-			hint={warnAbout(form.target) ?? 'Choose another account to move money there.'}
+			hint={warnAbout(fields.target) ?? 'Choose another account to move money there.'}
 		/>
 	</div>
 	<TextField label="Note" qualifier="optional" maxlength={500} bind:value={kept.fields.note} />
