@@ -350,6 +350,54 @@ describe('an account that Plaid lists', () => {
 		expect(alertsIn(document.body)).toEqual([]);
 	});
 
+	it('has its digits in its name only when another one has the same name', async () => {
+		const add = (bank: string, name: string, last4: string | null) =>
+			banks.accountAt(bank, name, '1.00', { kind: 'checking', last4 });
+		const first = add(CHASE, 'Checking', '1111');
+		const second = add(CHASE, 'Checking', '2222');
+		const alone = add(CHASE, 'Vacation', '3333');
+		const connection = addPlaid([first, second, alone]);
+		await openBanks();
+
+		const names = ['Checking (1111)', 'Checking (2222)', 'Vacation'];
+		for (const name of names) {
+			const place = await decide(name, ADD);
+			expect(field('Name', place)).toHaveValue(name);
+		}
+		expect(field('Last 4 digits (optional)', placeOf(picker('Vacation')))).toHaveValue('3333');
+		await press('Bring in', bringInForm(CHASE));
+
+		await waitFor(() => linkTo(pathTo('Assets:Chase:Vacation'), section(CHASE)));
+		for (const name of names) linkTo(pathTo(`Assets:Chase:${name}`), section(CHASE));
+		expect(alertsIn(document.body)).toEqual([]);
+		expect(askedFor()).toMatchObject({ path: pathOf(connection, 'accounts') });
+		expect(askedFor().accounts).toEqual(
+			[first, second, alone].map(({ id }, index) =>
+				expect.objectContaining({ id, new: expect.objectContaining({ name: names[index] }) })
+			)
+		);
+	});
+
+	it('can have the same name as another one without any digits', async () => {
+		const twins = ['110.25', '220.50'].map((balance) =>
+			banks.accountAt(CHASE, 'Checking', balance, { kind: 'checking' })
+		);
+		addPlaid(twins);
+		await openBanks();
+		const pickers = screen.getAllByRole('combobox', { name: /^Checking/ });
+		expect(pickers.map((one) => amountsIn(textOf(placeOf(one))))).toEqual([['110.25'], ['220.50']]);
+		expect(textOf(section(CHASE))).not.toMatch(/\(\)|null|undefined/);
+
+		await choose(pickers[1]!, ADD);
+		await settle();
+		const place = placeOf(screen.getAllByRole('combobox', { name: /^Checking/ })[1]!);
+		expect(field('Name', place)).toHaveValue('Checking');
+		await type(field('Name', place), 'Second');
+		await press('Bring in', bringInForm(CHASE));
+		await waitFor(() => linkTo(pathTo('Assets:Chase:Second')));
+		expect(askedFor().accounts).toEqual([expect.objectContaining({ id: twins[1]!.id })]);
+	});
+
 	it('can be said to be something else', async () => {
 		const { checking } = atPlaid();
 		addPlaid([checking]);
