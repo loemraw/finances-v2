@@ -85,6 +85,44 @@ export function describeVisit(before: Connection | undefined, now: Connection): 
 	return `${now.name} is connected.${isLeft ? ' Choose what to bring in.' : ''}`;
 }
 
+/** A name as an account or a bank can have it here, without ®, ™ and broken characters. */
+export function withoutMarks(text: string, marks: RegExp): string {
+	return text
+		.replace(/[®™\uFFFD]/g, '')
+		.replace(marks, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/** The name without the last digits, which some banks put at its end and others say apart. */
+function split(at: BankAccount): { name: string; last4: string } {
+	const name = withoutMarks(at.name, /[:;]/g);
+	const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
+	return { name: start ?? name, last4: at.last4 ?? last4 ?? '' };
+}
+
+function hasTwin(at: BankAccount, listed: BankAccount[]): boolean {
+	const name = split(at).name.toLowerCase();
+	return listed.some(
+		(other) =>
+			other.id !== at.id && other.bank === at.bank && split(other).name.toLowerCase() === name
+	);
+}
+
+/**
+ * What to call a bank's account here, and its last digits. Two of a bank can't have the same name,
+ * so the digits go into it then. `listed` is all that the bank has.
+ */
+export function nameOf(at: BankAccount, listed: BankAccount[]): { name: string; last4: string } {
+	const { name, last4 } = split(at);
+	return last4 && hasTwin(at, listed) ? { name: `${name} (${last4})`, last4: '' } : { name, last4 };
+}
+
+/** The name as the bank gives it, with its last digits if another one has the same. */
+export function nameAtBank(at: BankAccount, listed: BankAccount[]): string {
+	return hasTwin(at, listed) ? nameOf(at, listed).name : at.name;
+}
+
 interface Named {
 	name: string;
 	bank: string | null;

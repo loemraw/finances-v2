@@ -6,7 +6,7 @@
 	interface Props {
 		title: string;
 		action: string;
-		/** Whether anything on the page is running. */
+		/** Whether something is running that this has to wait for. */
 		busy: boolean;
 		/** Whether to start in the field, for someone who has just opened this. */
 		startsHere?: boolean;

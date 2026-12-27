@@ -7,7 +7,7 @@
 	import type { Account } from '../accounts/data';
 	import { AccountChoice } from './account-choice.svelte';
 	import BankBalance from './BankBalance.svelte';
-	import { canBeHere, tellApart, type BankAccount, type Connection } from './data';
+	import { canBeHere, nameAtBank, tellApart, type BankAccount, type Connection } from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 
 	interface Props {
@@ -48,7 +48,14 @@
 	});
 
 	const id = $props.id();
-	const names = $derived(tellApart(choices.map(({ at }) => at)));
+	const rows = $derived(
+		choices.map((choice) => ({
+			choice,
+			name: nameAtBank(choice.at, connection.accounts),
+			bank: choice.at.bank
+		}))
+	);
+	const names = $derived(tellApart(rows));
 	const freeNames = $derived(tellApart(free));
 	const chosen = $derived(choices.filter((choice) => choice.way !== ''));
 	const doing = $derived(
@@ -87,9 +94,10 @@
 	<div class="ui-form">
 		<h3 id="{id}-title" class="ui-panel__title">Accounts to bring in</h3>
 		<ul class="ui-rows">
-			{#each choices as choice (choice.at.id)}
+			{#each rows as row (row.choice.at.id)}
+				{@const { choice } = row}
 				{@const { at, draft } = choice}
-				{@const name = names.get(at) ?? at.name}
+				{@const name = names.get(row) ?? row.name}
 				<li class="ui-rows__item">
 					<div class="ui-stack" role="group" aria-label={name}>
 						<div class="ui-rows__line">

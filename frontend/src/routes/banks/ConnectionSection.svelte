@@ -9,6 +9,7 @@
 	import BringInForm from './BringInForm.svelte';
 	import {
 		describeBringingIn,
+		nameAtBank,
 		owedAnswer,
 		tellApart,
 		type BankAccount,
@@ -29,7 +30,7 @@
 		isSyncing: boolean;
 		/** The way to Plaid's page for this connection, while it's open. */
 		plaidForm: Snippet<[string]> | null;
-		/** Whether anything on the page is running, so that nothing else can start. */
+		/** Whether something is running here, so that nothing else can start. */
 		busy: boolean;
 		/** The page may show what was there before the last change. */
 		isStale: boolean;
@@ -72,7 +73,8 @@
 			.filter((at) => at.account !== null)
 			.map((at) => {
 				const account = accounts.find((known) => known.id === at.account);
-				return { at, account, name: account?.name ?? at.name, bank: account?.bank ?? at.bank };
+				const name = account?.name ?? nameAtBank(at, connection.accounts);
+				return { at, account, name, bank: account?.bank ?? at.bank };
 			})
 	);
 	const names = $derived(tellApart(here));
@@ -109,11 +111,12 @@
 	}
 
 	function bring(body: Schemas['BankAccountsIn']): Promise<void> {
+		const before = connection;
 		return run(async () => {
 			const synced = await unwrap(
 				api.POST('/api/connections/{connection_id}/accounts', { params: path, body })
 			);
-			await ondone(describeBringingIn(connection, synced, body), synced.connection);
+			await ondone(describeBringingIn(before, synced, body), synced.connection);
 		});
 	}
 

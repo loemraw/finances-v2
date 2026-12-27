@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
@@ -19,9 +20,11 @@
 	let results = $state.raw<Result[]>([]);
 	/** The load after a change failed, so the page may show what was there before it. */
 	let isStale = $state(false);
-	let busy = $state(false);
-	/** The connection that is syncing. */
-	let syncing = $state<string | null>(null);
+	/** The connections at which something runs. The others can be used meanwhile. */
+	const busy = new SvelteSet<string>();
+	/** Those of them that are syncing. */
+	const syncing = new SvelteSet<string>();
+	let isConnecting = $state(false);
 	/** The open form: for connecting a bank, or for going to Plaid from the connection it names. */
 	let opened = $state<string | null>(null);
 	/** Someone may still be at Plaid's page. */
@@ -39,6 +42,7 @@
 	const accounts = $derived(page.state === 'ready' ? page.accounts : []);
 	const result = $derived(results.find(({ at }) => at === null));
 	const done = $derived((results.length === 1 && results[0]?.text) || 'That worked');
+	const idle = $derived(connections.filter(({ id }) => !busy.has(id)));
 	const hasPlaid = $derived(page.state === 'ready' && page.plaid.ready);
 	const free = $derived.by(() => {
 		const listed = connections.flatMap((c) => c.accounts.filter((at) => at.listed));
@@ -58,9 +62,28 @@
 		}
 	}
 
-	async function focusOnResult() {
+	/**
+	 * Move focus to what a change led to, at a connection or on top of the page. It stays where it
+	 * is if someone does something else by now, because a change can take minutes.
+	 */
+	async function focusOnResult(at: string | null) {
 		await tick();
-		body?.querySelector<HTMLElement>('[data-result]')?.focus();
+		const section = body?.querySelector<HTMLElement>(`[data-connection="${at}"]`);
+		const { activeElement: active } = document;
+		if (
+			!active ||
+			active === document.body ||
+			!body?.contains(active) ||
+			section?.contains(active)
+		) {
+			const place = isStale ? body : (section ?? body);
+			place?.querySelector<HTMLElement>('[data-result]')?.focus();
+		}
+	}
+
+	/** Forget what was done at a connection, and on top of the page. */
+	function clear(id?: string) {
+		results = results.filter(({ at }) => at !== null && at !== id);
 	}
 
 	async function refreshAgain() {
@@ -68,7 +91,7 @@
 		if (!isStale && results.length === 0) {
 			body?.querySelector<HTMLElement>('h1')?.focus();
 		} else {
-			await focusOnResult();
+			await focusOnResult(results[0]?.at ?? null);
 		}
 	}
 
@@ -81,21 +104,21 @@
 			page = { ...page, connections: change(page.connections) };
 		}
 		await refresh();
-		results = next;
+		results = [...results.filter(({ at }) => !next.some((one) => one.at === at)), ...next];
 		if (next.length > 0 || isStale) {
-			await focusOnResult();
+			await focusOnResult(next[0]?.at ?? null);
 		}
 	}
 
 	async function connect(token: string) {
-		busy = true;
-		results = [];
+		isConnecting = true;
+		clear();
 		try {
 			const added = await unwrap(api.POST('/api/connections/simplefin', { body: { token } }));
 			opened = null;
 			await finish([{ at: null, text: `Connected ${added.name}.` }], (shown) => [...shown, added]);
 		} finally {
-			busy = false;
+			isConnecting = false;
 		}
 	}
 
@@ -113,12 +136,14 @@
 
 	/** Sync one after the other. One that fails doesn't stop the next. */
 	async function sync(chosen: Connection[]) {
-		busy = true;
-		results = [];
 		let isChanged = false;
+		for (const { id } of chosen) {
+			busy.add(id);
+			clear(id);
+		}
 		for (const before of chosen) {
 			const params = { path: { connection_id: before.id } };
-			syncing = before.id;
+			syncing.add(before.id);
 			try {
 				const synced = await unwrap(api.POST('/api/connections/{connection_id}/sync', { params }));
 				const text = describeSync(before, synced);
@@ -132,15 +157,18 @@
 				results = text === null ? results : [...results, { at: before.id, text }];
 			} catch (err) {
 				results = [...results, { at: before.id, text: reasonFor(err), failed: true }];
+			} finally {
+				syncing.delete(before.id);
 			}
 		}
 		if (isChanged && !isGone) {
 			await refresh();
 		}
-		syncing = null;
-		busy = false;
+		for (const { id } of chosen) {
+			busy.delete(id);
+		}
 		if (isStale || chosen.length === 1) {
-			await focusOnResult();
+			await focusOnResult(chosen[0]?.id ?? null);
 		} else {
 			await focusLost(() => body?.querySelector<HTMLElement>('[data-sync-all]'));
 		}
@@ -181,8 +209,9 @@
 				});
 				await finish(next, (shown) => arrived.reduce(put, shown));
 			} else if (found.gave_up) {
-				results = [{ at: null, text: 'Nothing was connected.' }];
-				await focusOnResult();
+				clear();
+				results = [...results, { at: null, text: 'Nothing was connected.' }];
+				await focusOnResult(null);
 			}
 		} catch (err) {
 			waitingError = waiting ? reasonFor(err) : null;
@@ -192,7 +221,7 @@
 	}
 
 	function open(form: string) {
-		results = [];
+		clear(form);
 		opened = form;
 	}
 
@@ -251,7 +280,7 @@
 	<PageHeader title="Banks">
 		{#snippet actions()}
 			{#if connections.length > 1}
-				<Button data-sync-all disabled={busy || isStale} onclick={() => sync(connections)}
+				<Button data-sync-all disabled={idle.length === 0 || isStale} onclick={() => sync(idle)}
 					>Sync all</Button
 				>
 			{/if}
@@ -259,7 +288,7 @@
 				<Button
 					data-connect="plaid"
 					aria-expanded={opened === 'plaid' ? 'true' : undefined}
-					disabled={busy || isStale}
+					disabled={isConnecting || isStale}
 					onclick={() => open('plaid')}>Connect with Plaid</Button
 				>
 			{/if}
@@ -267,7 +296,7 @@
 				<Button
 					data-connect="simplefin"
 					aria-expanded={opened === 'simplefin' ? 'true' : undefined}
-					disabled={busy || isStale}
+					disabled={isConnecting || isStale}
 					onclick={() => open('simplefin')}>Connect SimpleFIN</Button
 				>
 			{/if}
@@ -309,7 +338,12 @@
 			<div class="ui-section">
 				<p>No banks connected yet</p>
 				{#if opened === null}
-					<TokenForm title="Connect SimpleFIN" action="Connect" {busy} onuse={connect} />
+					<TokenForm
+						title="Connect SimpleFIN"
+						action="Connect"
+						busy={isConnecting}
+						onuse={connect}
+					/>
 				{/if}
 			</div>
 		{/if}
@@ -322,7 +356,7 @@
 				<TokenForm
 					title="Connect SimpleFIN"
 					action="Connect"
-					{busy}
+					busy={isConnecting}
 					startsHere
 					onuse={connect}
 					oncancel={close}
@@ -340,11 +374,14 @@
 				{free}
 				banks={page.banks}
 				result={results.find(({ at }) => at === connection.id) ?? null}
-				isSyncing={syncing === connection.id}
+				isSyncing={syncing.has(connection.id)}
 				plaidForm={opened === connection.id ? itsPlaidForm : null}
-				bind:busy
+				bind:busy={
+					() => busy.has(connection.id),
+					(isBusy) => (isBusy ? busy.add(connection.id) : busy.delete(connection.id))
+				}
 				{isStale}
-				onstart={() => (results = [])}
+				onstart={() => clear(connection.id)}
 				onsync={() => sync([connection])}
 				onplaid={(isOpen) => {
 					if (isOpen) {
