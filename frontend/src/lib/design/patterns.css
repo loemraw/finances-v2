@@ -1962,6 +1962,11 @@
 		text-decoration: none;
 	}
 
+	/* As on every other link, whichever one is chosen. */
+	.ui-views a:focus-visible {
+		color: var(--color-focus-ink);
+	}
+
 	.ui-section__header > .ui-views {
 		margin-bottom: 0;
 	}
