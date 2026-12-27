@@ -1,6 +1,6 @@
 /**
- * What changed, according to the fake backend. A test says what a period, a day and what came in
- * later look like, and this answers as the spec promises. It adds nothing up, so figures that
+ * What changed, according to the fake backend. A test says what a period, a day and what
+ * changed since look like, and this answers as the spec promises. It adds nothing up, so figures that
  * don't fit together show whether a page does.
  */
 
@@ -54,11 +54,14 @@ export interface Day {
 	largest: { kind: Reason['kind'] | 'price'; name: string; effect: string } | null;
 }
 
+/** A transaction, and what happened to it since the day that was asked about. */
+export type Since = Transaction & { since: 'added' | 'changed' | 'deleted' };
+
 export interface Later {
 	said: string;
 	says: string;
 	effect: string;
-	transactions: Transaction[];
+	transactions: Since[];
 	others: string;
 }
 
@@ -107,8 +110,8 @@ export class FakeChanges {
 		this.days.set(`${date} ${account}`, says);
 	}
 
-	/** Says what came in after the end of a day, from that day or before it. */
-	cameIn(date: string, says: Later): void {
+	/** Says what changed after the end of a day, from that day or before it. */
+	changedSince(date: string, says: Later): void {
 		this.late.set(date, says);
 	}
 

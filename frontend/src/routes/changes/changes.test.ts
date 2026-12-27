@@ -119,7 +119,33 @@ describe('why the net worth changed', () => {
 		expect(coin).toContain('0.0021');
 		expect(coin).toContain('$317.43');
 		expect(coin).not.toMatch(/null|\$0\.00|No price/);
+		expect(textOf(table('Prices'))).not.toMatch(/counted/);
 	});
+
+	it.each([
+		['bought', '-250', '12', '−$250.00'],
+		['sold', '250', '0', '+$250.00']
+	])(
+		'says why something without any price is there when it was %s',
+		async (_, effect, held, says) => {
+			addTwoDays();
+			backend.addAsset('XAU', 'Gold');
+			const coins = priced('XAU', effect, { quantity: held, from_price: null, to_price: null });
+			changes.between(TWO_DAYS_AGO, TODAY, {
+				...from('1000', effect, '1000'),
+				change: worth(effect, ['XAU']),
+				prices: { total: effect, reasons: [coins, priced('VTI', '10')] }
+			});
+			await openChanges();
+
+			const gold = inPrices(says);
+			expect(gold).toMatch(/XAU|Gold/);
+			expect(gold).toMatch(/It has no price, so it isn['’]t counted/);
+			expect(gold).not.toMatch(/null|\$0\.00|→|Got its first price/);
+			if (held !== '0') expect(gold).toMatch(/(?<![\d.,])12(?![\d.,]\d)/);
+			expect(inPrices('+$10.00')).not.toMatch(/no price|counted/i);
+		}
+	);
 
 	it('says what was lost with a minus sign, and never with a plus sign', async () => {
 		addAccounts();
@@ -190,6 +216,7 @@ describe('why the net worth changed', () => {
 		const all = textOf(document.body);
 		if (amount === null) return expect(all).not.toMatch(/not explained/i);
 		expect(all).toMatch(/Not explained/);
+		expect(all).toMatch(/don['’]t balance within these days/);
 		expectAmount(all, amount.startsWith('−') ? amount : `+${amount}`);
 		expect(screen.queryByRole('alert'), 'it is no failure').toBeNull();
 	});
