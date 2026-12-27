@@ -9,6 +9,8 @@ import * as kit from './fake-kit.svelte';
 import { FakeBudget } from '../../budgets/testing/fake-budget';
 import Host from './Host.svelte';
 import { FakeBanks } from '../../banks/testing/fake-banks';
+import { FakeChanges } from '../../changes/testing/fake-changes';
+import { FakeFlow } from '../../flow/testing/fake-flow';
 
 /**
  * Renders the real pages with only HTTP and SvelteKit's own modules faked.
@@ -27,6 +29,24 @@ vi.mock('$app/navigation', async () => {
 	const { afterNavigate, goto, invalidateAll } = await import('./fake-kit.svelte');
 	return { afterNavigate, goto, invalidateAll };
 });
+
+/** Nothing is laid out here, so whatever draws to the room it has is told that there is enough. */
+const ROOM = { width: 1000, height: 600 };
+class FakeResizeObserver implements ResizeObserver {
+	constructor(private readonly tell: ResizeObserverCallback) {}
+	observe(target: Element): void {
+		const size = [{ inlineSize: ROOM.width, blockSize: ROOM.height }];
+		const contentRect = new DOMRect(0, 0, ROOM.width, ROOM.height);
+		const sizes = { borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size };
+		queueMicrotask(() => this.tell([{ target, contentRect, ...sizes }], this));
+	}
+	unobserve(): void {}
+	disconnect(): void {}
+}
+globalThis.ResizeObserver = FakeResizeObserver;
+for (const name of ['clientWidth', 'offsetWidth']) {
+	Object.defineProperty(HTMLElement.prototype, name, { get: () => ROOM.width, configurable: true });
+}
 
 /** A browser resolves relative addresses and has its own kind of abort signal; Node does neither. */
 const NodeRequest = globalThis.Request;
@@ -55,6 +75,12 @@ export const address = () => kit.normal(kit.page.url);
 
 /** The banks that are connected, and SimpleFIN behind them. */
 export let banks = new FakeBanks(backend);
+
+/** What changed in the books, for the page that explains it. */
+export let changes = new FakeChanges(backend);
+
+/** Where money came from and went. */
+export let flow = new FakeFlow(backend);
 
 /** The address of an account's page, or of one below it such as `/edit`. */
 export function pathTo(account: StoredAccount | string, below = ''): string {
@@ -113,6 +139,8 @@ beforeEach(() => {
 	loading = false;
 	layouts = new Map();
 	banks = new FakeBanks(backend);
+	changes = new FakeChanges(backend);
+	flow = new FakeFlow(backend);
 	clearUnsaved(); // stays from page to page in an open tab, and each test starts a new one
 });
 

@@ -287,6 +287,8 @@ export class FakeBackend {
 	main: string | null = null;
 	assets: StoredAsset[] = [];
 	accounts: StoredAccount[] = [];
+	/** The server's day, for a test in which that isn't the browser's. */
+	serverDay: string | null = null;
 	/** Every change to the books, newest first. */
 	changes: Change[] = [
 		{
@@ -906,7 +908,8 @@ export class FakeBackend {
 				return { symbol, name, price: price?.price ?? null, price_date: price?.date ?? null, held };
 			}),
 			banks: [...new Set(banks)].sort(ignoringCase),
-			problem: this.problem
+			problem: this.problem,
+			today: this.serverDay ?? today()
 		};
 	}
 
