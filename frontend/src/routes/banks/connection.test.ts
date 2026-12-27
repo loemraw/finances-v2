@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/svelte';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	backend,
 	banks,
@@ -37,6 +37,7 @@ import {
 	LEAVE,
 	linkTo,
 	openBanks,
+	PATIENCE,
 	OWED,
 	pathOf,
 	picker,
@@ -126,7 +127,14 @@ describe('syncing', () => {
 		expect(choices()).toEqual([LEAVE, LEAVE, LEAVE, LEAVE]);
 	});
 
-	const FAILURES: { what: string; reason: string; start: () => void; stop: () => void }[] = [
+	const FAILURES: {
+		what: string;
+		reason: string;
+		start: () => void;
+		stop: () => void;
+		/** Any other reason shows at once. */
+		patience?: typeof PATIENCE;
+	}[] = [
 		...(['another sync is running', 'there were too many', 'SimpleFIN is silent'] as const).map(
 			(what) => ({
 				what,
@@ -139,19 +147,21 @@ describe('syncing', () => {
 			what: "the app can't be reached",
 			reason: "Couldn't reach the app",
 			start: () => (backend.offline = true),
-			stop: () => (backend.offline = false)
+			stop: () => (backend.offline = false),
+			patience: PATIENCE
 		}
 	];
 
-	it.each(FAILURES)('says why it failed when $what, and works again', async (failure) => {
+	it.each(FAILURES)('says why it failed when $what, and works again', PATIENCE, async (failure) => {
 		addBanks();
 		await openBanks();
 		await decide('Joint', HERE);
 		failure.start();
 		await press('Sync', section(TWO_BANKS));
 
-		await waitFor(() =>
-			expect(alertsIn(section(TWO_BANKS)).map(textOf).join()).toContain(failure.reason)
+		await waitFor(
+			() => expect(alertsIn(section(TWO_BANKS)).map(textOf).join()).toContain(failure.reason),
+			failure.patience
 		);
 		expect(alertsIn(document.body)).toHaveLength(1);
 		for (const { place } of accountPlaces()) expect(alertsIn(place)).toEqual([]);
@@ -288,7 +298,7 @@ describe('a problem', () => {
 		const { twoBanks, listed } = addBanks();
 		const message = '<b>Log in</b> at <a href="https://evil.example">Chase</a> <img src="x">';
 		twoBanks.problem = { message, url: null };
-		listed.joint.problem = { message, url: null };
+		listed.joint.problem = { message: `${message} again`, url: null };
 		await openBanks();
 
 		expect(alertsIn(document.body)).toHaveLength(2);
@@ -296,6 +306,20 @@ describe('a problem', () => {
 			expect(alert).toHaveTextContent(message);
 			expect(alert.querySelector('b, a, img')).toBeNull();
 		}
+	});
+
+	it('is shown once if it is about the whole connection, without older ones', async () => {
+		const { twoBanks, listed } = addBanks();
+		listed.checking.problem = LOGIN;
+		listed.joint.problem = LOGIN;
+		await openBanks();
+		expect(alertsIn(document.body)).toHaveLength(2);
+
+		const message = 'SimpleFIN is on holiday.';
+		twoBanks.next = { ...NOTHING, ended: { message, url: null } };
+		vi.setSystemTime(Date.now() + 60_000);
+		await press('Sync', section(TWO_BANKS));
+		await waitFor(() => expect(alertsIn(document.body).map(textOf)).toEqual([message]));
 	});
 
 	it('comes up in a sync next to what the other banks brought', async () => {

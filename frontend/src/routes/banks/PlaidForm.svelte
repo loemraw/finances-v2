@@ -5,6 +5,8 @@
 
 	interface Props {
 		title: string;
+		/** What it's for, if the title doesn't say it. */
+		about: string | null;
 		/** The connection to go to Plaid for, or null for a new one. */
 		connection: string | null;
 		keys: Schemas['PlaidOut'];
@@ -15,11 +17,13 @@
 		oncancel: () => void;
 	}
 
-	let { title, connection, keys, waiting, onlink, oncancel }: Props = $props();
+	let { title, about, connection, keys, waiting, onlink, oncancel }: Props = $props();
 
 	let url = $state<string | null>(null);
 	let error = $state<string | null>(null);
 	let isGetting = $state(false);
+	/** Someone went there. */
+	let isFollowed = $state(false);
 	let form: HTMLFormElement | undefined = $state();
 
 	const id = $props.id();
@@ -28,13 +32,14 @@
 		if (isGetting) {
 			return "Getting Plaid's page…";
 		}
-		return url !== null && waiting ? 'Waiting for you to finish at Plaid…' : '';
+		return isFollowed && waiting ? 'Waiting for you to finish at Plaid…' : '';
 	});
 
 	async function getLink() {
 		isGetting = true;
 		error = null;
 		url = null;
+		isFollowed = false;
 		try {
 			const link = await unwrap(api.POST('/api/connections/plaid/links', { body: { connection } }));
 			onlink();
@@ -56,6 +61,9 @@
 <form class="ui-panel" aria-labelledby="{id}-title" tabindex="-1" bind:this={form}>
 	<div class="ui-form">
 		<h2 id="{id}-title" class="ui-panel__title">{title}</h2>
+		{#if about}
+			<p>{about}</p>
+		{/if}
 		{#if keys.ready}
 			<p>
 				Plaid asks for your bank and your login on a page of its own. This app never sees your
@@ -74,10 +82,16 @@
 			{:else if isOver}
 				<Notice tone="error">This page at Plaid doesn't work any more.</Notice>
 			{:else if url}
-				<p>
-					<a class="ui-inline-link" href={url} target="_blank" rel="noreferrer">Continue at Plaid</a
+				<div>
+					<p>This opens a new tab. Come back here when you're done.</p>
+					<a
+						class="ui-inline-link"
+						href={url}
+						target="_blank"
+						rel="noreferrer"
+						onclick={() => (isFollowed = true)}>Continue at Plaid</a
 					>
-				</p>
+				</div>
 			{/if}
 		{:else}
 			<p>To use Plaid, this app needs your keys</p>

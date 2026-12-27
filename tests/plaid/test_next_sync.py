@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -10,6 +11,7 @@ from .banks import (
     BROKERAGE,
     CHECKING,
     EARNED,
+    MORTGAGE,
     PLATYPUS,
     SPENT,
     Banks,
@@ -117,16 +119,22 @@ def test_a_bank_that_is_weeks_behind(banks: Banks, heard: int | None) -> None:
     late = [ids[text] for text in ("Birch & Co", "Green Basket", "Late Kiosk")]
     at = {a["name"]: a["id"] for a in banks.at(PLATYPUS)["accounts"]}
     behind = {at["Checking"]: -1253.51}  # 1000.10 - 2350 + 86.40 + 9.99
-    since = None if heard is None else f"{day(heard)}T12:00:00Z"
+    # At this time of the day, so that it's that day in any time zone.
+    ago = None if heard is None else datetime.now(UTC) + timedelta(days=heard)
+    since = ago and ago.isoformat()
     banks.plaid.tell("transactions", leave_out=late)
     old = behind | {at["Brokerage"]: 4000.13}
     banks.plaid.tell("behind", heard=since, balances=old)
-    banks.bring_in(PLATYPUS, new("Checking", "Brokerage"))
+    banks.bring_in(PLATYPUS, new("Checking", "Brokerage", "Mortgage"))
     assert banks.books.balance(BROKERAGE)["USD"] == Decimal("1503.63")
     banks.plaid.tell("behind", heard=since, balances=behind)
     assert banks.sync_at(PLATYPUS)["balances"] == 1
     assert banks.books.balance(BROKERAGE)["USD"] == Decimal("2503.63")
     assert banks.books.balance(CHECKING) == {"USD": Decimal("-1253.51")}
+    if heard is not None:
+        accounts = banks.app.accounts()
+        updated = [accounts[a]["updated"] for a in (CHECKING, MORTGAGE)]
+        assert updated == [day(heard)] * 2  # the second has no transactions
     before = banks.listed()
 
     banks.plaid.works()

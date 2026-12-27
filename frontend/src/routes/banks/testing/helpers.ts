@@ -66,10 +66,25 @@ export function addBanks() {
 	return { books, listed, twoBanks, vanguard };
 }
 
-export async function openBanks(): Promise<void> {
+/** The button to the accounts that were left out. */
+export const MORE = /^Bring in \d+ more accounts?$/;
+
+/** Opens the page as it comes. What's left out of a bank that has more is behind a button. */
+export async function openFolded(): Promise<void> {
 	await open('/banks');
 	await screen.findByRole('heading', { level: 1, name: 'Banks' });
 	await settle();
+}
+
+/** Shows what's left out of every bank. */
+export async function unfold(): Promise<void> {
+	for (const button of screen.queryAllByRole('button', { name: MORE })) button.click();
+	await settle();
+}
+
+export async function openBanks(): Promise<void> {
+	await openFolded();
+	await unfold();
 }
 
 // Finding things
@@ -163,8 +178,15 @@ export const alertsIn = (scope: HTMLElement) =>
 		.queryAllByRole('alert')
 		.filter((alert) => textOf(alert) !== '');
 
-/** That a reason is shown in a form: as an alert, or at its field. */
-export async function expectReason(form: () => HTMLElement, reason: string): Promise<void> {
+/** The page tries a few times before it says that the app can't be reached. */
+export const PATIENCE = { timeout: 15_000 };
+
+/** That a reason is shown in a form, as an alert or at its field: at once, or with `PATIENCE`. */
+export async function expectReason(
+	form: () => HTMLElement,
+	reason: string,
+	patience?: typeof PATIENCE
+): Promise<void> {
 	await waitFor(() => {
 		const alerts = alertsIn(form()).map(textOf);
 		const atFields = within(form())
@@ -174,7 +196,7 @@ export async function expectReason(form: () => HTMLElement, reason: string): Pro
 			.flatMap((ids) => ids.split(' ').map((id) => document.getElementById(id)))
 			.map((element) => element?.textContent ?? '');
 		expect([...alerts, ...atFields].join('\n')).toContain(reason);
-	});
+	}, patience);
 }
 
 // Doing things
@@ -242,7 +264,8 @@ export function expectNowhere(token: string): void {
 export const CHASE = 'Chase';
 export const CONTINUE = 'Continue at Plaid';
 export const WAITING = 'Waiting for you to finish at Plaid…';
-export const NO_HISTORY_YET = 'Waiting for your bank to send its history…';
+export const NO_HISTORY_YET =
+	'Waiting for your bank to send its history. This can take a few minutes.';
 
 /** What Chase shares through Plaid, which says what each account is. */
 export function atPlaid() {
