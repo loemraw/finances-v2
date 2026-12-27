@@ -1,11 +1,12 @@
 import { api, unwrap, type Schemas } from '$lib/api/client';
 import { withBook, type Asset, type Failed, type Fetch, type Ready } from '$lib/books/book';
 import { addDays, daysBetween, isDay, monthsBefore } from '$lib/days';
-import { formatMonth, formatMonthName, formatRecentDate } from '$lib/format';
+import { formatMoney, formatMonth, formatMonthName, formatRecentDate } from '$lib/format';
 import { loadAccounts } from '../accounts/data';
 
 export type Flow = Schemas['FlowOut'];
 export type FlowNode = Schemas['FlowNodeOut'];
+export type FlowPart = Schemas['FlowPartOut'];
 
 export type PeriodKind = 'month' | 'quarter' | 'year' | 'days';
 
@@ -149,6 +150,23 @@ export function periodWords(period: Period): string {
 	const { kind, from, to } = period;
 	const word = kind === 'month' || kind === 'year' ? 'in' : from === to ? 'on' : 'from';
 	return `${word} ${periodTitle(period)}`;
+}
+
+/** What a node comes to. What went out has a minus, which its size in the drawing hasn't. */
+export function amountOf(node: FlowNode, flow: Flow, main: string): string {
+	const wentOut =
+		(node.column >= 2 && node.id !== 'left') ||
+		// All of it goes on from the middle. With what was there, that's what went out.
+		(node.column === 1 && flow.nodes.some(({ id }) => id === 'before'));
+	return formatMoney(wentOut ? `-${node.value}` : node.value, main);
+}
+
+/** The same for what a category is made of. */
+export function partName(part: FlowPart, node: FlowNode, flow: Flow): string {
+	const name = fullName(node, flow);
+	return part.label.startsWith(node.label)
+		? `${name}${part.label.slice(node.label.length)}`
+		: `${name}: ${part.label}`;
 }
 
 /** What a node is called by itself, away from its group. */

@@ -897,6 +897,10 @@
 		padding-left: var(--space-4);
 	}
 
+	.ui-table .ui-table__part[data-deeper] > th {
+		padding-left: var(--space-8);
+	}
+
 	.ui-table--targets [data-fold='action'] {
 		grid-row: 2 / 4;
 		align-self: end;
@@ -1457,6 +1461,10 @@
 			padding-left: var(--space-8);
 		}
 
+		.ui-table .ui-table__part[data-deeper] > th {
+			padding-left: calc(var(--space-8) + var(--space-4));
+		}
+
 		.ui-figures {
 			grid-template-columns: repeat(3, minmax(0, 1fr));
 		}
@@ -1792,14 +1800,16 @@
 		fill: var(--color-accent);
 	}
 
-	/* Names stand on the flow, so each has the page's color around it. */
 	.ui-flow__name {
 		fill: var(--color-ink);
+		font-size: var(--text-xs);
+	}
+
+	/* Names stand on the flow, so each has the page's color around it. */
+	.ui-flow__outline {
 		stroke: var(--color-bg);
 		stroke-width: 3px;
 		stroke-linejoin: round;
-		paint-order: stroke;
-		font-size: var(--text-xs);
 	}
 
 	.ui-flow a .ui-flow__name {
@@ -1818,6 +1828,9 @@
 
 	.ui-flow a:focus-visible .ui-flow__name {
 		fill: var(--color-focus-ink);
+	}
+
+	.ui-flow a:focus-visible .ui-flow__outline {
 		stroke: var(--color-focus-bg);
 		stroke-width: 10px;
 	}

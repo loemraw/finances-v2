@@ -215,6 +215,11 @@
 
 	const uid = $props.id();
 	const amounts = $derived(describeChange(transaction));
+	/** What counts for the figure that the list was opened from, if that isn't all of it. */
+	const part = $derived.by(() => {
+		const counted = transaction.counted == null ? null : formatMoney(transaction.counted, main);
+		return amounts.length === 1 && amounts[0] === counted ? null : counted;
+	});
 	/** What a new category starts as. It's likely like the one it replaces: a refund stays one. */
 	const direction = $derived.by(() => {
 		const root = category?.split(':')[0];
@@ -264,9 +269,9 @@
 		{#each amounts as amount, index (index)}
 			<div>{amount}</div>
 		{/each}
-		{#if transaction.counted != null}
+		{#if part !== null}
 			<span class="ui-table__note">
-				<span class="ui-amount">{formatMoney(transaction.counted, main)}</span> of it here
+				<span class="ui-amount">{part}</span> of it here
 			</span>
 		{/if}
 	</td>

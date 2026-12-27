@@ -1,19 +1,19 @@
 """Where money came from and where it went: the budget's figures between any two days, as a flow.
 
 Each place that brought money is a source. All of that is one sum, which goes on to groups such as
-Food and from there to the places in them, or stays.
+Food and from there to the categories in them, or stays.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 
 from ..books import Books
 from ..money import plain
-from ..schemas import FlowLinkOut, FlowNodeOut, FlowOut, Kind
+from ..schemas import FlowLinkOut, FlowNodeOut, FlowOut, FlowPartOut, Kind
 from .errors import DomainValidationError
 from .overview import is_category
 from .tally import Places, Tally
@@ -83,18 +83,38 @@ class _Drawing:
         self.nodes.sort(key=lambda node: node.column)
 
     def _add_group(self, group: str, size: Decimal, members: Mapping[str, Decimal]) -> None:
-        # What a place in it brought is a source of its own.
-        known = self._places.all | {group}
-        whole = {name for name in known if self._places.group_of(name) == group}
-        query = self._search(whole - self._ins.keys(), group)
+        query = self._search_all(group, self._places.group_of)
         self._add(f"group:{group}", self._places.title(group), size, 2, query)
         self._link(_IN, f"group:{group}", size)
         if members.keys() == {group}:
             return
-        for name, part in _largest_first(members):
-            label = _name_in(group, name, members.keys(), self._places)
-            self._add(f"out:{name}", label, part, 3, self._search({name}, name))
-            self._link(f"group:{group}", f"out:{name}", part)
+        lines: defaultdict[str, dict[str, Decimal]] = defaultdict(dict)
+        for name, part in members.items():
+            lines[self._places.line_in_group(name)][name] = part
+        for line, part in _largest_first({name: _sum(m.values()) for name, m in lines.items()}):
+            label = _name_in(group, line, lines.keys(), self._places)
+            query = self._search_all(line, self._places.line_in_group)
+            parts = [] if len(lines[line]) < 2 else self._parts(label, line, lines[line])
+            self._add(f"out:{line}", label, part, 3, query, parts)
+            self._link(f"group:{group}", f"out:{line}", part)
+
+    def _parts(self, label: str, line: str, members: Mapping[str, Decimal]) -> list[FlowPartOut]:
+        return [
+            FlowPartOut(
+                label=f"{label} itself"
+                if name == line
+                else _name_in(line, name, members.keys(), self._places),
+                value=plain(size),
+                query=self._search({name}, name),
+            )
+            for name, size in _largest_first(members)
+        ]
+
+    def _search_all(self, line: str, line_of: Callable[[str], str]) -> str:
+        """Finds everything in a line, except places that brought money. Those are sources."""
+        known = self._places.all | {line}
+        whole = {name for name in known if line_of(name) == line}
+        return self._search(whole - self._ins.keys(), line)
 
     def _sizes(self, names: Iterable[str]) -> dict[str, Decimal]:
         happened, main = self._tally.happened, self._tally.main
@@ -104,11 +124,18 @@ class _Drawing:
         return self._tally.search(self._places.pattern(names, line))
 
     def _add(
-        self, id: str, label: str, value: Decimal, column: int, query: str | None = None
+        self,
+        id: str,
+        label: str,
+        value: Decimal,
+        column: int,
+        query: str | None = None,
+        parts: Sequence[FlowPartOut] = (),
     ) -> None:
-        self.nodes.append(
-            FlowNodeOut(id=id, label=label, value=plain(value), column=column, query=query)
+        node = FlowNodeOut(
+            id=id, label=label, value=plain(value), column=column, query=query, parts=list(parts)
         )
+        self.nodes.append(node)
 
     def _link(self, source: str, target: str, value: Decimal) -> None:
         self.links.append(FlowLinkOut(source=source, target=target, value=plain(value)))

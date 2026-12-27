@@ -93,6 +93,13 @@ class Places:
         *_, outermost = (level for level in and_above(category) if is_category(level))
         return outermost
 
+    def line_in_group(self, name: str) -> str:
+        """The category right below its group that a place is in, or itself if it's in none."""
+        category = name if is_category(name) else self.shown_under.get(name)
+        group = self.group_of(name)
+        below = [level for level in and_above(category or name) if level.startswith(f"{group}:")]
+        return below[-1] if below else name
+
     def pattern(self, names: Set[str], line: str) -> str:
         """Fits these places. It's short if they're the line with all that's under it."""
         under = {name for name in self.names if line in strictly_above(name)}
