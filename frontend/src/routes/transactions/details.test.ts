@@ -1,17 +1,16 @@
 import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
+import { textIn } from '$lib/ui/testing/editor';
 import {
 	backend,
 	CHANGED,
 	choose,
-	field,
 	findAlert,
 	press,
 	settle,
 	statusText,
 	textOf,
-	transactions,
-	type
+	transactions
 } from '../accounts/testing/harness';
 import { UNBALANCED } from './testing/fake-transactions';
 import {
@@ -25,7 +24,9 @@ import {
 	openText,
 	picker,
 	WHOLE_FOODS,
-	words
+	words,
+	write,
+	written
 } from './testing/helpers';
 
 const LABEL = 'hledger text';
@@ -49,7 +50,9 @@ describe('the details of a transaction', () => {
 		await openText('Big Store, Dec 5', id);
 
 		const said = ['Food: Groceries', 'Clothes', 'Checking', 'cake', 'hats', 'for the party'];
-		for (const part of said) expect(pageText()).toContain(part);
+		await waitFor(() => {
+			for (const part of said) expect(pageText()).toContain(part);
+		});
 		expect(pageText(), 'the file and the line').toMatch(/2026\.journal\D{1,10}12\b/);
 		for (const amount of ['40.00', '44.25', '84.25']) {
 			// The spec doesn't say which sign the parts have.
@@ -69,7 +72,7 @@ describe('the details of a transaction', () => {
 		await settle();
 
 		// Either only the second one is open now, or each has a field of its own.
-		const values = screen.getAllByLabelText<HTMLTextAreaElement>(LABEL).map(({ value }) => value);
+		const values = (await screen.findAllByRole('textbox', { name: LABEL })).map(textIn);
 		const [first, second] = [wholeFoods, hardware].map((id) => transactions.textOf(id));
 		expect(values.length === 1 ? values : [...values].sort()).toEqual(
 			values.length === 1 ? [second] : [first, second].sort()
@@ -81,9 +84,9 @@ describe('editing the text', () => {
 	it('replaces the transaction, and shows it in the list', async () => {
 		const { wholeFoods } = addBooks();
 		await openList();
-		const input = await openText(WHOLE_FOODS, wholeFoods);
+		const text = await openText(WHOLE_FOODS, wholeFoods);
 
-		await type(input, input.value.replace('84.20', '48.20').replace('Whole Foods', 'Corner shop'));
+		await write(text.replace('84.20', '48.20').replace('Whole Foods', 'Corner shop'));
 		await press('Save');
 
 		await waitFor(() => expectMoney(words('Corner shop, Dec 1'), '−48.20'));
@@ -100,21 +103,21 @@ describe('editing the text', () => {
 		const { wholeFoods } = addBooks();
 		const before = transactions.textOf(wholeFoods);
 		await openList();
-		const input = await openText(WHOLE_FOODS, wholeFoods);
+		await openText(WHOLE_FOODS, wholeFoods);
 		const balanced = before.replace('84.20', '48.20');
 		const typed =
 			reason === UNBALANCED ? balanced.replace('Checking', 'Checking  -1.00 USD') : balanced;
 		backend.offline = reason !== UNBALANCED;
-		await type(input, typed);
+		await write(typed);
 		await press('Save');
 
 		await findAlert(reason);
 		backend.offline = false;
 		await settle();
-		expect(field(LABEL)).toHaveValue(typed);
+		expect(written()).toBe(typed);
 		expect(transactions.textOf(wholeFoods)).toBe(before);
 
-		await type(field(LABEL), balanced);
+		await write(balanced);
 		await press('Save');
 		await waitFor(() => expect(transactions.textOf(wholeFoods)).toBe(balanced));
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
@@ -123,12 +126,11 @@ describe('editing the text', () => {
 	it('does not overwrite a change made since, but shows it next to what was typed', async () => {
 		const { wholeFoods } = addBooks();
 		await openList();
-		const input = await openText(WHOLE_FOODS, wholeFoods);
-		const before = input.value;
+		const before = await openText(WHOLE_FOODS, wholeFoods);
 		const theirs = before.replace('with the coupon', 'paid twice');
 		const mine = before.replace('84.20', '48.20');
 		transactions.edit(wholeFoods, theirs);
-		await type(input, mine);
+		await write(mine);
 		await press('Save');
 
 		await findAlert(CHANGED);
@@ -137,7 +139,7 @@ describe('editing the text', () => {
 			return [pageText(), ...typed].join('\n');
 		};
 		await waitFor(() => expect(shown()).toContain('paid twice'));
-		expect(field(LABEL)).toHaveValue(mine);
+		expect(written()).toBe(mine);
 		expect(transactions.textOf(wholeFoods)).toBe(theirs);
 
 		// Having seen both, someone can still decide for what they typed.
@@ -148,8 +150,8 @@ describe('editing the text', () => {
 	it('changes nothing when cancelled', async () => {
 		const { wholeFoods } = addBooks();
 		await openList();
-		const input = await openText(WHOLE_FOODS, wholeFoods);
-		await type(input, 'something else');
+		await openText(WHOLE_FOODS, wholeFoods);
+		await write('something else');
 		await press('Cancel');
 		await waitFor(() => expect(screen.queryByLabelText(LABEL)).toBeNull());
 
@@ -160,15 +162,15 @@ describe('editing the text', () => {
 	it('keeps what is typed while another row is saved', async () => {
 		const { wholeFoods, hardware } = addBooks();
 		await openList();
-		const input = await openText(WHOLE_FOODS, wholeFoods);
-		await type(input, 'half a thought');
+		await openText(WHOLE_FOODS, wholeFoods);
+		await write('half a thought');
 
 		await choose(picker(HARDWARE), 'Rent');
 		await waitFor(() => expect(transactions.get(hardware).categories).toEqual(['Expenses:Rent']));
 		await screen.findByRole('link', { name: '2 to review' });
 		await settle();
 
-		expect(field(LABEL)).toHaveValue('half a thought');
+		expect(written()).toBe('half a thought');
 	});
 });
 
@@ -179,7 +181,7 @@ describe('a text that nobody has typed in', () => {
 	async function openAndChange() {
 		const { wholeFoods: id } = addBooks();
 		await openList();
-		const { value: before } = await openText(WHOLE_FOODS, id);
+		const before = await openText(WHOLE_FOODS, id);
 		const theirs = before.replace('with the coupon', NEWER);
 		transactions.edit(id, theirs);
 		return { id, before, theirs };
@@ -187,9 +189,9 @@ describe('a text that nobody has typed in', () => {
 
 	/** That the field has the text in the books, which is there only once and without a warning. */
 	async function expectTakenOver(text: string): Promise<void> {
-		await waitFor(() => expect(field(LABEL)).toHaveValue(text));
+		await waitFor(() => expect(written()).toBe(text));
 		await settle();
-		expect(field(LABEL)).toHaveValue(text);
+		expect(written()).toBe(text);
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(screen.queryByText('In the books now')).toBeNull();
 	}
@@ -212,7 +214,7 @@ describe('a text that nobody has typed in', () => {
 		await expectTakenOver(theirs);
 
 		const mine = theirs.replace('84.20', '48.20');
-		await type(field(LABEL), mine);
+		await write(mine);
 		await press('Save');
 		await waitFor(() => expect(transactions.textOf(id)).toBe(mine));
 		expect(screen.queryByRole('alert')).toBeNull();
@@ -240,14 +242,14 @@ describe('a text that nobody has typed in', () => {
 	it('is not replaced once something is typed, also after a refused delete', async () => {
 		const { id, before, theirs } = await openAndChange();
 		const mine = before.replace('84.20', '48.20');
-		await type(field(LABEL), mine);
+		await write(mine);
 		await askToDelete();
 		await press('Delete');
 		await findAlert(CHANGED);
 		await press('Keep it');
 		await settle();
 
-		expect(field(LABEL)).toHaveValue(mine);
+		expect(written()).toBe(mine);
 		await waitFor(() => expect(pageText()).toContain(NEWER));
 		expect(transactions.textOf(id)).toBe(theirs);
 	});

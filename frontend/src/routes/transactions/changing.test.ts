@@ -14,8 +14,7 @@ import {
 	statusText,
 	submitOf,
 	textOf,
-	transactions,
-	type
+	transactions
 } from '../accounts/testing/harness';
 import { LIST_CHANGED } from './testing/fake-transactions';
 import {
@@ -39,7 +38,8 @@ import {
 	searched,
 	WHOLE_FOODS,
 	words,
-	wordsAt
+	wordsAt,
+	write
 } from './testing/helpers';
 
 const GROCERIES = { account: 'Expenses:Food:Groceries', name: 'Food: Groceries' };
@@ -496,8 +496,8 @@ describe('a change that fails after someone moved on', () => {
 			method: 'PUT',
 			named: /Whole Foods/,
 			start: async (id) => {
-				const input = await openText(WHOLE_FOODS, id);
-				await type(input, input.value.replace('84.20', '94.20'));
+				const text = await openText(WHOLE_FOODS, id);
+				await write(text.replace('84.20', '94.20'));
 				await press('Save');
 			}
 		},
