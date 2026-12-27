@@ -99,6 +99,14 @@ class Updates:
             if update.id != entry_id and update.is_about(account, asset)
         ]
 
+    def around_new(self, day: date, account: str, asset: str) -> list[Neighbor]:
+        """The same for one that would be added at the end of a day."""
+        return [
+            Neighbor(update, is_after=update.day <= day)
+            for update in self._updates
+            if update.is_about(account, asset)
+        ]
+
 
 def choose_place(
     days: Sequence[date],
