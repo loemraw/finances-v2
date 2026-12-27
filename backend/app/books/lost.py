@@ -13,13 +13,17 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 
 from .journal import comment_start, parts_of, posted_accounts
+from .names import ACCOUNT_ROOTS
 
 # An amount that follows an account, or what the account should hold.
-_AMOUNT = r'(?:\s{2,}|\t\s*)(?:=[=*]*\s*)?[-+]?\s*(?:"[^"]*"|[^\s\d:;,"]*)\s*[-+]?\s*\d'
+_AMOUNT = r'(?:\s{2,}|\t\s*)(?:=[=*]*\s*)?[-+]?\s*(?:"[^"]*"|[^\s\d:;,"|]*)\s*[-+]?\s*\d'
+# The books may not have the account yet. Its name can have single spaces.
+_ROOT = f"(?:{'|'.join(ACCOUNT_ROOTS)}):"
+_NEW_ACCOUNT = rf"{_ROOT}(?:(?!{_ROOT})(?:[^\s;|]| (?![\s;|])))+?"
 # What may be in front of an account in a line that was made a comment.
 _TAKEN_OUT_RE = re.compile(r"[\s;*!(\[]*")
 # What's in front of an account in "paid with Assets:Wallet".
-_MENTION_RE = re.compile(r"\S \(?$")
+_MENTION_RE = re.compile(r"\S [(\[]?$")
 _NOT_ONLY_AN_AMOUNT_RE = re.compile("[@{=]")
 
 
@@ -69,17 +73,22 @@ def find_lost(
 
 def _find(text: str, accounts: Collection[str]) -> Iterator[_Lost]:
     names = "|".join(map(re.escape, sorted(filter(None, accounts), key=len, reverse=True)))
-    if not text or not names:
+    if not text:
         return
-    # Another account can follow directly.
-    account = re.compile(rf"(?P<name>{names})(?:(?![\w:])|(?={names}))(?=(?P<amount>{_AMOUNT})?)")
+    # A virtual account is in brackets.
+    amount = rf"(?(open)[)\]]?){_AMOUNT}"
+    known = rf"(?:{names})(?:(?![\w:])|(?={names}))"  # another account can follow directly
+    account = re.compile(
+        rf"(?P<open>[(\[])?(?P<name>{_NEW_ACCOUNT}(?={amount}){f'|{known}' if names else ''})"
+        rf"(?=(?P<amount>{amount})?)"
+    )
     header, *lines = text.split("\n")
     start = comment_start(header)
     described = header if start < 0 else header[:start]
     for found in account.finditer(described):
         # Without a colon it can also be a word, such as "Savings".
         if ":" in found["name"] or found["amount"]:
-            place = "the note" if "|" in described[: found.start()] else "the payee"
+            place = "the note" if "|" in described[: found.start("name")] else "the payee"
             yield _Lost(found["name"], place, 1, bool(found["amount"]))
     for number, line in enumerate([header if start >= 0 else "", *lines], 1):
         comment = line.find(";", comment_start(line) if number == 1 else _account_end(line))
@@ -87,7 +96,7 @@ def _find(text: str, accounts: Collection[str]) -> Iterator[_Lost]:
             continue
         for found in account.finditer(line, comment + 1):
             is_taken_out = not line[:comment].strip() and _TAKEN_OUT_RE.fullmatch(
-                line, comment, found.start()
+                line, comment, found.start("name")
             )
             if not is_taken_out and (":" in found["name"] or found["amount"]):
                 yield _Lost(
@@ -96,7 +105,7 @@ def _find(text: str, accounts: Collection[str]) -> Iterator[_Lost]:
                     number,
                     has_amount=bool(found["amount"]),
                     is_fine=not found["amount"],
-                    is_joined=not _MENTION_RE.search(line[: found.start()]),
+                    is_joined=not _MENTION_RE.search(line[: found.start("name")]),
                 )
 
 
