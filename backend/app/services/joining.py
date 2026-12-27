@@ -137,7 +137,15 @@ def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
             posted = [(p.account, p.amount.asset, p.amount.quantity) for p in found.postings]
             return len(posted) == 2 and set(posted) == meant and found.review == review
 
-        keep_balances(draft, [has, has_later], assets, accounts, refuse=_WOULD_CHANGE)
+        first, last = days
+        because = (
+            f", because one of them is on {last}, which is still to come. Join them then"
+            if first <= date.today() < last
+            else ""
+        )
+        keep_balances(
+            draft, [has, has_later], assets, accounts, refuse=_WOULD_CHANGE, because=because
+        )
         joined = confirm_reading(draft, assets, move_id, is_as_meant)
     return joined[0]
 
