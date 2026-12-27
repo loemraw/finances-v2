@@ -8,6 +8,7 @@ from .hledger import (
     amounts_of,
     any_name,
     exact_account,
+    exact_accounts,
     exact_name,
     exactly,
     parse_report,
@@ -28,6 +29,7 @@ from .journal import (
     with_own_id,
 )
 from .names import asset_name
+from .past import PastBooks
 from .reading import ReadText, UnreadableError
 from .records import Change, Entry
 from .rules import MonthlyRule, Months, OtherRule, Rule, month_number, month_text
@@ -44,6 +46,7 @@ __all__ = [
     "Names",
     "OtherRule",
     "Parts",
+    "PastBooks",
     "ReadText",
     "Rule",
     "State",
@@ -52,6 +55,7 @@ __all__ = [
     "any_name",
     "asset_name",
     "exact_account",
+    "exact_accounts",
     "exact_name",
     "exactly",
     "id_in_comment",

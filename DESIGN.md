@@ -15,8 +15,8 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 
 ## Layout & Navigation
 
-- **Desktop (`>= 768px`):** Compact single-row monochrome top bar (brand + primary nav left, quiet theme toggle + utility links right) over a centered max-width content container with flush outer gridlines. Active routes use bold ink and a solid bottom bar anchored to the topbar hairline.
-- **Mobile (`< 768px`):** Top bar collapses to brand + bordered `Menu` button opening a flat stacked drawer. All interactive touch targets stay `>= 44×44px` with zero horizontal overflow.
+- **Desktop (`>= 768px`, the top bar `>= 880px`):** Compact single-row monochrome top bar (brand + primary nav left, quiet theme toggle + utility links right) over a centered max-width content container with flush outer gridlines. Active routes use bold ink and a solid bottom bar anchored to the topbar hairline.
+- **Mobile (`< 768px`):** Top bar collapses to brand + bordered `Menu` button opening a flat stacked drawer. It does so below `880px` already, because its links need that much. All interactive touch targets stay `>= 44×44px` with zero horizontal overflow.
 - **Buttons and links:** Buttons are always boxed, and underlined text is always a link. There are no exceptions, not even for small actions such as "Delete".
 - **Budgets:** Going over a target looks like anything else: words such as "$60.00 over", and no red or warning.
 - **Tables:** Full columns on desktop. On mobile each row folds into two lines, with secondary columns under the name, instead of scrolling sideways (`data-fold` in `Table.svelte`). Rows with a picker, as on Transactions, take a third line for it, and a fourth if there are two buttons.
@@ -26,6 +26,8 @@ A **warm paper + crisp ink** hybrid inspired by **Hacker News** (compact scannab
 - **What's wrong with a text:** A sentence or two says what's wrong and what to do, and never what a program printed. It waits until someone has stopped typing, and until they've left an empty line that they're on. If there's one thing to do about it, a button next to it does that. When labels and buttons are off, it says why.
 - **What isn't saved yet:** What someone typed stays when they close a row or go to another page. The closed row says "Not saved". Where it's opened again, a notice says "This isn't saved yet", with "Start over". "Cancel" drops it.
 - **One choice at a time:** "It's a move" first shows what could be the other half, and suggests accounts only once someone asks for another one. Both at once would cover each other, and on a phone so would the keyboard. A question such as "Join these two into one move?" takes the place of the form's buttons until it's answered.
+- **Drawings** (the line on What changed, the diagram on Cash flow): d3 works out where things go, and the SVG is our own, with links that are real links. Ink for what's there and the accent for what's picked out, never a color per category. Thin flows have more of it than wide ones, so that they can be seen as well. An amount is always there: if there isn't room, the name gets shorter. Every drawing has the same figures in a table under it. On a phone, the diagram of Cash flow isn't shown, because four columns leave no room for names.
+- **A day** is chosen with `DayField`, which takes what's typed only on Enter or on leaving.
 - **What was saved:** Transactions and Budgets say so at the bottom of the window, so that it's seen anywhere in a long list and moves no row (`SaveOutcome.svelte`).
 - **Skip link:** First focusable control jumps to `<main id="main-content">`, rendering as a full-width top focus bar above the header when focused. Programmatic `tabindex="-1"` landmark targets suppress click outlines.
 

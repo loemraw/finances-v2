@@ -6,12 +6,13 @@ import base64
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
@@ -43,6 +44,7 @@ class LiveStack:
     workdir: Path  # everything the app and the stand-ins for the banks keep
     connections: Path  # where the app keeps its access to banks
     restart: Callable[[], None]
+    stop: Callable[..., bool]
 
     def client(self) -> httpx.Client:
         return httpx.Client(base_url=self.app_url, timeout=30.0)
@@ -61,7 +63,7 @@ def hledger_program() -> str:
 
 
 @cache
-def _time_zone() -> str:
+def server_time_zone() -> str:
     """One where today is another day than in UTC, and midnight is at least two hours away.
 
     It stays the same for the whole run, as some tests share what others have set up.
@@ -111,11 +113,12 @@ def run_live_stack(
 ) -> Iterator[LiveStack]:
     """The app on the folder `books`, which may be missing, empty, or hold books.
 
-    It has no keys for Plaid, unless they're in the settings.
+    It has no keys for Plaid, unless they're in the settings. Those are read at every start, so
+    a test can change them and restart the app. It syncs by itself only with SYNC_TIMES.
     """
     workdir.mkdir(parents=True, exist_ok=True)
     program = hledger_program()
-    time_zone = _time_zone()
+    time_zone = server_time_zone()
 
     # In a fixed place, so that CI can upload the logs of a failed run.
     log_path = LOG_DIR / log_filename
@@ -149,20 +152,26 @@ def run_live_stack(
         # Nothing answers there, so no test can reach Plaid by mistake.
         "PLAID_BASE_URL": "http://127.0.0.1:9",
         "FERNET_KEY_FILE": str(fernet_key),
-        **settings,
+        "SYNC_TIMES": "",
     }
 
     app_url = f"http://127.0.0.1:{port}"
     running: list[subprocess.Popen[bytes]] = []
 
-    def stop() -> None:
+    def stop(*, at_once: bool = False, timeout: float = 5) -> bool:
+        """End it, `at_once` or after what it's doing. Returns whether it ended by itself."""
+        by_itself = True
         while running:
             process = running.pop()
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
+            if not at_once:
+                process.terminate()
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout)
+                    continue
+            by_itself = False
+            os.killpg(process.pid, signal.SIGKILL)  # with everything it has started
+            process.wait()
+        return by_itself
 
     def restart() -> None:
         stop()
@@ -171,9 +180,10 @@ def run_live_stack(
                 ["uv", "run", "--project", str(BACKEND_DIR), "uvicorn", "app.main:app"]
                 + ["--host", "127.0.0.1", "--port", str(port)],
                 cwd=BACKEND_DIR,
-                env=env,
+                env={**env, **settings},
                 stdout=log,
                 stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
         running.append(process)
         _wait_ready(f"{app_url}/api/health", process, log_path)
@@ -188,6 +198,7 @@ def run_live_stack(
             workdir=workdir,
             connections=workdir / "connections",
             restart=restart,
+            stop=stop,
         )
     finally:
         stop()

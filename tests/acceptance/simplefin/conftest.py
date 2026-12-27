@@ -21,12 +21,21 @@ from .bank import Bank, SimpleFIN
 
 
 @pytest.fixture
-def live_stack(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[LiveStack]:
+def settings() -> dict[str, str]:
+    """More of the app's settings. They count from its next start."""
+    return {}
+
+
+@pytest.fixture
+def live_stack(
+    tmp_path: Path, request: pytest.FixtureRequest, settings: dict[str, str]
+) -> Iterator[LiveStack]:
     name = re.sub(r"\W+", "-", request.node.name).strip("-")
     with run_live_stack(
         tmp_path / "stack",
         books=tmp_path / "stack" / "books",
         log_filename=f"simplefin/{name}.log",
+        settings=settings,
     ) as stack:
         yield stack
 

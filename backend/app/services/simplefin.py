@@ -69,8 +69,8 @@ class SimpleFin:
     """The service, as `BankService` describes it, and what comes before: the setup token."""
 
     provider: Final = "simplefin"
-    # As far back as the requests of a day reach.
-    furthest = _NEWEST_STEP + 18 * _STEP
+    # As far back as the requests of a day reach, with some left for the syncs by themselves.
+    furthest = _NEWEST_STEP + 16 * _STEP
     why_no_further = "That's further back than SimpleFIN can be asked in a day."
 
     def __init__(self, base_url: str) -> None:
@@ -363,7 +363,10 @@ def _assign(
         if not concerned:
             general.append(error)
     problems = {key: _problem(found, door) for key, found in about.items()}
-    return problems, _problem(general, door) if general else None
+    problem = _problem(general, door) if general else None
+    if problem and not any(map(_is_about_all, general)):
+        problem.needs = None  # it's about a bank without any account, so the others are fine
+    return problems, problem
 
 
 def _problem(errors: Iterable[Json], door: _Access) -> Problem:
@@ -372,7 +375,9 @@ def _problem(errors: Iterable[Json], door: _Access) -> Problem:
     texts = dict.fromkeys(message or "SimpleFIN reports a problem." for message in messages)
     needs_login = any(str(error.get("code")).endswith(".auth") for error in errors)
     return Problem(
-        message=" ".join(texts)[:_MOST_IN_A_MESSAGE], url=door.site if needs_login else None
+        message=" ".join(texts)[:_MOST_IN_A_MESSAGE],
+        url=door.site if needs_login else None,
+        needs="login" if needs_login else None,
     )
 
 
@@ -422,11 +427,16 @@ def _ask(door: _Access, params: Mapping[str, int]) -> Json:
                 message="SimpleFIN doesn't accept this connection any more. Get a new setup "
                 "token there, and use it here.",
                 url=door.site,
+                needs="token",
             )
         )
     if status == 402:
         raise BankTroubleError(
-            Problem(message="Your SimpleFIN subscription has ended. Renew it there.", url=door.site)
+            Problem(
+                message="Your SimpleFIN subscription has ended. Renew it there.",
+                url=door.site,
+                needs="renewal",
+            )
         )
     if status != 200:
         raise UpstreamProviderError(

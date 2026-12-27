@@ -25,9 +25,12 @@ just status                      # Check running services and print their addres
 just logs                        # Tail recent service logs
 ```
 
+Syncs by themselves are off there. To see them, set `SYNC_TIMES`, such as `SYNC_TIMES=06:30,18:30 just up`.
+
 Plaid needs keys, also locally: put those of its sandbox in two files, and name them in `PLAID_CLIENT_ID_FILE` and `PLAID_SECRET_FILE` before `just up`. Without them everything but Plaid works.
 
 Every checkout runs its own stack and explorer, so worktrees can run side by side:
+
 - **Main checkout:** fixed ports, dev (`5180/8180/9181/9182`) and explore (`8190/9191/9192`). `up` fails if one is taken. A separate clone counts as a main checkout.
 - **Linked worktree:** its own free ports, remembered in `.local/`. Read the addresses from `just up` or `just status`.
 
@@ -40,6 +43,7 @@ The `realistic` seed (`backend/app/services/seed.py`) is a year of made-up books
 ## Tests and verification
 
 Tests are split by directory:
+
 - `tests/unit/` and `frontend/src/**/*.test.ts`: fast unit, primitive, books engine, and layering guardrail tests. The backend's run in parallel, because the engine's start hledger many times.
 - `tests/acceptance/`: black-box tests running against a freshly booted isolated stack. They belong to the owner, and only the owner decides to change one.
 
@@ -50,6 +54,7 @@ just check
 ```
 
 Targeted runs:
+
 - `just test-unit` — frontend Vitest + backend `pytest tests/unit`
 - `just test-acceptance` — builds SPA and runs `pytest tests/acceptance`
 - `just test-plaid` — runs `tests/plaid` against Plaid's sandbox. It needs the keys and a network, so it isn't part of `just check`
@@ -92,6 +97,7 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
   - **Nobody else can write while a `books.write` block is open.** For what takes longer than a usual save, such as a sync, use `books.prepare_and_write`, which holds up others only while the files are replaced. It calls the work again if someone saved in the meantime.
   - **Only `store.py` changes files, and only in `apply`.** Its docstring explains how a write survives a kill at any point, and the order of the three locks. Keep that true when you change it.
   - **An undo names the change it took back** in the last line of its commit (`Undoes: <id>`), which `history()` turns into `undone`. The message people see leaves that line out. Two changes can also clash in a way the files don't show, such as targets that add up. `undo` takes a `judge` for that, so the engine needn't know what a target is.
+  - **`Books.before(moment)`** gives the books as they were, in a folder of their own. It takes no lock, so a write goes on meanwhile.
   - **git runs only through `git.py`**, with plumbing commands, a named repository and none of the person's own git settings. hledger runs only through `hledger.py`, always with `-n`.
   - **People edit the files by hand.** Never overwrite text the engine hasn't just read, and never reformat what wasn't edited.
   - The package imports nothing from FastAPI.
@@ -102,7 +108,8 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 - **What's typed and not saved (`transactions/kept.svelte.ts`, `new/form.svelte.ts`):** Kept for as long as the tab is open, and the browser asks before it closes. A save lets go only of the text that it saved, as someone may have typed on. `clearUnsaved()` forgets all of it, as a new tab does.
 - **The text editor (`frontend/src/lib/ui/editor.ts`):** CodeMirror, loaded only when a row is opened. Its labels are widgets inside of a line. Block widgets between the lines would be the obvious thing on a phone, but Chrome then joins two lines when someone types at the end of the first. Enter and Tab take a suggestion also before the list is drawn, and a list with nothing to take closes before Tab moves on. Otherwise the focus lands in the list, and CodeMirror fails when it draws it anew. The text needs a `white-space` that keeps spaces, in every part of a line. Otherwise Safari types protected ones, which hledger takes for letters.
 - **What the app keeps in `budget.journal`:** A target is a rule for one account or category: `~ monthly from 2026-12`, with `to 2027-03` if it ends, and one posting such as `(Expenses:Food)  600.00 USD`. The tag `only-this-month:` on the rule marks a month that was set by itself. `app/books/rules.py` reads and changes only rules of this form. Any other rule still counts, and nothing in the app changes it. Comments on a rule stay when its target or its first month changes.
-- **Budget figures (`app/services/budget.py`)** come from two kinds of questions to hledger. What happened is asked without `-M`, because that would stretch the current month to its end and count later transactions. The targets are asked for whole months, because half a month would cut a `~ weekly` one short. Both name the everyday accounts with `acct:`, because `tag:everyday` also finds transactions that someone tagged that way. In, out and unexplained add up the other side of the everyday accounts, which equals their own change only if each transaction balances within the month. `not_shown` is the rest, asked for with `--pivot id`.
+- **Budget figures (`app/services/budget.py`, with what happened in `tally.py`)** come from two kinds of questions to hledger. What happened is asked without `-M`, because that would stretch the current month to its end and count later transactions. The targets are asked for whole months, because half a month would cut a `~ weekly` one short. Both name the everyday accounts with `acct:`, because `tag:everyday` also finds transactions that someone tagged that way. In, out and unexplained add up the other side of the everyday accounts, which equals their own change only if each transaction balances within the month. `not_shown` is the rest, asked for with `--pivot id`.
+- **What changed (`app/services/changes.py`) must add up in full digits.** What prices did is an asset's value at the end, without its value at the start and what was paid for it in between. What money did is the other side of that. So purchases count at what was paid (`worth_then` in `prices.py`), and what's left is given out as `not_explained`. Cash flow (`flow.py`) and `counted` of a list of transactions value everything the same way, so a figure always agrees with the transactions it links to. An answer that takes more than one question to hledger goes through `Books.at_once`, which asks again if something was saved in between. A page asks about days up to `today` of `/api/book`, because the browser's own can be a day ahead. Link a figure with `figureAddress` in `navigation.ts`, which has the list say what counted.
 - **Bank sync:** `bank_sync.py` is what the routes call. `bank_service.py` says what it needs from a service that reaches banks, and `simplefin.py` and `plaid.py` are the two, with everything special about each (`plaid_answers.py` reads what Plaid says). `bank_books.py` brings what a bank says into the books without knowing which service it came through. `bank_moves.py` takes a move apart, and `joining.py` makes one of two transactions where a person has to say so. The lines of both in `bank.journal` then name the move, with `written` only if both halves came from banks. Neither loses a note or a comment, and neither changes what an account has today. That depends on which side of an account's updates a transaction is, by its day and then by its order in the file, so `places.py` chooses the place, hledger confirms the balances before it's saved, and it's refused if no place is right.
   - **`bank.journal`** has a comment line of JSON for each transaction that a bank sent, and for how far each account is. It's what keeps anything from coming in twice, and it's part of the books, so that undoing a sync undoes it too. Every sync that finds something renews the lines of all its accounts (`saved`), so an older one can only be undone after the newer ones. Its format is described in `bank_journal.py`.
   - **The tags `synced:` and `owed:`** on an `account` line say which account at the bank it is, and whether the bank gives debt as a positive number. Without `owed:`, nobody has said so yet, and the first positive balance asks. Plaid always gives it the same way, so nobody is asked there.
@@ -111,6 +118,8 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
   - **An account comes in whole or not at all.** If it has a problem in its first sync, it isn't added, because its opening balance would be wrong. It stays among those left out and says why.
   - **How far an account is** (`synced`) moves no further than the day on which the service last heard from its bank, because the rest may come weeks later.
   - **One account never stops the others.** What can't be read or brought in is that account's `problem`, and nothing of it comes in. If a sync is refused or fails, `find_refused` finds out which accounts it's about, and the rest is tried again without them.
+  - **Every connection also syncs by itself** at `SYNC_TIMES` (`schedule.py` and `Banks.sync_due`). What's due is worked out from `last_sync` in `CONNECTIONS_DIR` and asked every minute, so a restart, a sync by hand or one that's in the way needs nothing special. Every sync that was tried is noted there, also one that failed, because otherwise it would be tried again each minute. That includes one that failed before the bank was asked, such as with a full disk, and what can't be stored then is kept in memory. Only a refusal by the app's own limit and another sync in the way don't count as tried. Every moment that's kept may lie in the future, because the clock can have been wrong.
+  - **An alert is worked out, not stored** (`alerts.py`). `Problem.needs` says what only the person can do, `synced` at each account when a sync last got everything for it, and `day` when its bank last sent anything. A bank counts as quiet by the login there and not by its name, and all accounts of the login count.
   - **SimpleFIN turns an access off if it's asked too often.** Count every request with `Connection.count_request` before making it. A setup token works once, so whatever can fail is tried before exchanging it.
   - **Plaid's trial plan allows 10 connections in total**, also counting the ones that are gone. So one that someone made at Plaid is never lost: each page that was opened is kept in `CONNECTIONS_DIR` until its outcome is known, and the access is stored before anything else.
   - **Plaid first answers with part of the history, without saying so.** Only `transactions_update_status` tells when all of it is there. "Bring in" waits for that, for up to `PLAID_HISTORY_WAIT_SECONDS` (120, and 0 asks once), without holding up the books.

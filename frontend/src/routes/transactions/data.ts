@@ -12,7 +12,7 @@ import {
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import { parseQuantity } from '$lib/input';
 import type { SelectGroup } from '$lib/ui';
-import { loadAccounts, type Account } from '../accounts/data';
+import { isZero, loadAccounts, type Account } from '../accounts/data';
 import type { Outcome } from './shown';
 
 export type Transaction = Schemas['TransactionOut'];
@@ -52,8 +52,21 @@ export interface Words {
 	assets: Pick<Asset, 'symbol' | 'name'>[];
 }
 
+/** What a list was opened from. Each transaction then says which part of it counted there. */
+export interface Figure {
+	name: string;
+	/** What it's in. */
+	main: string | null;
+}
+
 export type ListPage = { q: string } & (
-	| { state: 'ready'; askedAt: number; list: Transactions; categories: string[] }
+	| {
+			state: 'ready';
+			askedAt: number;
+			list: Transactions;
+			categories: string[];
+			figure: Figure | null;
+	  }
 	/** hledger doesn't understand the search. */
 	| { state: 'refused'; reason: string }
 	| Failed
@@ -62,19 +75,24 @@ export type NewPage = Ready<{ book: Book; names: Names; active: Account[] }> | F
 
 export function loadList(
 	q: string,
-	{ before, limit = PAGE }: { before?: string; limit?: number },
+	{ before, limit = PAGE, counted }: { before?: string; limit?: number; counted?: boolean },
 	fetch?: Fetch
 ): Promise<Transactions> {
-	const query = { q, before, limit: Math.min(Math.max(limit, PAGE), MOST) };
+	const query = {
+		q,
+		before,
+		limit: Math.min(Math.max(limit, PAGE), MOST),
+		counted: counted || undefined
+	};
 	return unwrap(api.GET('/api/transactions', { params: { query }, fetch }));
 }
 
 /** As many rows as are shown already, which can be more than the backend sends at once. */
-export async function loadRows(q: string, count: number): Promise<Transactions> {
-	const list = await loadList(q, { limit: count });
+export async function loadRows(q: string, count: number, counted?: boolean): Promise<Transactions> {
+	const list = await loadList(q, { limit: count, counted });
 	while (list.next !== null && list.transactions.length < count) {
 		const limit = count - list.transactions.length;
-		const older = await loadList(q, { before: list.next, limit });
+		const older = await loadList(q, { before: list.next, limit, counted });
 		list.transactions.push(...older.transactions);
 		list.next = older.next;
 	}
@@ -95,13 +113,20 @@ export async function loadCategories(fetch?: Fetch): Promise<string[]> {
 }
 
 /** The rows alone. What the accounts are called takes longer, so the page asks for it itself. */
-export async function loadListPage(q: string, fetch?: Fetch): Promise<ListPage> {
+export async function loadListPage(
+	q: string,
+	name: string | null,
+	fetch?: Fetch
+): Promise<ListPage> {
 	const askedAt = performance.now();
 	const categories = loadCategories(fetch);
 	categories.catch(() => {});
 	try {
-		const list = await loadList(q, {}, fetch);
-		return { q, state: 'ready', askedAt, list, categories: await categories };
+		const [list, figure] = await Promise.all([
+			loadList(q, { counted: name !== null }, fetch),
+			name === null ? null : loadBook(fetch).then(({ main }) => ({ name, main }))
+		]);
+		return { q, state: 'ready', askedAt, list, categories: await categories, figure };
 	} catch (err) {
 		const reason = reasonFor(err);
 		const problem = await loadProblem(fetch);
@@ -199,7 +224,7 @@ export async function readUnsaved(id: string, text: string, signal: AbortSignal)
 }
 
 /** Accounts by their name, with the bank if another one has the same. */
-function nameAccounts(accounts: Account[]): Names['accounts'] {
+export function nameAccounts(accounts: Account[]): Names['accounts'] {
 	const seen = new Map<string, number>();
 	for (const { name } of accounts) {
 		seen.set(name.toLowerCase(), (seen.get(name.toLowerCase()) ?? 0) + 1);
@@ -286,6 +311,10 @@ export function describeAccounts(transaction: Transaction, names: Names): string
 
 /** What it changes, one line for each asset. A move has no sign, and a trade shows both sides. */
 export function describeChange({ kind, change, postings }: Transaction): string[] {
+	const [first] = postings;
+	if (first && postings.every(({ amount }) => isZero(amount.quantity))) {
+		return [formatChange('0', first.amount.asset)];
+	}
 	if (kind === 'trade') {
 		const sides = [change.filter(isLess), change.filter((amount) => !isLess(amount))];
 		return [

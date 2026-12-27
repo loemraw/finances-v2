@@ -11,23 +11,29 @@ from ..schemas import (
     AccountOut,
     AccountsOut,
     AccountUpdateIn,
+    AlertsOut,
     BankAccountsIn,
     BookOut,
     BudgetOut,
     CategoriesOut,
+    ChangesOut,
     ConnectionOut,
     ConnectionsOut,
+    Day,
+    DaysOut,
     DisconnectedOut,
     EntryDeleteIn,
     EntryOut,
     EntryReadIn,
     EntryUpdateIn,
+    FlowOut,
     HalvesOut,
     HealthOut,
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
     JoinIn,
+    LaterOut,
     LinkIn,
     LinkOut,
     LinksFinishedOut,
@@ -49,8 +55,11 @@ from ..services import (
     accounts,
     bank_moves,
     budget,
+    changes,
+    flow,
     history,
     joining,
+    later,
     overview,
     register,
     transaction_edits,
@@ -62,6 +71,12 @@ router = APIRouter(prefix="/api")
 
 # An account's full name. It goes in the query because one written by hand may contain a slash.
 AccountId = Annotated[str, Query(alias="id")]
+Since = Annotated[Day, Query(alias="from")]
+Until = Annotated[Day, Query(alias="to")]
+OfAccount = Annotated[str | None, Query(description="The net worth if left out")]
+Counted = Annotated[
+    bool, Query(description="Go by the day of each part, as a figure does, and say what it counts")
+]
 Before = Annotated[str | None, Query(description="The `next` of the page before")]
 
 
@@ -126,8 +141,9 @@ def list_transactions(
     q: Annotated[str, Query(description="Words, and hledger's own terms")] = "",
     before: Before = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    counted: Counted = False,
 ) -> TransactionsOut:
-    return transactions.read_transactions(books, q, before=before, limit=limit)
+    return transactions.read_transactions(books, q, before=before, limit=limit, counted=counted)
 
 
 @router.post("/transactions", status_code=status.HTTP_201_CREATED, tags=["transactions"])
@@ -136,8 +152,8 @@ def add_transaction(books: OpenBooks, body: TransactionCreateIn) -> TransactionO
 
 
 @router.post("/transactions/review", status_code=status.HTTP_204_NO_CONTENT, tags=["transactions"])
-def review_all(books: OpenBooks, body: ReviewAllIn) -> Response:
-    transaction_edits.review_all(books, q=body.q, version=body.version)
+def review_all(books: OpenBooks, body: ReviewAllIn, counted: Counted = False) -> Response:
+    transaction_edits.review_all(books, q=body.q, version=body.version, counted=counted)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -201,6 +217,33 @@ def put_target(books: OpenBooks, body: TargetIn) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/flow", tags=["budget"])
+def get_flow(books: OpenBooks, since: Since, until: Until) -> FlowOut:
+    return flow.read_flow(books, since, until)
+
+
+@router.get("/changes", tags=["changes"])
+def get_changes(
+    books: OpenBooks, since: Since, until: Until, account: OfAccount = None
+) -> ChangesOut:
+    return changes.read_changes(books, since, until, account)
+
+
+@router.get("/changes/days", tags=["changes"])
+def list_days(
+    books: OpenBooks,
+    until: Until,
+    days: Annotated[int, Query(ge=1, le=370)] = 30,
+    account: OfAccount = None,
+) -> DaysOut:
+    return changes.read_days(books, until, days, account)
+
+
+@router.get("/changes/later", tags=["changes"])
+def get_later(books: OpenBooks, day: Day) -> LaterOut | None:
+    return later.read_later(books, day)
+
+
 @router.get("/entries/{entry_id}", tags=["entries"])
 def get_entry(books: OpenBooks, entry_id: str) -> EntryOut:
     return register.read_entry(books, entry_id)
@@ -226,6 +269,11 @@ def delete_entry(books: OpenBooks, entry_id: str, body: EntryDeleteIn) -> Respon
 @router.get("/connections", tags=["connections"])
 def list_connections(books: OpenBooks, banks: OurBanks) -> ConnectionsOut:
     return banks.overview(books)
+
+
+@router.get("/alerts", tags=["connections"])
+def list_alerts(books: OpenBooks, banks: OurBanks) -> AlertsOut:
+    return banks.alerts(books)
 
 
 @router.post("/connections/simplefin", status_code=status.HTTP_201_CREATED, tags=["connections"])

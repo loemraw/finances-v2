@@ -89,6 +89,9 @@ class AssetOut(BaseModel):
 
 
 class BookOut(BaseModel):
+    """`today` is the last day that figures can be about, which a browser elsewhere may not have."""
+
+    today: str
     main: str | None
     assets: list[AssetOut]
     banks: list[str]
@@ -127,6 +130,7 @@ class ProblemOut(BaseModel):
     message: str
     url: str | None
     needs_login: bool  # which the app can ask for, at Plaid
+    needs_token: bool  # another setup token from SimpleFIN
 
 
 class HoldingOut(BaseModel):
@@ -264,13 +268,38 @@ class BankAccountOut(BaseModel):
     last4: str | None
 
 
+class LastSyncOut(BaseModel):
+    """What the last sync that was tried did, whoever or whatever started it."""
+
+    at: datetime
+    added: int
+    moves: int
+    balances: int
+    left_out: int  # accounts in the books that couldn't be updated
+
+
 class ConnectionOut(BaseModel):
     id: str
     provider: Provider
     name: str
     synced: datetime | None
+    next_sync: datetime | None  # null if it doesn't sync by itself
+    syncing: bool
+    last_sync: LastSyncOut | None
     problem: ProblemOut | None
     accounts: list[BankAccountOut]
+
+
+class AlertOut(BaseModel):
+    """`login` if only the person can help, and `stale` if syncs have failed for days."""
+
+    kind: Literal["login", "stale"]
+    text: str
+    connection: str
+
+
+class AlertsOut(BaseModel):
+    alerts: list[AlertOut]
 
 
 class DisconnectedOut(BaseModel):
@@ -369,7 +398,10 @@ class PostingOut(BaseModel):
 
 
 class TransactionOut(BaseModel):
-    """`text` is how it's written in the books, to give as `expected` with a change."""
+    """`text` is how it's written in the books, to give as `expected` with a change.
+
+    `counted` is the part of it that a list was asked for, in the main asset.
+    """
 
     id: str
     date: str
@@ -383,16 +415,23 @@ class TransactionOut(BaseModel):
     categories: list[str]
     postings: list[PostingOut]
     text: str
+    counted: str | None = None
 
 
 class TransactionsOut(BaseModel):
-    """`to_review_version` is another one once `q` finds others to review, or one has changed."""
+    """`to_review_version` is another one once `q` finds others to review, or one has changed.
+
+    `counted_total` is what the `counted` of all pages come to, and `counted_count` how many
+    transactions they have.
+    """
 
     transactions: list[TransactionOut]
     next: str | None
     to_review: int
     to_review_found: int
     to_review_version: str
+    counted_total: str | None = None
+    counted_count: int | None = None
 
 
 class TransactionCreateIn(_Input):
@@ -548,6 +587,148 @@ class TargetIn(_Input):
     month: Month
     amount: Quantity | None
     only_month: bool
+
+
+# Cash flow
+
+
+class FlowPartOut(BaseModel):
+    label: str
+    value: str
+    query: str
+
+
+class FlowNodeOut(BaseModel):
+    """`column` is where it's drawn: a source, all of them, a group, or a category in it.
+
+    `parts` is what a category in a group is made of, if that's more than one place.
+    """
+
+    id: str
+    label: str
+    value: str
+    column: int
+    query: str | None
+    parts: list[FlowPartOut]
+
+
+class FlowLinkOut(BaseModel):
+    source: str
+    target: str
+    value: str
+
+
+class FlowOut(BaseModel):
+    """`in`, `out` and `left` are as in a budget. The nodes and links have only positive values."""
+
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    since: str = Field(alias="from")
+    until: str = Field(alias="to")
+    money_in: TotalOut = Field(alias="in")
+    money_out: TotalOut = Field(alias="out")
+    left: TotalOut
+    nodes: list[FlowNodeOut]
+    links: list[FlowLinkOut]
+
+
+# What changed
+
+
+class ReasonKind(StrEnum):
+    INCOME = "income"
+    SPENDING = "spending"
+    ACCOUNT = "account"
+    UNEXPLAINED = "unexplained"
+    ADDED = "added"
+
+
+class ReasonOut(BaseModel):
+    """`effect` is what it did to the net worth or the account. `query` finds its transactions."""
+
+    kind: ReasonKind
+    account: str
+    effect: str
+    payees: list[str]
+    count: int
+    query: str
+
+
+class MoneyOut(BaseModel):
+    """`split` has the payees of transactions of one account whose other parts went both ways."""
+
+    total: str
+    reasons: list[ReasonOut]
+    split: list[str]
+
+
+class PriceReasonOut(BaseModel):
+    """`is_first` is for an asset that had no price at the start and has one at the end."""
+
+    asset: str
+    effect: str
+    quantity: str
+    from_price: str | None
+    to_price: str | None
+    is_first: bool
+
+
+class PricesOut(BaseModel):
+    total: str
+    reasons: list[PriceReasonOut]
+
+
+class ChangesOut(BaseModel):
+    """`start`, `money`, `prices` and `not_explained` add up to `end` in full digits."""
+
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    since: str = Field(alias="from")
+    until: str = Field(alias="to")
+    account: str | None
+    start: TotalOut
+    end: TotalOut
+    change: TotalOut
+    money: MoneyOut
+    prices: PricesOut
+    not_explained: str | None
+
+
+class LargestOut(BaseModel):
+    kind: ReasonKind | Literal["price", "no_price"]
+    name: str
+    effect: str
+
+
+class DayOut(BaseModel):
+    date: str
+    end: TotalOut
+    change: str
+    money: str
+    prices: str
+    not_explained: str | None
+    largest: LargestOut | None
+
+
+class DaysOut(BaseModel):
+    days: list[DayOut]
+
+
+class LaterTransactionOut(TransactionOut):
+    since: Literal["added", "changed", "deleted"]
+
+
+class LaterOut(BaseModel):
+    """What the books said that day, and say now. `effect` is what the transactions make of it,
+    and `others` the rest, such as a price that came later or an account that was archived.
+    `counted` is how much more a transaction is now, so less than all of it if it was there
+    before."""
+
+    said: str
+    says: str
+    transactions: list[LaterTransactionOut]
+    effect: str
+    others: str
 
 
 # History

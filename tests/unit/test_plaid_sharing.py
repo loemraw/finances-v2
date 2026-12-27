@@ -10,6 +10,7 @@ import os
 import shutil
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -47,6 +48,8 @@ class FakePlaid:
         self.heard = datetime.now(UTC)
         self.visited = datetime.now(UTC)
         self.is_bank_silent = False
+        self.refusal: PlaidError | None = None
+        self.asked = 0
 
     def get(self, account: str, *transactions: tuple[int, int]) -> None:
         """Plaid gets these of an account: what each adds to it, and how many days ago."""
@@ -54,6 +57,9 @@ class FakePlaid:
         self.heard = datetime.now(UTC)
 
     def answer(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        self.asked += 1
+        if self.refusal and path in ("/item/get", "/accounts/get"):
+            raise self.refusal
         if self.is_bank_silent and path == "/accounts/get":
             raise PlaidError("INSTITUTION_ERROR", "INSTITUTION_DOWN", "It's down.")
         status = {"last_successful_update": self.heard.isoformat()}
@@ -365,3 +371,39 @@ def test_a_bank_that_is_silent_just_then_does_not_undo_what_someone_did(
     assert [connection.problem is not None for connection in found.connections] == [
         True
     ]
+
+
+def test_a_refusal_by_plaid_itself_is_not_tried_again_each_minute(home: Home) -> None:
+    home.plaid.refusal = PlaidError("RATE_LIMIT_EXCEEDED", "RATE_LIMIT", "Too many.")
+    home.banks.sync_due(home.books, datetime.now(UTC), Event())
+    [connection] = home.banks.overview(home.books).connections
+    assert connection.problem is not None
+    assert connection.last_sync is not None
+
+    asked = home.plaid.asked
+    home.banks.sync_due(home.books, connection.last_sync.at, Event())
+    assert home.plaid.asked == asked
+
+
+def test_it_syncs_soon_after_a_new_login_that_works(home: Home) -> None:
+    def tried() -> datetime:
+        [connection] = home.banks.overview(home.books).connections
+        assert connection.last_sync is not None
+        return connection.last_sync.at
+
+    home.plaid.refusal = PlaidError("ITEM_ERROR", "ITEM_LOGIN_REQUIRED", "Log in.")
+    home.banks.sync(home.books, home.id)
+    failed = tried()
+    home.banks.start_link(home.id)
+    assert home.banks.finish_links(home.books).gave_up
+    home.banks.sync_due(home.books, failed, Event())
+    assert tried() == failed
+
+    home.plaid.refusal = None
+    home.banks.start_link(home.id)
+    home.banks.finish_links(home.books)
+    home.banks.sync_due(home.books, failed, Event())
+    worked = tried()
+    assert worked > failed
+    home.banks.sync_due(home.books, failed, Event())
+    assert tried() == worked

@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
-	import { formatRecentMoment } from '$lib/format';
-	import { accountAddress } from '$lib/navigation';
+	import { formatTime, formatWhen } from '$lib/format';
+	import { accountAddress, searchAddress } from '$lib/navigation';
 	import { Button, Notice, SavingNote, SelectField } from '$lib/ui';
 	import type { Account } from '../accounts/data';
+	import { TO_REVIEW } from '../transactions/data';
 	import BankBalance from './BankBalance.svelte';
 	import BringInForm from './BringInForm.svelte';
 	import {
@@ -14,7 +15,8 @@
 		tellApart,
 		type BankAccount,
 		type Connection,
-		type Result
+		type Result,
+		type Said
 	} from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 	import TokenForm from './TokenForm.svelte';
@@ -38,7 +40,7 @@
 		onsync: () => void;
 		onplaid: (isOpen: boolean) => void;
 		/** Something was done, with what to say about it and what the connection is like now. */
-		ondone: (text: string | null, connection: Connection | null) => Promise<void>;
+		ondone: (said: Said | null, connection: Connection | null) => Promise<void>;
 	}
 
 	let {
@@ -84,6 +86,11 @@
 		connection.problem?.needs_login ? 'Log in again' : 'Choose accounts at the bank'
 	);
 
+	/** What only the person can do about the problem, so another sync won't help. */
+	const needsPerson = $derived(
+		(connection.problem?.needs_token || connection.problem?.needs_login) ?? false
+	);
+
 	async function focusOn(selector: string) {
 		await tick();
 		section?.querySelector<HTMLElement>(selector)?.focus();
@@ -126,7 +133,7 @@
 				api.PUT('/api/connections/{connection_id}/token', { params: path, body: { token } })
 			);
 			open = null;
-			await ondone(repaired.problem ? null : 'The new token works.', repaired);
+			await ondone(repaired.problem ? null : { text: 'The new token works.' }, repaired);
 			if (repaired.problem) {
 				await focusOn('[data-token]');
 			}
@@ -140,7 +147,7 @@
 					api.DELETE('/api/connections/{connection_id}', { params: path })
 				);
 				const note = answer?.note ? ` ${answer.note}` : '';
-				await ondone(`Disconnected ${connection.name}.${note}`, null);
+				await ondone({ text: `Disconnected ${connection.name}.${note}` }, null);
 			});
 		} catch (err) {
 			if (!isGone) {
@@ -210,16 +217,25 @@
 		<div>
 			<h2 id="{id}-name" class="ui-section__title">{connection.name}</h2>
 			<p>
-				{connection.synced ? `Synced ${formatRecentMoment(connection.synced)}` : 'Not synced yet'}
+				{connection.synced
+					? `Synced ${formatWhen(connection.synced)}`
+					: 'Not synced yet'}{connection.next_sync
+					? `. Next at ${formatTime(connection.next_sync)}.`
+					: ''}
 			</p>
 		</div>
 		<div class="ui-form__actions">
-			<Button variant="primary" disabled={busy || isStale} onclick={sync}>
+			<Button
+				variant={needsPerson ? 'secondary' : 'primary'}
+				disabled={busy || isStale}
+				onclick={sync}
+			>
 				{isSyncing ? 'Syncing…' : 'Sync'}
 			</Button>
 			{#if isPlaid}
 				<Button
 					data-plaid
+					variant={needsPerson ? 'primary' : 'secondary'}
 					aria-expanded={plaidForm ? 'true' : undefined}
 					disabled={busy || isStale}
 					onclick={goToPlaid}>{atPlaid}</Button
@@ -227,6 +243,7 @@
 			{:else}
 				<Button
 					data-token
+					variant={needsPerson ? 'primary' : 'secondary'}
 					aria-expanded={open === 'token' ? 'true' : undefined}
 					disabled={busy || isStale}
 					onclick={() => start('token')}>Use a new token</Button
@@ -247,7 +264,14 @@
 		<Notice tone="error">{error ?? result?.text}</Notice>
 	{:else if result && !isStale}
 		<div tabindex="-1" data-result>
-			<Notice tone="status">{result.text}</Notice>
+			<Notice tone="status">
+				{#if result.fresh}
+					<a class="ui-inline-link" href={searchAddress(TO_REVIEW)}>{result.fresh}</a
+					>{result.text.slice(result.fresh.length)}
+				{:else}
+					{result.text}
+				{/if}
+			</Notice>
 		</div>
 	{/if}
 

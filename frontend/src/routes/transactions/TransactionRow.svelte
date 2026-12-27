@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import { api, unwrap, type Schemas } from '$lib/api/client';
-	import { formatDate } from '$lib/format';
+	import { formatDate, formatMoney } from '$lib/format';
 	import { Button, focusLost, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
 	import {
 		categoryToChoose,
@@ -28,6 +28,8 @@
 		names: Names;
 		/** The choices for a category. */
 		groups: SelectGroup[];
+		/** What the part that counts for a figure is in, if the list was opened from one. */
+		main?: string | null;
 		/** Nothing can be saved, because the page shows the books from before a save. */
 		disabled: boolean;
 		/** How many rows are saving, this one included. */
@@ -36,7 +38,15 @@
 		onsaved: (outcome: Outcome) => Promise<void>;
 	}
 
-	let { transaction, names, groups, disabled, rowsSaving = $bindable(), onsaved }: Props = $props();
+	let {
+		transaction,
+		names,
+		groups,
+		main = null,
+		disabled,
+		rowsSaving = $bindable(),
+		onsaved
+	}: Props = $props();
 
 	const NEW = 'new';
 	const CHANGED = {
@@ -206,6 +216,11 @@
 
 	const uid = $props.id();
 	const amounts = $derived(describeChange(transaction));
+	/** What counts for the figure that the list was opened from, if that isn't all of it. */
+	const part = $derived.by(() => {
+		const counted = transaction.counted == null ? null : formatMoney(transaction.counted, main);
+		return amounts.length === 1 && amounts[0] === counted ? null : counted;
+	});
 	/** What a new category starts as. It's likely like the one it replaces: a refund stays one. */
 	const direction = $derived.by(() => {
 		const root = category?.split(':')[0];
@@ -258,6 +273,11 @@
 		{#each amounts as amount, index (index)}
 			<div>{amount}</div>
 		{/each}
+		{#if part !== null}
+			<span class="ui-table__note">
+				counts as <span class="ui-amount">{part}</span> here
+			</span>
+		{/if}
 	</td>
 	<td class="ui-table__action" data-fold="action" data-wide={isToReview ? 'true' : undefined}>
 		{#if id}

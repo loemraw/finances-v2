@@ -49,6 +49,12 @@ export interface Transaction {
 	postings: Posting[];
 }
 
+/** What a figure on another page is made of: how much of each transaction counts, by its id. */
+export interface Figure {
+	parts: Record<string, string>;
+	total: string;
+}
+
 interface Stored {
 	id: string;
 	text: string;
@@ -179,6 +185,11 @@ function read({ id, text: whole }: Stored): Transaction {
 	};
 }
 
+/** A transaction that isn't in the books, such as one that was deleted. */
+export function outsideBooks(entry: string): Transaction {
+	return read({ id: 'gone', text: entry });
+}
+
 /** What hledger makes of a text, as the spec has it. */
 export interface Reading {
 	review: Transaction['review'];
@@ -206,6 +217,8 @@ export class FakeTransactions {
 	private versions: string[] = [];
 	/** The two transactions behind each move that a sync recognized. */
 	private halves = new Map<string, [string, string]>();
+	/** Those that figures on other pages lead to, by the search that finds them. */
+	private figures = new Map<string, Figure>();
 	private lastId = 0;
 
 	constructor(private readonly backend: FakeBackend) {
@@ -241,6 +254,14 @@ export class FakeTransactions {
 		const id = this.add(move);
 		this.halves.set(id, halves);
 		return id;
+	}
+
+	/**
+	 * Has a figure on another page lead to these transactions, by its search. The total is said
+	 * apart from its parts, so that a test can tell which one a page shows.
+	 */
+	behind(q: string, parts: Record<string, string>, total: string): void {
+		this.figures.set(q, { parts, total });
 	}
 
 	/** Changes a transaction as someone else would, who keeps its id. */
@@ -291,10 +312,13 @@ export class FakeTransactions {
 
 	/** What a search finds, newest first, and on one day the last one in the books first. */
 	private search(q: string): Transaction[] {
+		const figure = this.figures.get(q);
 		const terms = q.match(/(?:[^\s"]|"[^"]*")+/g) ?? [];
+		const isFound = (transaction: Transaction) =>
+			figure ? transaction.id in figure.parts : terms.every((term) => this.fits(transaction, term));
 		return this.all
 			.map((transaction, order) => ({ transaction, order }))
-			.filter(({ transaction }) => terms.every((term) => this.fits(transaction, term)))
+			.filter(({ transaction }) => isFound(transaction))
 			.sort((a, b) => compare(b.transaction.date, a.transaction.date) || b.order - a.order)
 			.map(({ transaction }) => transaction);
 	}
@@ -332,17 +356,34 @@ export class FakeTransactions {
 	}
 
 	private list(query: URLSearchParams): Answer {
-		only(Object.fromEntries(query), ['q', 'before', 'limit']);
+		only(Object.fromEntries(query), ['q', 'before', 'limit', 'counted']);
 		if (Number(query.get('limit') ?? 1) > 1000) throw new Refusal(422, 'limit is too high');
 		const found = this.search(query.get('q') ?? '');
+		const figure = this.countedIn(query);
 		const { page, next } = this.backend.page(found, query, 100);
 		const count = (some: Transaction[]) => some.filter((t) => t.review === 'to_review').length;
 		const counts = { to_review: count(this.all), to_review_found: count(found) };
 		const version = this.versionOf(query.get('q') ?? '');
 		return {
 			status: 200,
-			body: { transactions: page, next, ...counts, to_review_version: version }
+			body: {
+				transactions: page.map((one) => ({ ...one, counted: figure?.parts[one.id] ?? null })),
+				...{ next, ...counts, to_review_version: version },
+				counted_total: figure?.total ?? null,
+				counted_count: figure ? found.length : null
+			}
 		};
+	}
+
+	/** What counts of each transaction, for a list that was opened from a figure. */
+	private countedIn(query: URLSearchParams): Figure | null {
+		const counted = query.get('counted') ?? 'false';
+		if (counted !== 'true' && counted !== 'false') throw new Refusal(422, 'counted is not known');
+		if (counted === 'false') return null;
+		if (this.backend.main === null) throw new Refusal(409, 'Choose your main asset first');
+		const figure = this.figures.get(query.get('q') ?? '');
+		if (!figure) this.backend.mistakes.push(`no figure leads to the search "${query.get('q')}"`);
+		return figure ?? null;
 	}
 
 	/** Another one as soon as a search finds others to review, or one of them has another text. */
