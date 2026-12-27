@@ -190,6 +190,14 @@ def read_transaction(answers: Sequence[str], entry_id: str, text: str) -> Transa
     return _transactions(found, costs, {entry_id: text})[0]
 
 
+def read_days(books: Books, first: date, last: date) -> list[TransactionOut]:
+    """The transactions from one day up to another, in their order in the books."""
+    texts = books.texts()  # first, see `read_transactions`
+    period = f"date:{first}..{last + timedelta(days=1)}"
+    amounts, costs = books.outputs(*_print_commands(books.names().assets, [period]).values())
+    return _transactions(_printed(amounts), costs, texts)
+
+
 def _transactions(
     shown: Sequence[Printed], costs: str, texts: Mapping[str, str]
 ) -> list[TransactionOut]:

@@ -4,6 +4,7 @@
 	import {
 		Button,
 		CodeBlock,
+		focusLost,
 		KeyValueList,
 		LoadProblem,
 		Notice,
@@ -14,6 +15,7 @@
 	import { accountsIn } from './composer/lines';
 	import {
 		loadEntry,
+		loadHalves,
 		outcomeOf,
 		readFailure,
 		titleOf,
@@ -22,6 +24,7 @@
 		type Names,
 		type Transaction
 	} from './data';
+	import Halves from './Halves.svelte';
 	import { keepText, keptText, settleText } from './kept.svelte';
 	import KeptNotice from './KeptNotice.svelte';
 	import type { Outcome } from './shown';
@@ -49,6 +52,9 @@
 		onclose
 	}: Props = $props();
 
+	/** How long "It's a move" waits for what could be the other half. */
+	const PATIENCE = 1000;
+
 	const before = untrack(() => keptText(transaction.id));
 	/** What's in the books. A save only replaces this. */
 	let entry = $state.raw<Entry | null>(before?.entry ?? null);
@@ -63,12 +69,16 @@
 	/** The text that the last save refused, so that it isn't said twice what's wrong with it. */
 	let refused = $state<string | null>(null);
 	let isConfirming = $state(false);
-	let busy = $state<'saving' | 'deleting' | 'parting' | null>(null);
+	/** What could be the other half of a move, and the text that was there when it was asked for. */
+	let halves = $state.raw<{ text: string; found: Transaction[] } | null>(null);
+	let chosen = $state.raw<Transaction | null>(null);
+	let busy = $state<'saving' | 'deleting' | 'parting' | 'joining' | null>(null);
 	let section: HTMLElement | undefined = $state();
 	let composer: Composer | undefined = $state();
 	let isGone = false;
 
 	const title = $derived(titleOf(transaction));
+	const isOffering = $derived(halves?.text === text);
 	const facts = $derived([
 		...(transaction.note ? [{ term: 'Note', value: transaction.note }] : []),
 		...(entry
@@ -116,9 +126,9 @@
 		await onclose();
 	}
 
-	/** Save or delete, going by the text that was shown. */
+	/** Save, delete or join, going by the text that was shown. */
 	async function run(
-		doing: 'saving' | 'deleting',
+		doing: 'saving' | 'deleting' | 'joining',
 		done: string,
 		request: (expected: string) => Promise<void>
 	) {
@@ -139,12 +149,14 @@
 	}
 
 	async function explain(err: unknown, done: string) {
-		const failure = readFailure(err);
+		// The other half may be gone.
+		const failure = readFailure(err, busy === 'joining' ? [404, 409] : [409]);
 		refused = text;
 		tellFailure(isGone, { title, done }, failure, ({ what, reason }) => {
 			problem = failure.isUnclear ? `${what} ${reason}` : reason;
 		});
 		if (failure.isStale) {
+			halves = null;
 			try {
 				const next = await loadEntry(transaction.id);
 				if (text !== entry?.text) {
@@ -220,6 +232,66 @@
 			keepText(id, null);
 			await onsaved({ text: `Deleted ${title}`, isSaved: true, canUndo: true });
 		});
+	}
+
+	/** Look for what could be the other half. Whether there's anything to choose from. */
+	async function offerHalves(): Promise<boolean> {
+		const asked = text;
+		const isFound = loadHalves(transaction.id).then(
+			(found) => {
+				halves = found.length > 0 ? { text: asked, found } : null;
+				chosen = null;
+				return halves !== null;
+			},
+			// It can still be a move to another account.
+			() => false
+		);
+		const tooLong = new Promise<false>((resolve) => setTimeout(() => resolve(false), PATIENCE));
+		const isOffered = await Promise.race([isFound, tooLong]);
+		if (isOffered) {
+			await tick();
+			section?.querySelector<HTMLElement>('[data-halves]')?.focus();
+		}
+		return isOffered;
+	}
+
+	async function join(other: Transaction) {
+		const typed = text;
+		await run('joining', `joined with ${titleOf(other)}`, async (expected) => {
+			const joined = await unwrap(
+				api.POST('/api/transactions/{entry_id}/join', {
+					params: { path: { entry_id: transaction.id } },
+					body: { expected, other: other.id, other_expected: other.text }
+				})
+			);
+			const isDone = text === typed;
+			if (joined.id !== transaction.id) {
+				keepText(transaction.id, null);
+			}
+			await onsaved({
+				text: `${title} and ${titleOf(other)} are one move now`,
+				isSaved: true,
+				canUndo: true
+			});
+			if (isDone && !isGone) {
+				await onclose();
+			}
+		});
+		if (!isGone) {
+			await focusLost(() => section);
+		}
+	}
+
+	function chooseAccount() {
+		halves = null;
+		composer?.chooseAccount();
+	}
+
+	async function keepBoth() {
+		halves = null;
+		problem = null;
+		await tick();
+		composer?.focusMove();
 	}
 
 	/** What a sync took for a move goes back to what the banks sent. */
@@ -315,6 +387,7 @@
 					bind:added
 					{names}
 					quiet={problem !== null && text === refused}
+					onmove={offerHalves}
 					onsubmit={save}
 					bind:this={composer}
 				/>
@@ -325,6 +398,20 @@
 					</div>
 				{/if}
 			</div>
+			{#if halves && isOffering}
+				<Halves
+					{transaction}
+					halves={halves.found}
+					{names}
+					disabled={disabled || (busy !== null && busy !== 'joining')}
+					bind:chosen
+					joining={busy === 'joining'}
+					isTyped={text !== entry.text}
+					onjoin={join}
+					onother={chooseAccount}
+					onclose={keepBoth}
+				/>
+			{/if}
 			{#if problem}
 				<Notice tone="error">
 					<Reason reason={problem} />
@@ -350,7 +437,7 @@
 						<SavingNote saving={busy === 'deleting'} />
 					</div>
 				</div>
-			{:else}
+			{:else if !(isOffering && chosen)}
 				<div class="ui-form__actions">
 					<Button type="submit" variant="primary" {disabled}>Save</Button>
 					<Button disabled={busy !== null} onclick={cancel}>Cancel</Button>

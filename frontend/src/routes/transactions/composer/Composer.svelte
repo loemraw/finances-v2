@@ -17,10 +17,20 @@
 		names: Names;
 		/** Something else says already what's wrong. */
 		quiet: boolean;
+		/** Before "It's a move" does something. If it gives true, something else goes on with that. */
+		onmove: () => Promise<boolean>;
 		onsubmit: () => void;
 	}
 
-	let { id, text = $bindable(), added = $bindable(), names, quiet, onsubmit }: Props = $props();
+	let {
+		id,
+		text = $bindable(),
+		added = $bindable(),
+		names,
+		quiet,
+		onmove,
+		onsubmit
+	}: Props = $props();
 
 	/** How long after the last key hledger is asked, and how long after that it may complain. */
 	const READ_AFTER = 300;
@@ -83,9 +93,7 @@
 		}
 		reading = answer;
 		read = { text: typed, reading: answer };
-		// Whoever has gone on to something else isn't brought back.
-		const { activeElement, body } = document;
-		if (waiting && (activeElement === body || frame?.contains(activeElement))) {
+		if (waiting && isStillHere()) {
 			press(waiting);
 		}
 		waiting = null;
@@ -106,6 +114,12 @@
 		});
 	});
 
+	/** Whoever has gone on to something else isn't brought back. */
+	function isStillHere(): boolean {
+		const { activeElement, body } = document;
+		return activeElement === body || (frame?.contains(activeElement) ?? false);
+	}
+
 	/** Do what a button says, once it's known what the lines are. */
 	function press(pressed: Action['id']) {
 		waiting = null;
@@ -115,6 +129,23 @@
 				stop();
 				void ask(text, performance.now());
 			}
+			return;
+		}
+		if (pressed === 'move') {
+			void move();
+		} else {
+			change(pressed);
+		}
+	}
+
+	async function move() {
+		if (!(await onmove()) && isStillHere()) {
+			change('move');
+		}
+	}
+
+	function change(pressed: Action['id']) {
+		if (read?.text !== text) {
 			return;
 		}
 		const action = actionsFor(text, read.reading, names).find((one) => one.id === pressed);
@@ -137,6 +168,16 @@
 				onnew: (category) => (added = [...new Set([...added, category])])
 			}
 		);
+	}
+
+	/** Suggest other own accounts in place of the category. */
+	export function chooseAccount(): void {
+		change('move');
+	}
+
+	/** The button that starts a move, or else the text. */
+	export function focusMove(): void {
+		(frame?.querySelector<HTMLElement>('[data-action="move"]') ?? editor)?.focus();
 	}
 
 	export function focus(): void {
@@ -166,7 +207,11 @@
 	{#if actions.length > 0}
 		<div class="ui-editor__actions" role="group" aria-label="Change the text">
 			{#each actions as action (action.id)}
-				<Button disabled={problem !== null || isUnanswered} onclick={() => press(action.id)}>
+				<Button
+					data-action={action.id}
+					disabled={problem !== null || isUnanswered}
+					onclick={() => press(action.id)}
+				>
 					{action.name}
 				</Button>
 			{/each}

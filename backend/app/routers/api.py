@@ -22,10 +22,12 @@ from ..schemas import (
     EntryOut,
     EntryReadIn,
     EntryUpdateIn,
+    HalvesOut,
     HealthOut,
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
+    JoinIn,
     LinkIn,
     LinkOut,
     LinksFinishedOut,
@@ -48,6 +50,7 @@ from ..services import (
     bank_moves,
     budget,
     history,
+    joining,
     overview,
     register,
     transaction_edits,
@@ -153,6 +156,17 @@ def change_transaction(
 def take_apart(books: OpenBooks, entry_id: str) -> Response:
     bank_moves.take_apart(books, entry_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/transactions/{entry_id}/halves", tags=["transactions"])
+def list_halves(books: OpenBooks, entry_id: str) -> HalvesOut:
+    """What could be its other half, if it's half of a move."""
+    return joining.read_halves(books, entry_id)
+
+
+@router.post("/transactions/{entry_id}/join", tags=["transactions"])
+def join_halves(books: OpenBooks, entry_id: str, body: JoinIn) -> TransactionOut:
+    return joining.join(books, entry_id, body)
 
 
 @router.get("/categories", tags=["transactions"])

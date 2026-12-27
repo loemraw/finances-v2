@@ -1796,6 +1796,22 @@
 		gap: var(--space-2);
 	}
 
+	.ui-choices {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: var(--space-2);
+		padding: 0;
+		list-style: none;
+	}
+
+	/* A sentence, which may take several lines on a phone. */
+	.ui-choices__choice {
+		text-align: left;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
 	/* As high as a finger needs. */
 	@media (max-width: 767.98px) {
 		.ui-editor .cm-tooltip-autocomplete li {

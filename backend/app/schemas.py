@@ -234,7 +234,7 @@ class EntryOut(BaseModel):
     text: str
     file: str
     line: int
-    recognized_move: bool  # a sync made it out of two transactions
+    recognized_move: bool  # it was two transactions at the banks
 
 
 class EntryDeleteIn(_Input):
@@ -414,6 +414,20 @@ class TransactionUpdateIn(_Input):
     category: str | None = None
     new_category: Annotated[str, StringConstraints(max_length=240), Trimmed] | None = None
     review: Review | None = None
+
+
+class HalvesOut(BaseModel):
+    """What could be the other half of a move, the closest first."""
+
+    transactions: list[TransactionOut]
+
+
+class JoinIn(_Input):
+    """The texts of both, as the person saw them."""
+
+    expected: str
+    other: str
+    other_expected: str
 
 
 class ReviewAllIn(_Input):

@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import re
 import uuid
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -37,6 +37,8 @@ _QUOTED_RE = re.compile(r'"[^"]*"')
 _DECLARED_RE = re.compile(r"^(account\s+)(\S.*?)(?=\s{2,}|\t|\s*$)")
 # On a posting's line, after a mark such as `!`. A virtual posting has it in brackets.
 _POSTED_RE = re.compile(r"^(\s+(?:[*!]\s*)?)([^\s;].*?)(?=\s{2,}|\t|\s*$)")
+# The same with all that's in front of the name.
+_ACCOUNT_LINE_RE = re.compile(r"\s+(\S.*?)(?=\s{2,}|\t|\s*$)")
 _COMMODITY_RE = re.compile(r'commodity\s+(?:[^";]*"([^"]*)"|([^;]*))')
 
 
@@ -184,6 +186,62 @@ def posting_lines(text: str) -> list[int]:
     """The line of each posting, from 1."""
     lines = enumerate(text.split("\n"), 1)
     return [number for number, line in lines if line[:1].isspace() and _POSTED_RE.match(line)]
+
+
+@dataclass(frozen=True)
+class PostingParts:
+    """`account` includes a mark or brackets, and `amount` all that's said about it."""
+
+    account: str
+    amount: str
+    comments: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Parts:
+    """What a transaction's text consists of besides its mark and its description."""
+
+    date: str
+    code: str
+    comments: tuple[str, ...]  # without the app's id
+    postings: tuple[PostingParts, ...]
+
+
+def parts_of(text: str) -> Parts:
+    header, *lines = with_tags(text, {"id": None}).replace("\r\n", "\n").split("\n")
+    start = _comment_start(header)
+    before = _BEFORE_COMMENT_RE.match(header)
+    first = before[0] if before else ""
+    comments: list[list[str]] = [[header[start + 1 :]] if start >= 0 else []]
+    postings: list[tuple[str, str]] = []
+    for line in lines:
+        said, has_comment, comment = line.partition(";")
+        if said.strip():
+            account = _ACCOUNT_LINE_RE.match(line)
+            assert account is not None  # it has something in it
+            said, has_comment, comment = line[account.end() :].partition(";")
+            postings.append((account[1], said.strip()))
+            comments.append([])
+        if has_comment:
+            comments[-1].append(comment)
+    said_of = [tuple(filter(None, map(str.strip, some))) for some in comments]
+    return Parts(
+        date=first.split(" ")[0].split("\t")[0],
+        code=first.partition("(")[2].removesuffix(")").strip(),
+        comments=said_of[0],
+        postings=tuple(
+            PostingParts(account, amount, below)
+            for (account, amount), below in zip(postings, said_of[1:], strict=True)
+        ),
+    )
+
+
+def with_comments(text: str, comments: Sequence[Sequence[str]]) -> str:
+    """The transaction with comments below each of its lines."""
+    return "\n".join(
+        "\n".join([line, *(f"    ; {comment}" for comment in below)])
+        for line, below in zip(text.split("\n"), comments, strict=True)
+    )
 
 
 def without_given_id(text: str) -> str:

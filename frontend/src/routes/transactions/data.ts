@@ -177,6 +177,14 @@ export async function loadWords(): Promise<Words> {
 	return knownWords;
 }
 
+/** What could be the other half of a transaction, if that's half of a move. */
+export async function loadHalves(id: string): Promise<Transaction[]> {
+	const { transactions } = await unwrap(
+		api.GET('/api/transactions/{entry_id}/halves', { params: { path: { entry_id: id } } })
+	);
+	return transactions;
+}
+
 /** How hledger reads a text for a transaction, before it's saved. */
 export async function readUnsaved(id: string, text: string, signal: AbortSignal): Promise<Reading> {
 	try {
@@ -231,6 +239,18 @@ export function groupCategories(names: Names): SelectGroup[] {
 /** "Whole Foods, Dec 1", which tells rows apart. */
 export function titleOf({ payee, date }: Pick<Transaction, 'payee' | 'date'>): string {
 	return `${payee || 'No payee'}, ${formatRecentDate(date)}`;
+}
+
+/** What an own account is called on its own, such as "Sapphire at Chase". */
+export function withBank({ name, bank }: Pick<OwnAccount, 'name' | 'bank'>): string {
+	return bank ? `${name} at ${bank}` : name;
+}
+
+/** Such as "Payment Thank You, Dec 23, Sapphire at Chase". */
+export function describeHalf(half: Transaction, names: Names): string {
+	const [id = ''] = half.accounts;
+	const own = names.accounts.get(id);
+	return `${titleOf(half)}, ${own ? withBank(own) : nameOf(id, names)}`;
 }
 
 /** The only category, if that is something to choose. Not for a split, a move or a trade. */
@@ -297,8 +317,9 @@ export interface Failure {
 	isUnclear: boolean;
 }
 
-export function readFailure(err: unknown): Failure {
-	const isStale = err instanceof ApiError && err.status === 409;
+/** `stale` is how the backend says that it changed. */
+export function readFailure(err: unknown, stale = [409]): Failure {
+	const isStale = err instanceof ApiError && stale.includes(err.status);
 	const reason = isStale ? 'This changed since you opened it.' : reasonFor(err);
 	return { reason, isStale, isUnclear: isUnanswered(err) };
 }

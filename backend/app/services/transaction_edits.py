@@ -29,7 +29,7 @@ from .transactions import (
     version_of,
 )
 
-_MARKS = {Review.TO_REVIEW: "!", Review.REVIEWED: "*", None: ""}
+MARKS = {Review.TO_REVIEW: "!", Review.REVIEWED: "*", None: ""}
 _ROOT_RE = re.compile("^(Income|Expenses):")
 _ANOTHER_WAY = (
     "hledger reads this transaction differently than the app, because of something else in the "
@@ -83,7 +83,7 @@ def add_transaction(books: Books, body: TransactionCreateIn) -> TransactionOut:
                 and (first.asset, first.quantity) == (asset, plain(amount))
             )
 
-        added = _confirm(draft, names.assets, entry_id, is_as_meant)
+        added = confirm_reading(draft, names.assets, entry_id, is_as_meant)
     return added[0]
 
 
@@ -98,7 +98,7 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
 
     with books.write("Change a transaction") as draft:
         text = draft.unchanged(entry_id, body.expected).text
-        payee = _titled(text)
+        payee = titled(text)
         names = draft.names()
         meant: list[str] | None = None  # its accounts, if one of them changes
         if has_category:
@@ -114,7 +114,7 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
             meant = [category if name == old else without_lot(name) for name in accounts]
             draft.message = f"Put {payee} in {_shown(category)}"
         if "review" in given:
-            draft.set_mark([entry_id], _MARKS[body.review])
+            draft.set_mark([entry_id], MARKS[body.review])
         if not has_category:
             draft.message = {
                 Review.TO_REVIEW: f"Mark {payee} as to review",
@@ -131,7 +131,7 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
             posted = [posting.account for posting in found.postings]
             return meant is None or _in_turn(posted) == _in_turn(meant)
 
-        changed = _confirm(draft, names.assets, entry_id, is_as_meant)
+        changed = confirm_reading(draft, names.assets, entry_id, is_as_meant)
     return changed[0]
 
 
@@ -139,7 +139,7 @@ def replace_entry(
     books: Books, entry_id: str, *, expected: str, text: str, new_categories: Sequence[str]
 ) -> EntryOut:
     with books.write("Edit a transaction") as draft:
-        draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
+        draft.message = f"Edit {titled(draft.unchanged(entry_id, expected).text)}"
         names = draft.names()
         draft.replace(entry_id, text, expected=expected)
         if new_categories:
@@ -181,7 +181,7 @@ def review_all(books: Books, *, q: str, version: str) -> None:
         ids = {printed.id for printed in found}
         draft.message = f"Mark {len(ids)} transactions as reviewed"
         if len(ids) == 1:
-            draft.message = f"Mark {_titled(draft.entry(next(iter(ids))).text)} as reviewed"
+            draft.message = f"Mark {titled(draft.entry(next(iter(ids))).text)} as reviewed"
         draft.set_mark(ids, "*")
 
         def judge(answers: list[str]) -> None:
@@ -191,7 +191,7 @@ def review_all(books: Books, *, q: str, version: str) -> None:
         draft.confirm(find_command([], [TO_REVIEW]), judge=judge)
 
 
-def _confirm(
+def confirm_reading(
     draft: Draft,
     assets: Sequence[str],
     entry_id: str,
@@ -252,7 +252,7 @@ def _shown(category: str) -> str:
     return category.partition(":")[2].replace(":", ": ")
 
 
-def _titled(text: str) -> str:
+def titled(text: str) -> str:
     """The payee and the day, as the history names a transaction."""
     header = text.split("\n")[0].partition(";")[0]
     found = re.match(r"([^\s=]+)(?:=\S+)?\s*(?:[*!]\s*)?(?:\([^)]*\)\s*)?([^|]*)", header)

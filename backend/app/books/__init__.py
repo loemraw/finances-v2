@@ -18,7 +18,7 @@ from .hledger import (
     table,
     without_lot,
 )
-from .journal import id_in_comment, posted_accounts
+from .journal import Parts, id_in_comment, parts_of, posted_accounts, with_comments
 from .names import asset_name
 from .reading import ReadText, UnreadableError
 from .records import Change, Entry
@@ -35,6 +35,7 @@ __all__ = [
     "Months",
     "Names",
     "OtherRule",
+    "Parts",
     "ReadText",
     "Rule",
     "State",
@@ -49,11 +50,13 @@ __all__ = [
     "month_number",
     "month_text",
     "parse_report",
+    "parts_of",
     "posted_accounts",
     "priced",
     "quantity",
     "query_terms",
     "rows",
     "table",
+    "with_comments",
     "without_lot",
 ]

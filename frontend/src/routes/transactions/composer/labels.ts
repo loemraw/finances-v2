@@ -1,7 +1,7 @@
 import { formatList } from '$lib/format';
 import type { Label } from '$lib/ui';
 import { isCategory } from './lines';
-import { nameOf, write, type Names, type Reading } from '../data';
+import { nameOf, withBank, write, type Names, type Reading } from '../data';
 
 type Part = Reading['parts'][number];
 
@@ -48,7 +48,7 @@ export function labelsFor({ review, parts }: Reading, names: Names, added: strin
 function describe({ account, is_new: isNew }: Part, names: Names, added: string[]): string {
 	const own = names.accounts.get(account);
 	if (own) {
-		return `${own.name}${own.bank ? ` at ${own.bank}` : ''}, ${KINDS[own.kind]}`;
+		return `${withBank(own)}, ${KINDS[own.kind]}`;
 	}
 	if (isNew && added.includes(account)) {
 		return `${nameOf(account, names)}, a new category`;
