@@ -5,7 +5,7 @@
 	import { formatDate, formatMoney } from '$lib/format';
 	import { Button, focusLost, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
 	import {
-		categoryToChoose,
+		categoryPostings,
 		describeAccounts,
 		describeChange,
 		describePart,
@@ -14,7 +14,6 @@
 		nameOf,
 		outcomeOf,
 		readFailure,
-		splitParts,
 		titleOf,
 		type Names,
 		type Transaction
@@ -64,7 +63,10 @@
 	const title = $derived(titleOf(transaction));
 	const payee = $derived(transaction.payee || 'No payee');
 	const isToReview = $derived(transaction.review === 'to_review');
-	const category = $derived(categoryToChoose(transaction));
+	const parts = $derived(categoryPostings(transaction));
+	const isSplit = $derived(parts.length > 1);
+	/** Only a single posting offers a picker. Moves and trades have none. */
+	const category = $derived(parts.length === 1 ? (parts[0]?.account ?? null) : null);
 	const options = $derived.by(() => {
 		// Such as the other side of an opening balance.
 		const isElsewhere = category !== null && !names.categories.includes(category);
@@ -217,7 +219,7 @@
 	}
 
 	$effect(() => {
-		if (isOpen) return untrack(editing);
+		if (isOpen || isNaming) return untrack(editing);
 	});
 
 	onDestroy(() => {
@@ -240,12 +242,11 @@
 	}
 
 	const uid = $props.id();
-	const parts = $derived(splitParts(transaction));
-	const lines = $derived(parts.length ? parts : [null]);
+	const lines = $derived(isSplit ? parts : [null]);
 	const date = $derived(formatDate(transaction.date));
 	const account = $derived(describeAccounts(transaction, names));
 	const amounts = $derived(describeChange(transaction));
-	const total = $derived(parts.length ? transaction.change.map(exactChange) : amounts);
+	const total = $derived(isSplit ? transaction.change.map(exactChange) : amounts);
 	/** What counts for the figure that the list was opened from, if that isn't all of it. */
 	const part = $derived.by(() => {
 		const counted = transaction.counted == null ? null : formatMoney(transaction.counted, main);
@@ -263,7 +264,10 @@
 
 {#snippet accountChange()}
 	{#each total as amount, index (index)}
-		<div data-positive={transaction.kind === 'income' || undefined}>{amount}</div>
+		{@const incoming = isSplit
+			? !transaction.change[index]?.quantity.startsWith('-')
+			: transaction.kind === 'income'}
+		<div data-positive={incoming || undefined}>{amount}</div>
 	{/each}
 {/snippet}
 
@@ -274,7 +278,7 @@
 <tbody
 	data-transaction={id}
 	data-review={isToReview || undefined}
-	data-split={parts.length > 0 || undefined}
+	data-split={isSplit || undefined}
 	data-open={isOpen || undefined}
 	bind:this={row}
 	{@attach openFromLine}
@@ -288,7 +292,7 @@
 						<strong id={index === 0 ? `${uid}-payee` : undefined}>{payee}</strong>
 						{#if index === 0}
 							{#if posting}
-								<span class="ui-announced">Split, {parts.length} parts</span>
+								<span class="ui-announced" id="{uid}-split">Split, {parts.length} parts</span>
 							{/if}
 							{#if isToReview && !saving}
 								<span class="ui-announced">To review</span>
@@ -351,6 +355,7 @@
 					{#if id}
 						<Button
 							aria-label="Details of {title}"
+							aria-describedby={isSplit ? `${uid}-split` : undefined}
 							aria-expanded={isOpen}
 							data-details
 							onclick={() => (isOpen = !isOpen)}><span>Details</span></Button
@@ -360,7 +365,7 @@
 			{/if}
 		</tr>
 	{/each}
-	{#if parts.length && ((isOpen && total.length) || part !== null)}
+	{#if isSplit && ((isOpen && total.length) || part !== null)}
 		<tr class="ui-register__summary" data-line>
 			<td colspan="5">
 				{#if isOpen && total.length}

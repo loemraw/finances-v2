@@ -60,7 +60,6 @@
 	const isStale = $derived(stale !== null);
 	const isEmpty = $derived(list.transactions.length === 0);
 	const amount = $derived(amountSearch(q));
-
 	const isNothingFound = $derived(isEmpty && q !== '' && q !== TO_REVIEW);
 
 	/** Keep the toolbar in step with the rows, even after a save. */
