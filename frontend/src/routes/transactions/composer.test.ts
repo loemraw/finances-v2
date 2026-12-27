@@ -14,6 +14,7 @@ import {
 	amountOfWhat,
 	EMPTY_LINE,
 	NO_DATE,
+	swallowed,
 	UNBALANCED,
 	type Reading
 } from './testing/fake-transactions';
@@ -49,12 +50,12 @@ const description = () => {
 };
 
 /** Opens a purchase with a card, whose line has no amount, once it has its labels. */
-async function openStore(mark = '! '): Promise<string> {
+async function openStore(mark = '! ', comment = ''): Promise<string> {
 	addBooks();
 	backend.addAccount({ name: 'Sapphire', bank: 'Chase', kind: 'credit_card' });
 	const { id: card } = backend.accountCalled('Sapphire')!;
 	const id = transactions.add(
-		`2026-12-05 ${mark}Big Store\n    Expenses:Food:Groceries  62.10 USD\n    ${card}`
+		`2026-12-05 ${mark}Big Store${comment}\n    Expenses:Food:Groceries  62.10 USD\n    ${card}`
 	);
 	await openList();
 	await openText(STORE, id);
@@ -367,6 +368,65 @@ describe('a text that hledger cannot read', () => {
 
 		await waitFor(() => expect(complaints(amountOfWhat('20'))).toBe(1), { timeout: 3000 });
 		expect(labels()).toEqual({ 1: 'To review', 3: CARD });
+	});
+});
+
+describe('an account whose line break was deleted', () => {
+	const FOOD = 'Expenses:Food:Groceries';
+	const LINE = `    ${FOOD}  62.10 USD`;
+	const said = (why: string) => textOf(document.body).split(why).length - 1;
+	const pressDelete = () => {
+		goToEndOf(editor(), 1);
+		return fireEvent.keyDown(editor(), { key: 'Delete', keyCode: 46 });
+	};
+
+	it.each([
+		{
+			how: 'Delete at the end of the first line',
+			comment: '',
+			by: 'the payee' as const,
+			join: pressDelete
+		},
+		{
+			how: 'Backspace at the start of the second',
+			comment: '',
+			by: 'the payee' as const,
+			join: () => {
+				select(editor(), LINE, 0);
+				return fireEvent.keyDown(editor(), { key: 'Backspace', keyCode: 8 });
+			}
+		},
+		{
+			how: 'Delete behind a comment',
+			comment: '  ; for the party',
+			by: 'a comment' as const,
+			join: pressDelete
+		}
+	])('is a mistake like any other, and is not saved: $how', async ({ comment, by, join }) => {
+		const id = await openStore('! ', comment);
+		const before = inBooks(id);
+		const why = swallowed(FOOD, by);
+		await join();
+		const typed = written();
+		const [first, ...others] = typed.split('\n');
+		expect(others).toHaveLength(1);
+		expect(first).toBe(`2026-12-05 ! Big Store${comment}${LINE}`);
+		expect(said(why), 'not while someone is typing').toBe(0);
+
+		await waitFor(() => expect(said(why)).toBe(1), { timeout: 3000 });
+		expect(underlinedIn(editor()).trim(), 'the line it is in').toBe(first);
+		expect(labels(), 'nothing says that it still counts').toEqual({ 2: CARD });
+
+		await press('Save');
+		await findAlert(why);
+		await wait(1300);
+		expect(said(why), 'once').toBe(1);
+		expect(written(), 'the row stays open with it').toBe(typed);
+		expect(inBooks(id)).toBe(before);
+
+		await fireEvent.keyDown(editor(), { key: 'z', ctrlKey: true });
+		expect(written()).toBe(before);
+		await waitFor(() => expect(labels()[2]).toBe(GROCERIES));
 	});
 });
 
