@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import { textIn } from '$lib/ui/testing/editor';
 import {
@@ -14,16 +14,24 @@ import {
 } from '../accounts/testing/harness';
 import { UNBALANCED } from './testing/fake-transactions';
 import {
+	addAccounts,
 	addBooks,
-	inBooks,
 	askToDelete,
+	click,
 	detailsOf,
+	editor,
 	expectMoney,
 	HARDWARE,
+	inBooks,
 	listed,
+	MARKET,
+	markIn,
 	openList,
 	openText,
 	picker,
+	pressWith,
+	RENT,
+	row,
 	WHOLE_FOODS,
 	withoutId,
 	words,
@@ -34,6 +42,139 @@ import {
 const LABEL = 'hledger text';
 
 const pageText = () => textOf(document.body);
+
+describe('the lines of a split', () => {
+	const who = 'Big Store, Dec 5';
+	const group = () => detailsOf(who).closest<HTMLElement>('tbody, [role="rowgroup"]')!;
+	const lines = () => within(group()).getAllByRole('row');
+
+	async function purchase() {
+		addBooks();
+		const id = transactions.add(
+			[
+				'2026-12-05 ! Big Store | for the party',
+				'    Expenses:Clothes  20.105 USD',
+				'    Expenses:Household  -3.25 USD',
+				'    Assets:Ally Bank:Checking',
+				'    Expenses:Clothes  7.80 USD'
+			].join('\n')
+		);
+		await openList();
+		return id;
+	}
+
+	it('shows each part in order, including a refund and a second purchase in one category', async () => {
+		await purchase();
+		expect(listed()).toEqual([RENT, HARDWARE, who, WHOLE_FOODS, MARKET]);
+		const parts = lines().map(textOf);
+		expect(parts).toHaveLength(3);
+		for (const [part, category, amount] of [
+			[parts[0]!, 'Clothes', '−20.105'],
+			[parts[1]!, 'Household', '3.25'],
+			[parts[2]!, 'Clothes', '−7.80']
+		] as const) {
+			for (const field of ['Dec 5', 'Big Store', 'Checking', category])
+				expect(part).toContain(field);
+			expectMoney(part, amount);
+		}
+		expect(textOf(group())).toMatch(/Split\W+3\b/);
+		expect(textOf(group()).match(/for the party/g)).toHaveLength(1);
+		expect(within(group()).getByRole('button', { name: 'Mark as reviewed' })).toBeEnabled();
+
+		detailsOf(who).focus();
+		await fireEvent.mouseOver(lines()[1]!);
+		expect(textOf(group())).not.toContain('24.655');
+	});
+
+	it('keeps both parts when the category is the same throughout', async () => {
+		addAccounts();
+		transactions.add(
+			[
+				'2026-12-05 * Big Store',
+				'    Expenses:Clothes  6.20 USD',
+				'    Expenses:Clothes  8.75 USD',
+				'    Assets:Ally Bank:Checking'
+			].join('\n')
+		);
+		await openList();
+		expect(lines()).toHaveLength(2);
+		expectMoney(textOf(lines()[0]!), '−6.20');
+		expectMoney(textOf(lines()[1]!), '−8.75');
+		expect(within(group()).queryByRole('combobox')).toBeNull();
+	});
+
+	it('opens the same transaction from different lines and shows the total only while open', async () => {
+		const id = await purchase();
+		for (const part of [0, 2]) {
+			await pressWith('touch', within(group()).getAllByText('Big Store')[part]!);
+			await waitFor(() => expect(written()).toBe(inBooks(id)));
+			expect(detailsOf(who)).toHaveAttribute('aria-expanded', 'true');
+			expect(group()).toContainElement(editor());
+			expect(textOf(group())).toContain('−$24.655');
+
+			await click(within(lines()[1]!).getByText('Household'));
+			expect(detailsOf(who)).toHaveAttribute('aria-expanded', 'false');
+			expect(screen.queryByLabelText(LABEL)).toBeNull();
+			expect(textOf(group())).not.toContain('24.655');
+		}
+		expect(backend.saved).toEqual([]);
+	});
+});
+
+describe('clicking a transaction', () => {
+	const payee = () => within(row(WHOLE_FOODS)).getByText('Whole Foods');
+
+	it('toggles its details from the body and leaves clicks in the editor alone', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		await pressWith('mouse', payee());
+		await waitFor(() => expect(written()).toBe(inBooks(wholeFoods)));
+		expect(detailsOf(WHOLE_FOODS)).toHaveAttribute('aria-expanded', 'true');
+		await fireEvent.click(editor());
+		expect(written()).toBe(inBooks(wholeFoods));
+		await pressWith('mouse', payee());
+		expect(detailsOf(WHOLE_FOODS)).toHaveAttribute('aria-expanded', 'false');
+		expect(screen.queryByLabelText(LABEL)).toBeNull();
+		expect(backend.saved).toEqual([]);
+	});
+
+	it('leaves the picker, review and Details buttons to do their own jobs', async () => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		await click(picker(WHOLE_FOODS));
+		expect(detailsOf(WHOLE_FOODS)).toHaveAttribute('aria-expanded', 'false');
+		expect(screen.queryByLabelText(LABEL)).toBeNull();
+		expect(backend.sent).toEqual([]);
+
+		await click(markIn(WHOLE_FOODS));
+		await screen.findByRole('link', { name: '2 to review' });
+		expect(transactions.get(wholeFoods).review).toBe('reviewed');
+		expect(detailsOf(WHOLE_FOODS)).toHaveAttribute('aria-expanded', 'false');
+		expect(screen.queryByLabelText(LABEL)).toBeNull();
+		await openText(WHOLE_FOODS, wholeFoods);
+		await click(detailsOf(WHOLE_FOODS));
+		expect(screen.queryByLabelText(LABEL)).toBeNull();
+		expect(backend.saved).toHaveLength(1);
+	});
+
+	it('does not open details when selecting text', async () => {
+		addBooks();
+		await openList();
+		const selection = window.getSelection()!;
+		await fireEvent.mouseDown(payee());
+		selection.selectAllChildren(payee());
+		try {
+			expect(selection.toString()).toContain('Whole Foods');
+			await fireEvent.mouseUp(payee());
+			await fireEvent.click(payee());
+			await settle();
+			expect(screen.queryByLabelText(LABEL)).toBeNull();
+			expect(backend.sent).toEqual([]);
+		} finally {
+			selection.removeAllRanges();
+		}
+	});
+});
 
 describe('the details of a transaction', () => {
 	it('show every part, the note, where it is in the books, and its text', async () => {
@@ -47,7 +188,8 @@ describe('the details of a transaction', () => {
 			].join('\n')
 		);
 		await openList();
-		expect(pageText()).not.toContain('Clothes');
+		expect(pageText()).toContain('Clothes');
+		expect(pageText()).not.toMatch(/cake|hats|84\.25/);
 
 		await openText('Big Store, Dec 5', id);
 
@@ -57,7 +199,6 @@ describe('the details of a transaction', () => {
 		});
 		expect(pageText(), 'the file and the line').toMatch(/2026\.journal\D{1,10}12\b/);
 		for (const amount of ['40.00', '44.25', '84.25']) {
-			// The spec doesn't say which sign the parts have.
 			expect(pageText()).toContain(amount);
 		}
 	});

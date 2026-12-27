@@ -31,7 +31,7 @@ import {
 	TWO_DAYS_AGO
 } from '../changes/testing/helpers';
 import { diagram, MONTH, openFlow, queryOf, table as tableOfFlow } from '../flow/testing/helpers';
-import { listed, picker, search, searched, wordsAt } from './testing/helpers';
+import { detailsOf, listed, picker, search, searched, wordsAt } from './testing/helpers';
 
 /** Which part of a transaction counted, as its row says it. One that counted in full doesn't. */
 const PART = /counts as (\S+) here/;
@@ -113,9 +113,14 @@ describe('a list that was opened from a figure', () => {
 
 		expectHeading('−$96.40', 2, 'Food: Groceries');
 		expect(listed()).toEqual(["Trader Joe's, Dec 24", 'Whole Foods, Dec 23']);
-		expect(partOf('Whole Foods, Dec 23')).toBe('−$61.40');
-		expectAmount(wordsAt('Whole Foods, Dec 23'), '−$80.00');
+		const split = 'Whole Foods, Dec 23';
+		expect(partOf(split)).toBe('−$61.40');
+		expectAmount(wordsAt(split), '−$18.60');
+		expect(wordsAt(split)).not.toContain('80.00');
 		expect(partOf("Trader Joe's, Dec 24"), 'all of it counted').toBeUndefined();
+		await fireEvent.click(detailsOf(split));
+		await waitFor(() => expectAmount(wordsAt(split), '−$80.00'));
+		expect(partOf(split)).toBe('−$61.40');
 	});
 
 	it.each([
