@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
 from app.books import Books
 from app.services.budget import read_budget
 from app.services.changes import read_changes
 from app.services.flow import read_flow
+from app.services.overview import read_overview
+from app.services.register import read_register
 from app.services.transaction_edits import review_all
 from app.services.transactions import read_transactions
 
@@ -116,3 +120,63 @@ def test_an_answer_is_asked_for_again_when_something_is_saved_meanwhile(
 
     assert books.at_once(ask) == ["Assets:Checking"]
     assert len(asked) == 2
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda books: read_overview(books, {}).accounts,
+        lambda books: read_register(books, "Assets:Cash", "ZZA", before=None, limit=9),
+        lambda books: read_transactions(books, "", before=None, limit=9),
+    ],
+    ids=["accounts", "register", "transactions"],
+)
+def test_a_page_is_about_one_state_when_something_is_saved_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: Callable[[Books], object]
+) -> None:
+    books = new_books(tmp_path)
+    with books.write("Set up") as draft:
+        draft.put(
+            "accounts.journal",
+            "account Assets:Cash\naccount Income:Salary\ncommodity 1,000.00 USD  ; main:\n",
+        )
+        draft.add("2026-01-05 Work\n    Assets:Cash  9000 USD\n    Income:Salary\n")
+    ask, saved = books.outputs, []
+
+    def save_then_ask(*commands: Sequence[str], also: str = "") -> list[str]:
+        if not saved:
+            saved.append(True)
+            with books.write("Meanwhile") as draft:
+                old = draft.read("accounts.journal")
+                draft.put("accounts.journal", f"{old}commodity 1.000,00 ZZA\n")
+                draft.add(
+                    "2026-01-06 Broker\n"
+                    "    Assets:Cash   1.234,50 ZZA @@ 2,000.00 USD\n"
+                    "    Assets:Cash  -2,000.00 USD\n"
+                )
+        return ask(*commands, also=also)
+
+    monkeypatch.setattr(books, "outputs", save_then_ask)
+    answer = read(books)
+    assert saved
+    assert "1234.5" in str(answer)
+    assert answer == read(books)
+
+
+def test_a_comment_can_say_anything(tmp_path: Path) -> None:
+    books = new_books(tmp_path)
+    comment = "    ; before\n    ; === next ===\n    ; after\n"
+    with books.write("Set up") as draft:
+        draft.put(
+            "accounts.journal",
+            "account Assets:Cash\naccount Expenses:Food\ncommodity 1,000.00 USD  ; main:\n",
+        )
+        lunch = draft.add(
+            f"2026-01-05 Lunch\n{comment}"
+            f"    Expenses:Food  5 USD\n{comment}"
+            "    Assets:Cash\n"
+        )
+    listed = read_transactions(books, "", before=None, limit=9)
+    assert [(one.id, one.payee) for one in listed.transactions] == [(lunch, "Lunch")]
+    [cash] = read_overview(books, {}).accounts.accounts
+    assert [holding.quantity for holding in cash.holdings] == ["-5"]
