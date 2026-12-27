@@ -1,22 +1,31 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { api, reasonFor, unwrap } from '$lib/api/client';
+	import { api, ApiError, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
 	import { Button, focusLost, LoadProblem, Notice, PageHeader } from '$lib/ui';
 	import ConnectionSection from './ConnectionSection.svelte';
-	import { describeSync, describeVisit, loadBanksPage, type Connection, type Result } from './data';
+	import {
+		describeSync,
+		describeVisit,
+		loadBanksPage,
+		type BanksPage,
+		type Connection,
+		type Result,
+		type Said
+	} from './data';
 	import PlaidForm from './PlaidForm.svelte';
 	import TokenForm from './TokenForm.svelte';
 	import type { PageProps } from './$types';
 
 	const EVERY_THREE_SECONDS = 3000;
+	const EVERY_HALF_MINUTE = 30_000;
 
 	let { data }: PageProps = $props();
 
 	/** What the page shows. It refreshes itself after a change. */
-	let page = $derived(data);
+	let page: BanksPage = $derived(data);
 	let results = $state.raw<Result[]>([]);
 	/** The load after a change failed, so the page may show what was there before it. */
 	let isStale = $state(false);
@@ -35,6 +44,7 @@
 	/** How many of Plaid's pages were opened here. */
 	let visits = 0;
 	let refreshes = 0;
+	let isRefreshing = false;
 	let body: HTMLElement | undefined = $state();
 	let isGone = false;
 
@@ -43,6 +53,8 @@
 	const result = $derived(results.find(({ at }) => at === null));
 	const done = $derived((results.length === 1 && results[0]?.text) || 'That worked');
 	const idle = $derived(connections.filter(({ id }) => !busy.has(id)));
+	/** Something syncs that wasn't started here. */
+	const isWatching = $derived(idle.some(({ syncing }) => syncing));
 	const hasPlaid = $derived(page.state === 'ready' && page.plaid.ready);
 	const free = $derived.by(() => {
 		const listed = connections.flatMap((c) => c.accounts.filter((at) => at.listed));
@@ -50,15 +62,41 @@
 		return accounts.filter((account) => account.closed === null && !kept.has(account.id));
 	});
 
-	async function refresh() {
+	/** Load the page's data again, after a change or to see whether there was one. */
+	async function refresh(isChanged = true) {
 		const turn = ++refreshes;
+		isRefreshing = true;
 		const next = await loadBanksPage();
 		if (isGone || turn !== refreshes) {
 			return;
 		}
-		isStale = next.state === 'failed';
-		if (!isStale) {
+		isRefreshing = false;
+		if (next.state === 'ready') {
+			const before = connections;
 			page = next;
+			isStale = false;
+			tell(before);
+		} else if (isChanged) {
+			isStale = true;
+		}
+	}
+
+	/** Say what syncs have done since `before` that weren't started here. */
+	function tell(before: Connection[]) {
+		for (const now of idle) {
+			const known = before.find(({ id }) => id === now.id);
+			if (known && now.last_sync?.at !== known.last_sync?.at) {
+				const said = describeSync(known, now);
+				clear(now.id);
+				results = said ? [...results, { at: now.id, ...said }] : results;
+			}
+		}
+	}
+
+	async function look() {
+		const isVisible = document.visibilityState === 'visible';
+		if (page.state === 'ready' && !isStale && !isRefreshing && isVisible) {
+			await refresh(false);
 		}
 	}
 
@@ -122,8 +160,8 @@
 		}
 	}
 
-	function finishAt(id: string, text: string | null, changed: Connection | null) {
-		return finish(text === null ? [] : [{ at: changed && id, text }], (shown) =>
+	function finishAt(id: string, said: Said | null, changed: Connection | null) {
+		return finish(said === null ? [] : [{ at: changed && id, ...said }], (shown) =>
 			changed ? put(shown, changed) : shown.filter((connection) => connection.id !== id)
 		);
 	}
@@ -132,6 +170,15 @@
 		return shown.some(({ id }) => id === changed.id)
 			? shown.map((connection) => (connection.id === changed.id ? changed : connection))
 			: [...shown, changed];
+	}
+
+	/** Show the sync that was in the way of another one. False if there is none to be seen. */
+	async function showOther(before: Connection): Promise<boolean> {
+		await refresh(false);
+		const now = connections.find(({ id }) => id === before.id);
+		const said = now && describeSync(before, now);
+		results = said ? [...results, { at: before.id, ...said }] : results;
+		return now !== undefined && (now.syncing || now.last_sync?.at !== before.last_sync?.at);
 	}
 
 	/** Sync one after the other. One that fails doesn't stop the next. */
@@ -146,7 +193,7 @@
 			syncing.add(before.id);
 			try {
 				const synced = await unwrap(api.POST('/api/connections/{connection_id}/sync', { params }));
-				const text = describeSync(before, synced);
+				const said = describeSync(before, synced.connection);
 				isChanged = true;
 				if (isGone) {
 					continue; // the others are synced all the same
@@ -154,15 +201,22 @@
 				if (page.state === 'ready') {
 					page = { ...page, connections: put(page.connections, synced.connection) };
 				}
-				results = text === null ? results : [...results, { at: before.id, text }];
+				results = said === null ? results : [...results, { at: before.id, ...said }];
 			} catch (err) {
-				results = [...results, { at: before.id, text: reasonFor(err), failed: true }];
+				if (!(err instanceof ApiError && err.status === 409 && (await showOther(before)))) {
+					results = [...results, { at: before.id, text: reasonFor(err), failed: true }];
+				}
 			} finally {
 				syncing.delete(before.id);
 			}
 		}
-		if (isChanged && !isGone) {
-			await refresh();
+		if (!isGone) {
+			await refresh(isChanged);
+			// A failure is also what the connection says by now.
+			results = results.filter(
+				({ at, text, failed }) =>
+					!failed || connections.find(({ id }) => id === at)?.problem?.message !== text
+			);
 		}
 		for (const { id } of chosen) {
 			busy.delete(id);
@@ -250,6 +304,14 @@
 		}
 	});
 
+	$effect(() => {
+		const timer = setInterval(
+			() => void look(),
+			isWatching ? EVERY_THREE_SECONDS : EVERY_HALF_MINUTE
+		);
+		return () => clearInterval(timer);
+	});
+
 	onDestroy(() => {
 		isGone = true;
 	});
@@ -257,6 +319,7 @@
 
 <svelte:document
 	onvisibilitychange={() => {
+		void look();
 		if (hasPlaid) {
 			void askPlaid();
 		}
@@ -377,10 +440,10 @@
 				{free}
 				banks={page.banks}
 				result={results.find(({ at }) => at === connection.id) ?? null}
-				isSyncing={syncing.has(connection.id)}
+				isSyncing={syncing.has(connection.id) || connection.syncing}
 				plaidForm={opened === connection.id ? itsPlaidForm : null}
 				bind:busy={
-					() => busy.has(connection.id),
+					() => busy.has(connection.id) || connection.syncing,
 					(isBusy) => (isBusy ? busy.add(connection.id) : busy.delete(connection.id))
 				}
 				{isStale}
@@ -393,7 +456,7 @@
 						opened = null;
 					}
 				}}
-				ondone={(text, changed) => finishAt(connection.id, text, changed)}
+				ondone={(said, changed) => finishAt(connection.id, said, changed)}
 			/>
 		{/each}
 	{/if}

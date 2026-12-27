@@ -11,7 +11,7 @@ import {
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import { parseQuantity } from '$lib/input';
 import type { KeyValueItem, SelectGroup } from '$lib/ui';
-import { loadAccounts, type Account } from '../accounts/data';
+import { isZero, loadAccounts, type Account } from '../accounts/data';
 import type { Outcome } from './shown';
 
 export type Transaction = Schemas['TransactionOut'];
@@ -228,6 +228,10 @@ export function describeAccounts(transaction: Transaction, names: Names): string
 
 /** What it changes, one line for each asset. A move has no sign, and a trade shows both sides. */
 export function describeChange({ kind, change, postings }: Transaction): string[] {
+	const [first] = postings;
+	if (first && postings.every(({ amount }) => isZero(amount.quantity))) {
+		return [formatChange('0', first.amount.asset)];
+	}
 	if (kind === 'trade') {
 		const sides = [change.filter(isLess), change.filter((amount) => !isLess(amount))];
 		return [

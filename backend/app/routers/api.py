@@ -11,6 +11,7 @@ from ..schemas import (
     AccountOut,
     AccountsOut,
     AccountUpdateIn,
+    AlertsOut,
     BankAccountsIn,
     BookOut,
     BudgetOut,
@@ -234,6 +235,11 @@ def delete_entry(books: OpenBooks, entry_id: str, body: EntryDeleteIn) -> Respon
 @router.get("/connections", tags=["connections"])
 def list_connections(books: OpenBooks, banks: OurBanks) -> ConnectionsOut:
     return banks.overview(books)
+
+
+@router.get("/alerts", tags=["connections"])
+def list_alerts(books: OpenBooks, banks: OurBanks) -> AlertsOut:
+    return banks.alerts(books)
 
 
 @router.post("/connections/simplefin", status_code=status.HTTP_201_CREATED, tags=["connections"])

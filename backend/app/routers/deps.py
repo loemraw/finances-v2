@@ -58,11 +58,12 @@ def answer_errors(app: FastAPI) -> None:
     @app.exception_handler(DomainError)
     def domain_error(_request: Request, exc: DomainError) -> JSONResponse:
         codes = (code for kind, code in _STATUS_CODES.items() if isinstance(exc, kind))
-        headers = {}
+        answer, headers = {"detail": str(exc)}, {}
         if isinstance(exc, TooManyRequestsError):
+            answer["again"] = exc.works_again.isoformat().replace("+00:00", "Z")
             headers["Retry-After"] = format_datetime(exc.works_again, usegmt=True)
         code = next(codes, status.HTTP_400_BAD_REQUEST)
-        return JSONResponse({"detail": str(exc)}, code, headers)
+        return JSONResponse(answer, code, headers)
 
     @app.exception_handler(RequestValidationError)
     def bad_request(_request: Request, exc: RequestValidationError) -> JSONResponse:

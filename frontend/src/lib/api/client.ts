@@ -1,4 +1,5 @@
 import createClient from 'openapi-fetch';
+import { formatWhen } from '$lib/format';
 import type { components, paths } from './schema';
 
 export const api = createClient<paths>({ baseUrl: '' });
@@ -24,6 +25,11 @@ function isUnreachable(error: unknown, detail: unknown, status: number): boolean
 	return (status >= 500 && isEmpty) || (status >= 502 && status <= 504 && !detail);
 }
 
+/** Seconds aren't shown, and it wouldn't work yet at the minute that it's in. */
+function nextMinute(moment: string): string {
+	return new Date(Math.ceil(Date.parse(moment) / 60_000) * 60_000).toISOString();
+}
+
 /** The reason in an error body: a string, or for validation errors a list of `{ msg }`. */
 function describeError(error: unknown, status: number): string {
 	const detail =
@@ -32,7 +38,8 @@ function describeError(error: unknown, status: number): string {
 		return UNREACHABLE;
 	}
 	if (typeof detail === 'string' && detail) {
-		return detail;
+		const again = 'again' in Object(error) ? (error as { again: string }).again : null;
+		return again ? `${detail} It works again ${formatWhen(nextMinute(again))}.` : detail;
 	}
 	if (Array.isArray(detail)) {
 		const messages = detail

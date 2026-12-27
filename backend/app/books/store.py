@@ -124,8 +124,9 @@ class Store:
                 raise RuntimeError("A write to these books is already open in this thread.")
             yield False
             return
-        self._ensure_repository()
-        with _locked(self._repository, fcntl.LOCK_EX, wait=wait) as locked:
+        with _explained():
+            self._ensure_repository()
+        with _explained(), _locked(self._repository, fcntl.LOCK_EX, wait=wait) as locked:
             if not locked:
                 yield False
                 return
@@ -144,6 +145,7 @@ class Store:
         own, which says that it's in use.
         """
         with (
+            _explained(),
             tempfile.TemporaryDirectory(
                 dir=self._private, prefix=_SCRATCH_PREFIX, ignore_cleanup_errors=True
             ) as name,

@@ -5,24 +5,29 @@ It's the same for every service. What's special about one is behind `BankService
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import localcontext
+from threading import Event
 
 from ..books import Books, Draft
 from ..config import Settings
 from ..schemas import (
+    AlertsOut,
     BankAccountIn,
     BankAccountsIn,
     ConnectionOut,
     ConnectionsOut,
+    LastSyncOut,
     LinkOut,
     LinksFinishedOut,
     PlaidOut,
     Provider,
     SyncOut,
 )
+from .alerts import alerts_about
 from .bank_answers import Answer, can_be_here
 from .bank_books import (
     Choice,
@@ -37,23 +42,29 @@ from .bank_books import (
 )
 from .bank_service import Asked, BankService, BankTroubleError
 from .bank_shown import TagsOf, how_shared, remember, shown
-from .connections import Connection, Connections, Kept, Links, OpenLink, Problem
+from .connections import Connection, Connections, Kept, KeptAccount, Links, OpenLink, Problem
 from .errors import (
     ConflictError,
     DomainError,
     DomainValidationError,
     NotFoundError,
     ServiceUnavailableError,
+    TooManyRequestsError,
 )
 from .overview import OWED_KINDS, BanksSaid, identities
 from .plaid import Connected, LinkOverError, Plaid
+from .schedule import next_time
 from .simplefin import SimpleFin
+
+logger = logging.getLogger(__name__)
 
 # More than any sum of what a bank says has.
 _DIGITS = 100
 _SAY_OWED = Problem(
     message="The bank gives a positive balance here now. Say whether that's what you owe."
 )
+
+_BROKEN = "The sync failed because of a mistake in the app. Its log says more."
 
 
 class Banks:
@@ -62,6 +73,8 @@ class Banks:
     def __init__(self, settings: Settings) -> None:
         self._connections = Connections(settings)
         self._links = Links(settings)
+        self._sync_times = settings.sync_time_list()
+        self._syncing: set[str] = set()
         self._simplefin = SimpleFin(settings.simplefin_base_url)
         self._plaid = Plaid(settings)
         self._services: Mapping[Provider, BankService] = {
@@ -91,6 +104,23 @@ class Banks:
             ),
         )
 
+    def alerts(self, books: Books) -> AlertsOut:
+        tags_of = books.accounts()
+        return AlertsOut(
+            alerts=[
+                alert
+                for connection_id in self._connections.ids()
+                for kept in [self._connections.kept(connection_id)]
+                for alert in alerts_about(
+                    connection_id,
+                    self._source(connection_id, kept).prefix,
+                    kept,
+                    tags_of,
+                    syncs_soon=kept.wants_sync and bool(self._sync_times),
+                )
+            ]
+        )
+
     def connect(self, books: Books, token: str) -> ConnectionOut:
         """Connect SimpleFIN with a setup token."""
         tags_of = books.accounts()
@@ -104,7 +134,7 @@ class Banks:
                 raise ConflictError("Only a connection to SimpleFIN can get a new setup token.")
             tags_of = books.accounts()
             connection.store_access(self._claim(token))
-            return self._look(connection, tags_of)
+            return self._look(connection, tags_of, may_sync_again=True)
 
     def disconnect(self, connection_id: str) -> str | None:
         """Forget a connection. Says what the person has to know, if there's anything."""
@@ -198,7 +228,13 @@ class Banks:
             with self._connections.using(link.connection) as connection:
                 if not visits.is_through:
                     return [], self._note_given_up(link, visits.given_up, visits.is_given_up)
-                found = self._look(connection, tags_of, began=visits.started)
+                problem = connection.kept.problem
+                found = self._look(
+                    connection,
+                    tags_of,
+                    began=visits.started,
+                    may_sync_again=problem is not None and problem.needs_login,
+                )
         except (LinkOverError, NotFoundError):
             self._links.remove(link)
             return [], False
@@ -230,6 +266,24 @@ class Banks:
         with self._connections.using(connection_id) as connection:
             return self._sync(books, connection, None, [])
 
+    def sync_due(self, books: Books, since: datetime, is_over: Event) -> None:
+        """Sync each connection at which that hasn't been tried since then."""
+        for connection_id in self._connections.ids():
+            if is_over.is_set():
+                return
+            try:
+                with self._connections.using(connection_id) as connection:
+                    # There may be nothing to update, and then it would be in the way of "Bring in".
+                    if _is_due(connection.kept, since) and self._here(books, connection) != set():
+                        self._sync(books, connection, None, [])
+            except Exception as exc:
+                if _is_untried(exc):
+                    continue  # it will be in a minute
+                if isinstance(exc, DomainError):
+                    logger.warning("A sync failed: %s", exc)
+                else:
+                    logger.exception("A sync failed.")
+
     def say_owed(
         self, books: Books, connection_id: str, account_id: str, owed: bool
     ) -> ConnectionOut:
@@ -260,7 +314,16 @@ class Banks:
         return self._services[kept.provider].source(connection_id, kept.name)
 
     def _shown(self, connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
-        return shown(connection_id, self._source(connection_id, kept).prefix, kept, tags_of)
+        prefix = self._source(connection_id, kept).prefix
+        syncs_by_itself = bool(_to_sync(tags_of, prefix))
+        return shown(
+            connection_id,
+            prefix,
+            kept,
+            tags_of,
+            next_sync=next_time(self._sync_times, datetime.now(UTC)) if syncs_by_itself else None,
+            is_syncing=connection_id in self._syncing,
+        )
 
     def _claim(self, token: str) -> str:
         address = self._simplefin.claim_address(token)
@@ -269,7 +332,12 @@ class Banks:
         return self._simplefin.claim(address)
 
     def _look(
-        self, connection: Connection, tags_of: TagsOf, *, began: datetime | None = None
+        self,
+        connection: Connection,
+        tags_of: TagsOf,
+        *,
+        began: datetime | None = None,
+        may_sync_again: bool = False,
     ) -> ConnectionOut:
         """What a new access leads to. It's stored by now, so a failure is only a problem."""
         connection.kept.problem = None
@@ -281,16 +349,57 @@ class Banks:
             connection.kept.problem = Problem(message=str(exc))
         else:
             remember(connection.kept, answer, began=began)
+            if may_sync_again and not (answer.problem and answer.problem.needs):
+                connection.kept.wants_sync = True
         _save_after(connection)
         return self._shown(connection.id, connection.kept, tags_of)
 
     def _sync(
         self, books: Books, connection: Connection, since: date | None, choices: Sequence[Choice]
     ) -> SyncOut:
-        if problem := books.problem():
-            raise DomainValidationError(problem)
+        links: dict[str, Link] | None = None
+        self._syncing.add(connection.id)
+        try:
+            # The bank isn't asked if what it says can't go anywhere.
+            connection.save()
+            if problem := books.problem():
+                raise DomainValidationError(problem)
+            prefix = self._source(connection.id, connection.kept).prefix
+            links = try_out(books, prefix, since, choices)
+            counts, tags_of = self._bring(books, connection, links, since, choices)
+        except Exception as exc:
+            # What someone chose may be refused before anything is tried.
+            if _is_untried(exc) or (choices and links is None):
+                raise
+            kept = connection.kept
+            if not (kept.problem and kept.problem.needs):  # what someone has to do stays
+                kept.problem = Problem(
+                    message=str(exc) if isinstance(exc, DomainError) else _BROKEN
+                )
+            here = links.keys() if links is not None else self._here(books, connection) or set()
+            left_out = here - {choice.reference for choice in choices}
+            _note(connection, datetime.now(UTC), Counts(), left_out=len(left_out))
+            raise
+        finally:
+            self._syncing.discard(connection.id)
+        return SyncOut(
+            added=counts.added,
+            moves=counts.moves,
+            balances=len(counts.balances),
+            connection=self._shown(connection.id, connection.kept, tags_of),
+        )
+
+    def _bring(
+        self,
+        books: Books,
+        connection: Connection,
+        links: dict[str, Link],
+        since: date | None,
+        choices: Sequence[Choice],
+    ) -> tuple[Counts, TagsOf]:
+        """Ask the bank and bring in what's new, and note at the connection how that went."""
         prefix = self._source(connection.id, connection.kept).prefix
-        links = try_out(books, prefix, since, choices)
+        behind = set(links)
         # An account that was another one at the bank stays that one if it can't come in.
         is_here = any(choice.asked.account for choice in choices)
         asked = (try_out(books, prefix, None, []) if is_here else {}) | links
@@ -304,6 +413,7 @@ class Banks:
             answer = self._ask(connection, tags_of, links, choices)
         except BankTroubleError as exc:
             connection.kept.problem = exc.problem
+            now = datetime.now(UTC)
         else:
             accounts = {f"{prefix}{key}": account for key, account in answer.accounts.items()}
             connection.kept.name = answer.name or connection.kept.name
@@ -347,21 +457,22 @@ class Banks:
                 coming = [choice for choice in coming if choice.reference in accounts]
                 counts, tags_of = books.prepare_and_write(title, work)
             remember(connection.kept, answer)
+            now = datetime.now(UTC)
+            for reference, at_bank in accounts.items():
+                if at_bank.problem is None and not answer.is_incomplete:
+                    connection.kept.accounts[reference.removeprefix(prefix)].synced = now
+                    behind.discard(reference)
             if not (answer.is_incomplete and answer.problem and answer.problem.url):
-                connection.kept.synced = datetime.now(UTC)
+                connection.kept.synced = now
         for choice in choices:
             if choice not in coming:
                 # It says why, and stays in the list so that it can be tried again.
                 account = connection.kept.accounts[choice.asked.id]
                 account.problem = account.problem or connection.kept.problem
                 account.is_listed = True
-        _save_after(connection)
-        return SyncOut(
-            added=counts.added,
-            moves=counts.moves,
-            balances=len(counts.balances),
-            connection=self._shown(connection.id, connection.kept, tags_of),
-        )
+                behind.discard(choice.reference)
+        _note(connection, now, counts, left_out=len(behind))
+        return counts, tags_of
 
     def _ask(
         self,
@@ -390,6 +501,14 @@ class Banks:
         )
         return self._services[connection.kept.provider].fetch(connection.access(), asked)
 
+    def _here(self, books: Books, connection: Connection) -> set[str] | None:
+        """Its accounts that a sync updates, or None if the books can't be read."""
+        prefix = self._source(connection.id, connection.kept).prefix
+        try:
+            return _to_sync(books.accounts(), prefix)
+        except (DomainError, OSError):
+            return None
+
     def _refuse_taken(self, books: Books, prefix: str, asked: Sequence[BankAccountIn]) -> None:
         """Keep each account with one bank account, and the other way around."""
         said = self.said()
@@ -408,12 +527,54 @@ class Banks:
             raise ConflictError("Each account can only be chosen once.")
 
 
+def _to_sync(tags_of: TagsOf, prefix: str) -> set[str]:
+    """The accounts of a connection that a sync updates, by reference."""
+    return {
+        reference
+        for tags in tags_of.values()
+        if (reference := tags.get("synced", "")).startswith(prefix) and "closed" not in tags
+    }
+
+
+def _is_due(kept: Kept, since: datetime) -> bool:
+    last = kept.last_sync
+    # One in the future was noted while the clock was wrong.
+    return kept.wants_sync or last is None or not since <= last.at <= datetime.now(UTC)
+
+
+def _is_untried(exc: Exception) -> bool:
+    """Whether a sync that failed with this can be tried again at once, and nothing is noted."""
+    if isinstance(exc, TooManyRequestsError):
+        return not exc.was_asked
+    return isinstance(exc, (ConflictError, NotFoundError))
+
+
+def _note(connection: Connection, at: datetime, counts: Counts, *, left_out: int) -> None:
+    kept = connection.kept
+    # A clock that was ahead would keep these from ever being too long ago.
+    known: list[Kept | KeptAccount] = [kept, *kept.accounts.values()]
+    for one in known:
+        one.synced = min(one.synced, at) if one.synced else None
+    kept.wants_sync = False
+    kept.last_sync = LastSyncOut(
+        at=at,
+        added=counts.added,
+        moves=counts.moves,
+        balances=len(counts.balances),
+        left_out=left_out,
+    )
+    _save_after(connection)
+
+
 def _save_after(connection: Connection) -> None:
     """Save what's known, after what was asked for is done. It mustn't look as if it wasn't."""
     try:
         connection.save()
     except ServiceUnavailableError as exc:
-        connection.kept.problem = Problem(message=str(exc))
+        kept = connection.kept
+        if not (kept.problem and kept.problem.needs):
+            kept.problem = Problem(message=str(exc))
+        connection.keep_unsaved()
 
 
 def _refuse_impossible(service: BankService, since: date) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, time
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,11 +33,21 @@ class Settings(BaseSettings):
     # nothing new for so long.
     plaid_history_quiet_seconds: float = 600
 
+    # When every connection syncs by itself, in the server's time zone. Never if it's empty.
+    sync_times: str = "06:30,18:30"
+
     cors_origins: str = "http://127.0.0.1:5180,http://localhost:5180"
     web_dir: Path | None = None
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    def sync_time_list(self) -> list[time]:
+        times = [text.strip() for text in self.sync_times.split(",") if text.strip()]
+        try:
+            return [datetime.strptime(text, "%H:%M").time() for text in times]
+        except ValueError:
+            raise ValueError("SYNC_TIMES has to be times such as 06:30,18:30, or empty.") from None
 
 
 @lru_cache(maxsize=1)
