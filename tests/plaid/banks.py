@@ -28,6 +28,9 @@ MORTGAGE = f"Liabilities:{PLATYPUS}:Mortgage"
 BROKERAGE = f"Assets:{PLATYPUS}:Brokerage"
 OTHER_CHECKING = f"Assets:{TARTAN}:Travel"
 
+OPENING = "Equity:Opening balances"
+WAIT = "PLAID_HISTORY_WAIT_SECONDS"
+QUIET = "PLAID_HISTORY_QUIET_SECONDS"
 STILL_COMING = "Your bank is still sending its history. Try again in a few minutes."
 
 # What someone chooses for each account: a new one, or the id of one that's here.
@@ -298,3 +301,27 @@ def text_of(sent: Mapping[str, Any]) -> str:
     payee = sent["merchant_name"] or sent["name"]
     description = sent["original_description"] or sent["name"]
     return payee if payee == description else f"{payee} | {description}"
+
+
+def opening(banks: Banks, account_id: str) -> tuple[str, Decimal]:
+    entries = banks.books.entries(f"acct:^{OPENING}$", "date:2000-")
+    [found] = [
+        (entry["tdate"], posting)
+        for entry in entries
+        for posting in entry["tpostings"]
+        if posting["paccount"] == account_id
+    ]
+    [amount] = found[1]["pamount"]
+    quantity = amount["aquantity"]
+    exact = Decimal(quantity["decimalMantissa"]).scaleb(-quantity["decimalPlaces"])
+    return found[0], exact
+
+
+def is_out(banks: Banks, *names: str) -> None:
+    """Nothing about these accounts is in the books or in their history."""
+    left_out = {a["name"]: a for a in banks.at(PLATYPUS)["accounts"]}
+    written = "\n".join([*banks.books.files().values(), banks.books.saved_changes()])
+    for name in names:
+        assert left_out[name]["account"] is None
+        assert left_out[name]["id"] not in written
+        assert f"{PLATYPUS}:{name}" not in written
