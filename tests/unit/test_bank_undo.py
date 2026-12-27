@@ -64,6 +64,21 @@ class Bank:
             ]
         )
 
+    def take_over(self, account: str, entry: str) -> str:
+        """Keep an account that's in the books already."""
+        asked = BankAccountIn(id=account, account=entry)
+        return self.sync(
+            [
+                Choice(
+                    asked,
+                    f"{self.source.prefix}{account}",
+                    account,
+                    Decimal(0),
+                    is_signed=False,
+                )
+            ]
+        )
+
     def buy(self, account: str, amount: int) -> str:
         at = self.has[account]
         number = f"{account} {len(at.transactions)}"
@@ -136,6 +151,21 @@ def test_another_connection_does_not_stand_in_the_way(books: Books) -> None:
     undo_change(books, older)
     assert balance(books, "Assets:Ally:Checking") == "100.00 USD"
     assert balance(books, "Assets:Chase:Card") == "93.00 USD"
+
+
+def test_a_sync_from_before_connecting_again_is_an_older_one_too(books: Books) -> None:
+    before = Bank(books, "Ally", "Checking")
+    before.bring_in()
+    older = before.buy("Checking", 1)
+    after = Bank(books, "Ally again", "Checking")
+    after.has["Checking"] = before.has["Checking"]
+    newer = after.take_over("Checking", "Assets:Ally:Checking")
+    with pytest.raises(ConflictError):
+        undo_change(books, older)
+
+    undo_change(books, newer)
+    undo_change(books, older)
+    assert balance(books, "Assets:Ally:Checking") == "100.00 USD"
 
 
 def test_a_sync_without_news_writes_nothing(books: Books) -> None:

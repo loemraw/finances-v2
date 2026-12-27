@@ -3,30 +3,41 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from ..money import plain
 from ..schemas import AmountOut, BankAccountOut, ConnectionOut
 from .bank_answers import Answer, BankAccount
-from .connections import Kept, KeptAccount
+from .connections import Kept, KeptAccount, Shared
 from .overview import identities, shown_problem
 
 # What accounts.journal says about each account.
 type TagsOf = Mapping[str, Mapping[str, str]]
 
 
-def remember(kept: Kept, answer: Answer, *, shared: datetime | None = None) -> None:
-    """Keep what the pages show, for the time until the next sync.
+def how_shared(kept: Kept, key: str, *, began: datetime | None = None) -> Shared | None:
+    """How an account that the bank has now was shared, if its history may be on its way.
 
-    `shared` is when someone began to share what's new, or else it's now.
+    `began` is when someone went to Plaid's page for that, if the app knows of it.
     """
+    last = kept.accounts.get(key)
+    if last and last.gone is None:
+        return last.shared
+    if not kept.accounts:
+        return None  # it came with the connection
+    now = datetime.now(UTC)
+    # Otherwise it can have been any time since the bank last didn't have it.
+    began = began or kept.listed or now
+    return Shared(began=began, found=now, gone=last.gone if last else None)
+
+
+def remember(kept: Kept, answer: Answer, *, began: datetime | None = None) -> None:
+    """Keep what the pages show, for the time until the next sync, and what's known of each."""
     before = kept.accounts
-
-    def since(key: str) -> datetime | None:
-        if (last := before.get(key)) and last.is_listed:
-            return last.shared
-        return shared or datetime.now(UTC) if before else None
-
+    shared = {
+        key: None if key in answer.complete else how_shared(kept, key, began=began)
+        for key in (*answer.accounts, *answer.unreadable)
+    }
     kept.name = answer.name or kept.name
     kept.problem = answer.problem
     kept.accounts = {
@@ -42,15 +53,15 @@ def remember(kept: Kept, answer: Answer, *, shared: datetime | None = None) -> N
             kind=account.kind,
             last4=account.last4,
             synced=before[key].synced if key in before else None,
-            shared=since(key),
+            shared=shared[key],
         )
         for key, account in answer.accounts.items()
     }
     for key, unreadable in answer.unreadable.items():
         last = before.get(key)
         if last and last.balance is not None:
-            now = {"problem": unreadable.problem, "is_listed": True, "shared": since(key)}
-            kept.accounts[key] = last.model_copy(update=now)
+            now = {"problem": unreadable.problem, "is_listed": True, "gone": None}
+            kept.accounts[key] = last.model_copy(update=now | {"shared": shared[key]})
         else:
             kept.accounts[key] = KeptAccount(
                 name=unreadable.name,
@@ -62,12 +73,14 @@ def remember(kept: Kept, answer: Answer, *, shared: datetime | None = None) -> N
                 problem=unreadable.problem,
                 kind=unreadable.kind,
                 last4=unreadable.last4,
-                shared=since(key),
+                shared=shared[key],
             )
     for key, last in before.items():
-        if gone := answer.missing.get(key):
-            now = {"problem": gone, "is_listed": False}
-            kept.accounts[key] = last.model_copy(update=now)
+        if key in kept.accounts or (key not in answer.missing and answer.is_incomplete):
+            continue
+        now = {"problem": answer.missing.get(key), "is_listed": False}
+        kept.accounts[key] = last.model_copy(update=now | {"gone": last.gone or date.today()})
+    kept.listed = datetime.now(UTC)
 
 
 def shown(
