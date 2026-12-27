@@ -8,6 +8,7 @@
 		groupCategories,
 		HELP_ADDRESS,
 		loadCategories,
+		loadEntry,
 		loadList,
 		loadRows,
 		readFailure,
@@ -15,6 +16,7 @@
 		type ListPage,
 		type Names
 	} from './data';
+	import { keepText, keptIds } from './kept.svelte';
 	import SaveOutcome from './SaveOutcome.svelte';
 	import { refreshAfter, show, takeAdded, type Outcome } from './shown';
 	import TransactionRow from './TransactionRow.svelte';
@@ -80,6 +82,7 @@
 				stale = null;
 				list = next;
 				categories = nextCategories;
+				void letGo();
 			}
 			done = outcome.isSaved ? outcome : null;
 		} catch {
@@ -88,6 +91,9 @@
 			}
 		}
 		await tick();
+		if (outcome.focus && !isGone && isWithin(focused, id)) {
+			findIn(outcome.focus, '[data-details]')?.focus();
+		}
 		// A button that is only waiting for its save gets the focus back from its row.
 		if (place >= 0 && !(focused?.isConnected && stale === null)) {
 			focusRow(id, place);
@@ -125,6 +131,26 @@
 		return id
 			? body?.querySelector<HTMLElement>(`[data-transaction="${CSS.escape(id)}"] ${selector}`)
 			: null;
+	}
+
+	/** Whether the focus is still in the rows of a transaction, or nowhere because they are gone. */
+	function isWithin(focused: Element | null, id: string | undefined): boolean {
+		const { activeElement, body: page } = document;
+		return id !== undefined && (activeElement === focused || activeElement === page);
+	}
+
+	/** Forget what was typed for transactions that are gone, which nobody could get back to. */
+	async function letGo() {
+		const isShown = (id: string) => list.transactions.some((transaction) => transaction.id === id);
+		for (const id of keptIds().filter((kept) => !isShown(kept))) {
+			try {
+				await loadEntry(id);
+			} catch (err) {
+				if (readFailure(err, [404]).isStale) {
+					keepText(id, null);
+				}
+			}
+		}
 	}
 
 	async function refreshAgain() {
@@ -204,6 +230,7 @@
 	}
 
 	onMount(() => {
+		void letGo();
 		done = takeAdded();
 		if (done) {
 			void tick().then(focusResult);

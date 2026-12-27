@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
+	import { reasonFor } from '$lib/api/client';
 	import { Button, Reason, TextEditor, type Label, type TypingPlace } from '$lib/ui';
-	import { lastWords, loadWords, readUnsaved, type Names, type Reading } from '../data';
+	import { lastWords, loadWords, nameOf, readUnsaved, type Names, type Reading } from '../data';
 	import { actionsFor, type Action } from './actions';
 	import { labelsFor } from './labels';
-	import { accountsIn } from './lines';
+	import { hideId } from './hidden';
+	import { accountsIn, assetsIn, insideOf, isCategory, readLine, wholeAt } from './lines';
 	import { paintLine } from './paint';
 	import { suggestFor, type Wanted } from './suggest';
 
@@ -17,6 +19,8 @@
 		names: Names;
 		/** Something else says already what's wrong. */
 		quiet: boolean;
+		/** A category in the text that isn't in the books, and that nobody has asked to add. */
+		missing: string | null;
 		/** Before "It's a move" does something. If it gives true, something else goes on with that. */
 		onmove: () => Promise<boolean>;
 		onsubmit: () => void;
@@ -28,6 +32,7 @@
 		added = $bindable(),
 		names,
 		quiet,
+		missing = $bindable(),
 		onmove,
 		onsubmit
 	}: Props = $props();
@@ -42,8 +47,13 @@
 	let problem = $state.raw<Reading['problem']>(null);
 	/** The last text that hledger could read, for the buttons. */
 	let read = $state.raw<{ text: string; reading: Reading } | null>(null);
-	/** There was no answer about the text. */
-	let isUnanswered = $state(false);
+	/** Why there was no answer about the text. */
+	let unanswered = $state<string | null>(null);
+	/** Nobody has typed for a moment, so it may be said what's missing. */
+	let isPaused = $state(false);
+	/** The list is open, with something that fits what's typed. */
+	let isChoosing = $state(false);
+	let cursorLine = $state<number | null>(null);
 	/** A button that was pressed before hledger had answered. */
 	let waiting: Action['id'] | null = null;
 	/** What the last button wants to be suggested, until the list closes. */
@@ -55,9 +65,25 @@
 	let timers: ReturnType<typeof setTimeout>[] = [];
 
 	const labels = $derived<Label[] | null>(
-		reading && (reading.problem ? null : labelsFor(reading, names, added))
+		reading && (reading.problem || unanswered ? null : labelsFor(reading, names, added))
 	);
 	const actions = $derived(read ? actionsFor(read.text, read.reading, names) : []);
+	const lines = $derived(text.split('\n'));
+	/** Someone is about to type on an empty line in between. */
+	const isMidway = $derived(
+		cursorLine !== null &&
+			lines[cursorLine - 1]?.trim() === '' &&
+			lines.slice(cursorLine).some((line) => line.trim() !== '')
+	);
+	const hidden = $derived(hideId(id));
+
+	$effect(() => {
+		const parts = read?.text === text ? read.reading.parts : [];
+		missing =
+			parts.find(
+				({ account, is_new: isNew }) => isNew && isCategory(account) && !added.includes(account)
+			)?.account ?? null;
+	});
 
 	function stop() {
 		asking?.abort();
@@ -66,15 +92,24 @@
 		timers = [];
 	}
 
+	/** Say something about the text, once nobody has typed for a moment. */
+	function afterPause(typedAt: number, say: () => void) {
+		timers.push(setTimeout(say, typedAt + COMPLAIN_AFTER - performance.now()));
+	}
+
 	async function ask(typed: string, typedAt: number) {
 		asking = new AbortController();
 		const { signal } = asking;
 		let answer: Reading;
 		try {
 			answer = await readUnsaved(id, typed, signal);
-		} catch {
+		} catch (err) {
 			// The text can still be saved, only without knowing what hledger makes of it.
-			isUnanswered = !signal.aborted;
+			if (!signal.aborted) {
+				asking = undefined;
+				waiting = null;
+				afterPause(typedAt, () => (unanswered = reasonFor(err)));
+			}
 			return;
 		}
 		if (signal.aborted) {
@@ -82,17 +117,15 @@
 		}
 		if (answer.problem) {
 			waiting = null;
-			const wait = typedAt + COMPLAIN_AFTER - performance.now();
-			timers.push(
-				setTimeout(() => {
-					reading = answer;
-					problem = answer.problem;
-				}, wait)
-			);
+			afterPause(typedAt, () => {
+				reading = answer;
+				problem = answer.problem;
+			});
 			return;
 		}
 		reading = answer;
 		read = { text: typed, reading: answer };
+		afterPause(typedAt, () => (isPaused = true));
 		if (waiting && isStillHere()) {
 			press(waiting);
 		}
@@ -105,7 +138,8 @@
 		untrack(() => {
 			stop();
 			problem = null;
-			isUnanswered = false;
+			unanswered = null;
+			isPaused = false;
 			waiting = null;
 			// What was opened is complete, so nobody has to wait.
 			const [typedAt, delay] = isFirst ? [-Infinity, 0] : [performance.now(), READ_AFTER];
@@ -158,16 +192,47 @@
 		}
 	}
 
+	/** Ask again, after there was no answer. */
+	function retry() {
+		stop();
+		unanswered = null;
+		reading = null;
+		editor?.focus();
+		void ask(text, -Infinity);
+	}
+
 	function suggest(place: TypingPlace) {
-		return suggestFor(
+		const found = suggestFor(
 			{ ...place, wanted },
 			{
 				names,
 				words,
 				present: accountsIn(text),
-				onnew: (category) => (added = [...new Set([...added, category])])
+				used: assetsIn(text),
+				onnew: add
 			}
 		);
+		isChoosing = found !== null && found.marked !== null;
+		return found;
+	}
+
+	/** Have a category added to the books, together with the text. */
+	function add(category: string) {
+		added = [...new Set([...added, category])];
+	}
+
+	/** Whether someone has chosen all of an account, to see what else there is. */
+	function isListed(line: string, number: number, chosen: { from: number; to: number }): boolean {
+		const { account } = readLine(line, number);
+		const inside = account && insideOf(account);
+		return inside?.from === chosen.from && inside.to === chosen.to;
+	}
+
+	export function addMissing(): void {
+		if (missing) {
+			add(missing);
+			editor?.focus();
+		}
 	}
 
 	/** Suggest other own accounts in place of the category. */
@@ -196,11 +261,18 @@
 		label="hledger text"
 		bind:value={text}
 		{labels}
-		wrongLine={quiet ? null : (problem?.line ?? null)}
-		paint={(line, number) => paintLine(line, number, id)}
+		wrongLine={isMidway ? null : (problem?.line ?? null)}
+		paint={paintLine}
+		{hidden}
+		{wholeAt}
+		{isListed}
 		indent="    "
 		{suggest}
-		onclosed={() => (wanted = null)}
+		onclosed={() => {
+			wanted = null;
+			isChoosing = false;
+		}}
+		oncursor={(line) => (cursorLine = line)}
 		{onsubmit}
 		bind:this={editor}
 	/>
@@ -209,7 +281,7 @@
 			{#each actions as action (action.id)}
 				<Button
 					data-action={action.id}
-					disabled={problem !== null || isUnanswered}
+					disabled={problem !== null || unanswered !== null}
 					onclick={() => press(action.id)}
 				>
 					{action.name}
@@ -218,10 +290,20 @@
 		</div>
 	{/if}
 	<div role="status">
-		{#if problem && !quiet}
+		{#if unanswered}
 			<div class="ui-editor__problem" data-ui="editor-problem">
-				<p>hledger can't read this yet:</p>
+				<Reason reason={unanswered} />
+				<p>Labels and buttons are off until then. What you typed is still here.</p>
+				<div><Button onclick={retry}>Try again</Button></div>
+			</div>
+		{:else if problem && !quiet && !isMidway}
+			<div class="ui-editor__problem" data-ui="editor-problem">
 				<Reason reason={problem.message} />
+			</div>
+		{:else if missing && isPaused && !isChoosing && !quiet}
+			<div class="ui-editor__problem" data-ui="editor-problem">
+				<p>There's no category {nameOf(missing, names)} in your books yet.</p>
+				<div><Button onclick={addMissing}>Add it as a new category</Button></div>
 			</div>
 		{/if}
 	</div>

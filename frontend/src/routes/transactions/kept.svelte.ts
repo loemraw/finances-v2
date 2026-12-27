@@ -20,6 +20,9 @@ export function keptText(id: string): Kept | undefined {
 	return texts.get(id);
 }
 
+/** The transactions that something is kept for. */
+export const keptIds = (): string[] => [...texts.keys()];
+
 /** Keep what's typed for a transaction, or nothing any more. */
 export function keepText(id: string, kept: Kept | null): void {
 	if (kept) {

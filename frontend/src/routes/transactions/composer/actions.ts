@@ -115,7 +115,10 @@ function addSplit(text: string, parts: Placed[]): Action | null {
 
 /** The amount with the other sign, written in the same way. */
 function turnAround(amount: string): string {
-	return amount.includes('-') ? amount.replace('-', '') : `-${amount.replace('+', '')}`;
+	// The first number, and not a hyphen in the name of an asset, such as in `5 "BRK-B"`.
+	const [, before = '', sign = '', after = ''] =
+		/^((?:"[^"]*"|[^\d"+-])*)([+-]?)(.*)$/s.exec(amount) ?? [];
+	return sign === '-' ? before + after : `-${before}${after}`;
 }
 
 /** What hledger worked out for a part, unless the books write their numbers in another way. */

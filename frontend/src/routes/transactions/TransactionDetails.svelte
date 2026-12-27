@@ -68,6 +68,8 @@
 	let isBehind = $state(false);
 	/** The text that the last save refused, so that it isn't said twice what's wrong with it. */
 	let refused = $state<string | null>(null);
+	/** A category that was typed and isn't in the books. */
+	let missing = $state<string | null>(null);
 	let isConfirming = $state(false);
 	/** What could be the other half of a move, and the text that was there when it was asked for. */
 	let halves = $state.raw<{ text: string; found: Transaction[] } | null>(null);
@@ -271,7 +273,9 @@
 			await onsaved({
 				text: `${title} and ${titleOf(other)} are one move now`,
 				isSaved: true,
-				canUndo: true
+				canUndo: true,
+				// The one it was started from may be gone.
+				...(isDone ? { focus: joined.id } : {})
 			});
 			if (isDone && !isGone) {
 				await onclose();
@@ -280,6 +284,11 @@
 		if (!isGone) {
 			await focusLost(() => section);
 		}
+	}
+
+	function addMissing() {
+		problem = null;
+		composer?.addMissing();
 	}
 
 	function chooseAccount() {
@@ -387,6 +396,7 @@
 					bind:added
 					{names}
 					quiet={problem !== null && text === refused}
+					bind:missing
 					onmove={offerHalves}
 					onsubmit={save}
 					bind:this={composer}
@@ -416,6 +426,9 @@
 				<Notice tone="error">
 					<Reason reason={problem} />
 					{#if isBehind}<p>Saving again keeps what you typed.</p>{/if}
+					{#if missing && text === refused}
+						<div><Button onclick={addMissing}>Add it as a new category</Button></div>
+					{/if}
 				</Notice>
 			{/if}
 			{#if isConfirming}

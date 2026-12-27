@@ -42,6 +42,45 @@ export function accountsIn(text: string): string[] {
 	);
 }
 
+/** The account of a posting without the brackets of a virtual one, which stay. */
+export function insideOf({ from, to, text }: Piece): Piece {
+	const isVirtual = /^[([]/.test(text);
+	const inside = isVirtual ? text.slice(1).replace(/[)\]]$/, '') : text;
+	return isVirtual
+		? { from: from + 1, to: from + 1 + inside.length, text: inside }
+		: { from, to, text };
+}
+
+/** What someone means who double-clicks: a payee, an account, or a number with its sign. */
+export function wholeAt(line: string, number: number, at: number): Piece | null {
+	const { payee, account, amount } = readLine(line, number);
+	const numbers = [...(amount?.text.matchAll(/"[^"]*"|[-+]?\d[\d.,]*/g) ?? [])]
+		.filter(([text]) => !text.startsWith('"'))
+		.map(({ index, 0: text }) => {
+			const from = (amount?.from ?? 0) + index;
+			return { from, to: from + text.length, text };
+		});
+	return (
+		[payee, account && insideOf(account), ...numbers].find(
+			(piece) => piece !== undefined && at >= piece.from && at < piece.to
+		) ?? null
+	);
+}
+
+/** The assets that are written in a text, each once. */
+export function assetsIn(text: string): string[] {
+	const amounts = text
+		.split('\n')
+		.slice(1)
+		.map((line) => readLine(line, 2).amount?.text ?? '');
+	const found = amounts.flatMap((amount) => [
+		...amount.matchAll(/"([^"]+)"|\d\s*([^\s\d"@=;{}*.,+-]+)|([^\s\d"@=;{}*.,+-]+)\s*[-+]?\d/g)
+	]);
+	return [
+		...new Set(found.flatMap(([, quoted, after, before]) => quoted ?? after ?? before ?? []))
+	];
+}
+
 /** An asset as it's written in an amount. */
 export const writeAsset = (symbol: string) =>
 	/^[\p{L}\p{Sc}]+$/u.test(symbol) ? symbol : `"${symbol}"`;

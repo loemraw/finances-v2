@@ -1,6 +1,6 @@
 import type { Suggestion, Suggestions } from '$lib/ui';
 import { nameOf, type Names, type Words } from '../data';
-import { isCategory, readLine, writeAsset, type Piece } from './lines';
+import { insideOf, isCategory, readLine, writeAsset, type Piece } from './lines';
 
 /** What a button asks for. Otherwise it's whatever fits. */
 export type Wanted = 'another account' | 'category';
@@ -13,6 +13,8 @@ export interface Place {
 	at: number;
 	/** Someone wants to see the list, also before they have typed anything. */
 	isAsked: boolean;
+	/** What's chosen, if there is something and it's all in this line. */
+	chosen: { from: number; to: number } | null;
 	wanted: Wanted | null;
 }
 
@@ -21,6 +23,8 @@ interface Known {
 	words: Words;
 	/** The accounts that the text has already. */
 	present: string[];
+	/** The assets that it has. */
+	used: string[];
 	/** Take up a category that isn't in the books. */
 	onnew: (category: string) => void;
 }
@@ -40,7 +44,7 @@ export function suggestFor(place: Place, known: Known): Suggestions | null {
 		return isThere && isIn(payee, place) ? suggestPayee(payee, place, known) : null;
 	}
 	if (amount && at >= amount.from) {
-		return isIn(amount, place) ? suggestAsset(line.slice(amount.from, at), place, known) : null;
+		return isIn(amount, place) ? suggestAsset(amount, place, known) : null;
 	}
 	if (account) {
 		return isIn(account, place) ? suggestAccount(account, place, known) : null;
@@ -55,40 +59,67 @@ const isIn = ({ from, to }: Piece, { line, at }: Place) =>
 
 function suggestPayee(piece: Piece, place: Place, { words }: Known): Suggestions | null {
 	const choices = words.payees.map((name) => ({ name, text: name }));
-	return offer(piece, place, choices, piece.text);
+	const found = offer(piece, place, choices, piece.text);
+	// A new name is as likely as a known one, so Enter keeps what was typed.
+	return found && { ...found, marked: null };
 }
 
-function suggestAsset(typed: string, place: Place, { words }: Known): Suggestions | null {
-	const [, space = '', symbol] =
-		/(?:^|[\s@=])[-+]?\d[\d.,]*(\s*)("?[^\s\d"@=;]*)$/.exec(typed) ?? [];
-	if (symbol === undefined || (!space && !symbol && !place.isAsked)) {
+/** The asset of a number. Without one it isn't an amount, so it's offered as soon as there's one. */
+function suggestAsset(amount: Piece, place: Place, { words, used }: Known): Suggestions | null {
+	const { line, at, isAsked } = place;
+	const [, number = '', space = '', symbol] =
+		/(?:^|[\s@=])([-+]?\d[\d.,]*)(\s*)("?[^\s\d"@=;]*)$/.exec(line.slice(amount.from, at)) ?? [];
+	if (symbol === undefined) {
 		return null;
 	}
-	const { line, at } = place;
-	const [after = ''] = /^[^\s\d"@=;]*"?/.exec(line.slice(at)) ?? [];
+	const rest = line.slice(at, Math.max(at, amount.to));
+	const [after = ''] = (symbol ? /^[^\s\d"@=;]*"?/ : /^\s*"?[^\s\d"@=;]+"?$/).exec(rest) ?? [];
+	const isBefore = !symbol && rest.trim() !== '';
+	// Someone who changes a number that has an asset, or is in the middle of one, isn't asked.
+	if (isBefore ? !(isAsked && after) : !symbol && !space && !isAsked && /[.,]$/.test(number)) {
+		return null;
+	}
 	const from = at - symbol.length;
-	const piece = { from, to: at + after.length, text: line.slice(from, at + after.length) };
-	const choices = words.assets.map(({ symbol: name, name: detail }) => ({
+	const piece = { from, to: at + after.length, text: line.slice(from, at + after.length).trim() };
+	const now = piece.text.replace(/"/g, '');
+	const isWhole = words.assets.some(({ symbol: name }) => name === now);
+	if (isWhole && !isAsked) {
+		return null;
+	}
+	const isUsed = ({ symbol: name }: Words['assets'][number]) => used.includes(name);
+	const sorted = words.assets.toSorted((a, b) => Number(isUsed(b)) - Number(isUsed(a)));
+	const choices = sorted.map(({ symbol: name, name: detail }) => ({
 		name,
 		text: `${space ? '' : ' '}${writeAsset(name)}`,
 		detail: detail ?? undefined
 	}));
 	const found = offer(piece, { ...place, isAsked: true }, choices, piece.text);
-	const isWhole = words.assets.some(({ symbol: name }) => name === piece.text.replace(/"/g, ''));
-	return isWhole && !place.isAsked ? null : found;
+	if (!found || symbol) {
+		return found;
+	}
+	const marked = now ? found.options.findIndex(({ name }) => name === now) : 0;
+	return {
+		...found,
+		marked: marked < 0 ? null : marked,
+		options: found.options.map((option) => ({ ...option, name: `${number} ${option.name}` }))
+	};
 }
 
 function suggestAccount(piece: Piece, place: Place, known: Known): Suggestions | null {
 	const { names, present, onnew } = known;
-	// The brackets of a virtual posting stay.
-	const isVirtual = /^[([]/.test(piece.text);
-	const from = isVirtual ? piece.from + 1 : piece.from;
-	const text = isVirtual ? piece.text.slice(1).replace(/[)\]]$/, '') : piece.text;
-	const inside = { from, to: from + text.length, text };
-	const gap = isVirtual ? undefined : '  ';
-	const { wanted } = place;
+	const { wanted, isAsked, chosen, at } = place;
+	const inside = insideOf(piece);
+	const { from, to, text } = inside;
+	const gap = inside.from > piece.from ? undefined : '  ';
+	const isKnown = names.accounts.has(text) || names.categories.includes(text);
+	const isAll = chosen ? chosen.from === from && chosen.to === to : isKnown && at >= from;
+	/** Someone looks at what else there is, so all of them are shown. */
+	const isLooking = isAsked && !wanted && text !== '' && isAll;
 	const own: Choice[] = [...names.accounts]
-		.filter(([id, { isClosed }]) => !isClosed && !(wanted && present.includes(id)))
+		.filter(
+			([id, { isClosed }]) =>
+				(isLooking && id === text) || (!isClosed && !(wanted && present.includes(id)))
+		)
 		.map(([id, { title, bank }]) => ({ name: title, text: id, detail: id, gap, also: bank ?? '' }));
 	const categories: Choice[] = names.categories.map((id) => ({
 		name: nameOf(id, names),
@@ -102,14 +133,37 @@ function suggestAccount(piece: Piece, place: Place, known: Known): Suggestions |
 			: wanted === 'category'
 				? [...categories, ...own]
 				: [...own, ...categories];
+	if (isLooking) {
+		const marked = choices.findIndex((choice) => choice.text === text);
+		return choices.length > 0
+			? { from, to, options: choices, marked: marked < 0 ? null : marked }
+			: null;
+	}
 	const found = offer(inside, place, choices, text);
-	const typed = queryAt(inside, place);
-	const name = wanted === 'another account' ? null : newCategory(typed, names, !found);
+	// It replaces the whole name, also when someone is in the middle of it.
+	const typed = place.line.slice(from, Math.max(to, at)).trim();
+	const name =
+		wanted === 'another account' || endsInAmount(typed, known)
+			? null
+			: newCategory(typed, names, !found);
 	if (name === null) {
 		return found;
 	}
 	const added = { name: `New category ${name}`, text: name, gap, onpick: () => onnew(name) };
-	return { from, to: inside.to, options: [...(found?.options ?? []), added] };
+	return {
+		from,
+		to: Math.max(to, at),
+		options: [...(found?.options ?? []), added],
+		marked: found?.marked ?? null
+	};
+}
+
+/** With a single space, hledger takes an amount for a part of the name. */
+function endsInAmount(typed: string, { words }: Known): boolean {
+	const [, before = '', after = ''] =
+		/\s[-+]?([^\s\d.,+-]*)[-+]?\d[\d.,]*\s*(\S*)$/.exec(typed) ?? [];
+	const symbol = (before || after).replace(/"/g, '');
+	return words.assets.some((asset) => asset.symbol === symbol) || /^\p{Sc}$/u.test(symbol);
 }
 
 const queryAt = ({ from }: Piece, { line, at }: Place) =>
@@ -132,7 +186,7 @@ function offer(piece: Piece, place: Place, choices: Choice[], now: string): Sugg
 		return null;
 	}
 	const { from, to } = piece;
-	return { from, to: Math.max(to, place.at), options: found };
+	return { from, to: Math.max(to, place.at), options: found, marked: 0 };
 }
 
 /** How well it fits what's typed, the best being 0, or null if it doesn't. */

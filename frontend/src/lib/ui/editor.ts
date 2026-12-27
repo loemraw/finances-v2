@@ -10,7 +10,9 @@ import {
 	autocompletion,
 	closeCompletion,
 	completionStatus,
+	currentCompletions,
 	pickedCompletion,
+	setSelectedCompletion,
 	startCompletion,
 	type Completion,
 	type CompletionSource
@@ -25,14 +27,19 @@ import {
 	undo
 } from '@codemirror/commands';
 import {
+	ChangeSet,
 	EditorSelection,
 	EditorState,
 	Prec,
 	StateEffect,
 	StateField,
+	type ChangeDesc,
+	type ChangeSpec,
 	type Extension,
 	type Range,
-	type Text
+	type Text,
+	type Transaction,
+	type TransactionSpec
 } from '@codemirror/state';
 import {
 	Decoration,
@@ -49,8 +56,21 @@ export interface Span {
 	from: number;
 	to: number;
 	class: string;
-	/** Shown in its place. It stays in the text, and the cursor passes it as one piece. */
-	short?: string;
+}
+
+/** A part of the text that isn't shown. It can go over a line break. */
+export interface HiddenPart {
+	from: number;
+	to: number;
+	/** Nothing comes after it in its line. */
+	isLast: boolean;
+}
+
+export interface Hidden {
+	/** Where it is in a text. */
+	find: (text: string) => HiddenPart | null;
+	/** What it's written like at the end of a line. */
+	attach: (line: string) => string;
 }
 
 /** What is said at the end of a line. It isn't part of the text. */
@@ -78,6 +98,8 @@ export interface Suggestions {
 	from: number;
 	to: number;
 	options: Suggestion[];
+	/** Which of them Enter takes. With null, nothing is taken until someone moves into the list. */
+	marked: number | null;
 }
 
 /** Where someone is typing, or asks for the list. */
@@ -87,6 +109,8 @@ export interface TypingPlace {
 	number: number;
 	at: number;
 	isAsked: boolean;
+	/** What's chosen, if there is something and it's all in this line. */
+	chosen: { from: number; to: number } | null;
 }
 
 export interface Edit {
@@ -101,9 +125,16 @@ export interface EditorOptions {
 	attributes: Record<string, string>;
 	/** The parts of a line to show in their own way. */
 	paint: (line: string, number: number) => Span[];
+	hidden: Hidden;
+	/** All of what is at a place in a line, for someone who double-clicks on it. */
+	wholeAt: (line: string, number: number, at: number) => { from: number; to: number } | null;
+	/** Whether the list opens when just this is chosen. */
+	isListed: (line: string, number: number, chosen: { from: number; to: number }) => boolean;
 	suggest: (place: TypingPlace) => Suggestions | null;
 	/** The list has closed. */
 	onclosed: () => void;
+	/** The line that the cursor is on, from 1, or null if it isn't in the text. */
+	oncursor: (line: number | null) => void;
 	/** What a new line starts with after the first one. After others it's what they start with. */
 	indent: string;
 	onchange: (text: string) => void;
@@ -262,84 +293,236 @@ const marked = StateField.define<DecorationSet>({
 	provide: (field) => EditorView.decorations.from(field)
 });
 
-/** Something shorter in place of a part of the text. */
-class ShortWidget extends WidgetType {
-	constructor(
-		readonly short: string,
-		readonly full: string,
-		readonly className: string
-	) {
-		super();
-	}
-
-	override eq(other: ShortWidget): boolean {
-		return other.short === this.short && other.full === this.full;
-	}
-
-	/** A click on it puts the cursor next to it. */
-	override ignoreEvent(): boolean {
-		return false;
-	}
-
-	override toDOM(): HTMLElement {
-		const element = document.createElement('span');
-		element.className = this.className;
-		element.title = this.full;
-		element.textContent = this.short;
-		return element;
-	}
-}
-
-interface Painted {
-	all: DecorationSet;
-	/** Those that are one piece. */
-	short: DecorationSet;
-}
-
 function painted(paint: EditorOptions['paint']): Extension {
-	const decorate = ({ doc }: EditorState): Painted => {
+	const decorate = ({ doc }: EditorState): DecorationSet => {
 		const all: Range<Decoration>[] = [];
-		const short: Range<Decoration>[] = [];
 		for (let number = 1; number <= doc.lines; number += 1) {
 			const { from, text } = doc.line(number);
 			for (const span of paint(text, number)) {
-				const [start, end] = [from + span.from, from + span.to];
-				if (span.short === undefined) {
-					all.push(Decoration.mark({ class: span.class }).range(start, end));
-				} else {
-					const widget = new ShortWidget(span.short, text.slice(span.from, span.to), span.class);
-					short.push(Decoration.replace({ widget }).range(start, end));
-				}
+				all.push(Decoration.mark({ class: span.class }).range(from + span.from, from + span.to));
 			}
 		}
-		return { all: Decoration.set([...all, ...short], true), short: Decoration.set(short) };
+		return Decoration.set(all, true);
 	};
-	const field = StateField.define<Painted>({
+	return StateField.define<DecorationSet>({
 		create: decorate,
 		update: (shown, { docChanged, state }) => (docChanged ? decorate(state) : shown),
-		provide: (own) => EditorView.decorations.from(own, ({ all }) => all)
+		provide: (own) => EditorView.decorations.from(own)
 	});
+}
+
+/**
+ * A double click chooses all of what it's on. A triple click chooses a line without the break after
+ * it, so that typing over it doesn't take the next line along.
+ */
+function choosingWhole(wholeAt: EditorOptions['wholeAt']): Extension {
+	return [
+		EditorView.domEventHandlers({
+			dblclick: (_, view) => {
+				const { from, to, empty } = view.state.selection.main;
+				const line = view.state.doc.lineAt(from);
+				const whole = wholeAt(line.text, line.number, from - line.from);
+				if (!empty && whole && to <= line.from + whole.to) {
+					view.dispatch({
+						selection: { anchor: line.from + whole.from, head: line.from + whole.to },
+						userEvent: 'select'
+					});
+				}
+			}
+		}),
+		EditorState.transactionFilter.of((transaction) => {
+			const { newDoc: doc, selection } = transaction;
+			if (!selection || !transaction.isUserEvent('select.pointer')) {
+				return transaction;
+			}
+			const { from, to, anchor, head } = selection.main;
+			if (from === to || doc.lineAt(from).from !== from || doc.lineAt(to).from !== to) {
+				return transaction;
+			}
+			const chosen = head < anchor ? { anchor: to - 1, head } : { anchor, head: to - 1 };
+			return [transaction, { selection: chosen }];
+		})
+	];
+}
+
+/** Where the part is that isn't shown, and the text that it is. */
+interface HiddenPlace extends HiddenPart {
+	text: string;
+}
+
+const setHidden = StateEffect.define<HiddenPlace>();
+
+const placeOf = (doc: Text, part: HiddenPart | null): HiddenPlace | null =>
+	part && { ...part, text: doc.sliceString(part.from, part.to) };
+
+/** Where the cursor is when it's at the part, so that nothing is typed on its other side. */
+const besideOf = ({ from, to, isLast }: HiddenPart) => (isLast ? from : to);
+
+/**
+ * A part of the text that's kept, but can't be seen or typed into. It stays at the end of the line
+ * that it's about, whatever is typed there.
+ */
+function hiding({ find, attach }: Hidden): Extension {
+	const field = StateField.define<HiddenPlace | null>({
+		create: ({ doc }) => placeOf(doc, find(doc.toString())),
+		update(hidden, { state, changes, effects, docChanged }) {
+			const given = effects.find((effect) => effect.is(setHidden));
+			if (given) {
+				return given.value;
+			}
+			if (!docChanged) {
+				return hidden;
+			}
+			return move(hidden, changes, state.doc) ?? placeOf(state.doc, find(state.doc.toString()));
+		},
+		provide: (own) => [
+			EditorView.decorations.from(own, (hidden) => decorate(hidden)),
+			EditorView.atomicRanges.of(({ state }) => decorate(state.field(own)))
+		]
+	});
+	const decorate = (hidden: HiddenPlace | null): DecorationSet =>
+		hidden && hidden.from < hidden.to
+			? Decoration.set(Decoration.replace({}).range(hidden.from, hidden.to))
+			: Decoration.none;
+
+	/** Where it is after a change, or null if it isn't all there any more. */
+	function move(hidden: HiddenPlace | null, changes: ChangeDesc, doc: Text): HiddenPlace | null {
+		if (!hidden) {
+			return null;
+		}
+		const [from, to] = [changes.mapPos(hidden.from, 1), changes.mapPos(hidden.to, -1)];
+		return from < to && doc.sliceString(from, to) === hidden.text ? { ...hidden, from, to } : null;
+	}
+
+	/** Deleting what can't be seen deletes what's next to it. */
+	function deleteBeside(hidden: HiddenPlace, transaction: Transaction): TransactionSpec | null {
+		const { startState, changes } = transaction;
+		let isAll = false;
+		changes.iterChanges((from, to, _from, _to, insert) => {
+			isAll = from === hidden.from && to === hidden.to && insert.length === 0;
+		});
+		if (!isAll || !transaction.isUserEvent('delete')) {
+			return null;
+		}
+		const at = hidden.isLast ? hidden.to : hidden.from - 1;
+		return at >= 0 && at < startState.doc.length
+			? { changes: { from: at, to: at + 1 }, userEvent: 'delete' }
+			: {};
+	}
+
+	/** Put it back at the end of its line, if a change took it away or put something behind it. */
+	function putBack(
+		hidden: HiddenPlace,
+		{ startState, changes, newDoc }: Transaction
+	): { changes: ChangeSpec; place: HiddenPlace } | null {
+		const start = startState.doc.lineAt(hidden.from).from;
+		const line = newDoc.lineAt(changes.mapPos(start, 1));
+		const moved = move(hidden, changes, newDoc);
+		const isThere =
+			moved &&
+			(!moved.isLast || (moved.from <= line.to && newDoc.lineAt(moved.to).to === moved.to));
+		const end = startState.doc.lineAt(start).to;
+		// Someone who replaces the whole line, or everything, may have brought another one.
+		let isReplaced = false;
+		changes.iterChanges((from, to, _from, _to, insert) => {
+			const isAround = from <= hidden.from && to >= hidden.to;
+			const isWhole = from <= start && (to > end || to === startState.doc.length);
+			isReplaced ||= isAround && (isWhole || find(insert.toString()) !== null);
+		});
+		if (isThere || isReplaced) {
+			return null;
+		}
+		const isInLine = moved && moved.from >= line.from && moved.to <= line.to;
+		const rest = isInLine
+			? line.text.slice(0, moved.from - line.from) + line.text.slice(moved.to - line.from)
+			: line.text;
+		const text = attach(rest);
+		// What's taken away before it moves it.
+		const isBefore = moved !== null && moved.from < line.to;
+		const from = line.to - (isBefore ? moved.to - moved.from : 0);
+		return {
+			changes: [
+				...(moved ? [{ from: moved.from, to: moved.to }] : []),
+				{ from: line.to, insert: text }
+			],
+			place: { from, to: from + text.length, text, isLast: true }
+		};
+	}
+
+	const keepWhole = EditorState.transactionFilter.of((transaction) => {
+		const hidden = transaction.startState.field(field);
+		if (!hidden || !(transaction.docChanged || transaction.selection)) {
+			return transaction;
+		}
+		const instead = transaction.docChanged ? deleteBeside(hidden, transaction) : null;
+		if (instead) {
+			// Comes by here again, for what this does to it.
+			return transaction.startState.update(instead);
+		}
+		const back = transaction.docChanged ? putBack(hidden, transaction) : null;
+		const place =
+			back?.place ??
+			(transaction.docChanged ? move(hidden, transaction.changes, transaction.newDoc) : hidden);
+		if (!place) {
+			return transaction;
+		}
+		const fix = back && ChangeSet.of(back.changes, transaction.newDoc.length);
+		const mapped = fix ? transaction.newSelection.map(fix) : transaction.newSelection;
+		const selection = EditorSelection.create(
+			mapped.ranges.map(({ anchor, head }) => {
+				const [start, end] = [anchor, head].map((at) =>
+					at >= place.from && at <= place.to ? besideOf(place) : at
+				);
+				return EditorSelection.range(start ?? anchor, end ?? head);
+			}),
+			mapped.mainIndex
+		);
+		if (!fix && selection.eq(transaction.newSelection)) {
+			return transaction;
+		}
+		return [
+			transaction,
+			{
+				...(fix ? { changes: fix, effects: setHidden.of(place) } : {}),
+				selection,
+				sequential: true
+			}
+		];
+	});
+
+	/** The cursor goes on past it, which it wouldn't by itself. */
+	const pass =
+		(isForward: boolean, extend: boolean): Command =>
+		(view) => {
+			const { state } = view;
+			const hidden = state.field(field);
+			const { anchor, head, empty } = state.selection.main;
+			if (!hidden || hidden.isLast !== isForward || head !== besideOf(hidden)) {
+				return false;
+			}
+			const next = isForward ? hidden.to + 1 : hidden.from - 1;
+			if (next < 0 || next > state.doc.length || (!empty && !extend)) {
+				return false;
+			}
+			view.dispatch({
+				selection: { anchor: extend ? anchor : next, head: next },
+				scrollIntoView: true,
+				userEvent: 'select'
+			});
+			return true;
+		};
+	const arrows = ['', 'Ctrl-', 'Alt-'].flatMap((held) => [
+		{ key: `${held}ArrowRight`, run: pass(true, false), shift: pass(true, true) },
+		{ key: `${held}ArrowLeft`, run: pass(false, false), shift: pass(false, true) }
+	]);
+
 	return [
 		field,
-		EditorView.atomicRanges.of(({ state }) => state.field(field).short),
-		// A double click would choose a word inside of such a piece.
-		EditorState.transactionFilter.of((transaction) => {
-			const { selection, docChanged, startState } = transaction;
-			if (!selection || docChanged || selection.main.empty) {
-				return transaction;
-			}
-			let { from, to } = selection.main;
-			startState.field(field).short.between(from, to, (start, end) => {
-				if (start < to && end > from) {
-					[from, to] = [Math.min(from, start), Math.max(to, end)];
-				}
-			});
-			if (from === selection.main.from && to === selection.main.to) {
-				return transaction;
-			}
-			const isBackwards = selection.main.head < selection.main.anchor;
-			const whole = isBackwards ? { anchor: to, head: from } : { anchor: from, head: to };
-			return [transaction, { selection: whole }];
+		keepWhole,
+		Prec.high(keymap.of(arrows)),
+		EditorView.clipboardOutputFilter.of((text, state) => {
+			const hidden = state.field(field);
+			return hidden ? text.replace(hidden.text, '') : text;
 		})
 	];
 }
@@ -383,8 +566,13 @@ function takeBackSearch(view: EditorView, asked: Asked): boolean {
 	return false;
 }
 
+/** An option in CodeMirror's list, and whether it's the one to mark when that opens. */
+interface Option extends Completion {
+	isMarked: boolean;
+}
+
 function suggesting(
-	{ suggest, onclosed }: EditorOptions,
+	{ suggest, isListed, onclosed }: EditorOptions,
 	list: { asked: Asked | null }
 ): Extension {
 	const choose = (
@@ -401,15 +589,23 @@ function suggesting(
 			pick(view, option, from, to, given);
 		}
 	};
+	const placeAt = (state: EditorState, isAsked: boolean): TypingPlace => {
+		const { from: start, to: end, head, empty } = state.selection.main;
+		const { from, to, text, number } = state.doc.lineAt(head);
+		const isInLine = !empty && start >= from && end <= to;
+		const chosen = isInLine ? { from: start - from, to: end - from } : null;
+		return { line: text, number, at: head - from, isAsked, chosen };
+	};
 	const source: CompletionSource = ({ state, pos, explicit }) => {
-		const { from, text, number } = state.doc.lineAt(pos);
-		const found = suggest({ line: text, number, at: pos - from, isAsked: explicit });
+		const { from } = state.doc.lineAt(pos);
+		const found = suggest(placeAt(state, explicit));
 		return (
 			found && {
 				from: from + found.from,
 				to: from + found.to,
 				filter: false,
-				options: found.options.map((given) => ({
+				options: found.options.map((given, index): Option => ({
+					isMarked: index === found.marked,
 					label: given.name,
 					// Read out together with the name, so there's a space between them.
 					detail: given.detail && ` ${given.detail}`,
@@ -418,24 +614,23 @@ function suggesting(
 			}
 		);
 	};
-	/** Take what's chosen, or the first one for someone who is faster than the list. */
-	const accept: Command = (view) => {
+	/** Take what's marked, also for someone who is faster than the list. */
+	const accept = (view: EditorView): 'taken' | 'closed' | 'nothing' => {
 		if (acceptCompletion(view)) {
-			return true;
+			return 'taken';
 		}
 		const { state } = view;
-		const { from, text, number } = state.doc.lineAt(state.selection.main.head);
-		const place = { line: text, number, at: state.selection.main.head - from, isAsked: false };
-		const found = completionStatus(state) === 'pending' ? suggest(place) : null;
-		const [first] = found?.options ?? [];
-		if (!found || !first) {
+		const status = completionStatus(state);
+		const found = status === 'pending' ? suggest(placeAt(state, false)) : null;
+		const marked = found?.options[found.marked ?? -1];
+		if (!found || !marked) {
 			// Otherwise Tab may go into the list, which scrolls, and the list may go away under it.
 			closeCompletion(view);
-			return false;
+			return status === 'active' || found ? 'closed' : 'nothing';
 		}
-		const option = { label: first.name };
-		choose(view, option, from + found.from, from + found.to, first);
-		return true;
+		const { from } = state.doc.lineAt(state.selection.main.head);
+		choose(view, { label: marked.name }, from + found.from, from + found.to, marked);
+		return 'taken';
 	};
 	return [
 		autocompletion({
@@ -443,21 +638,35 @@ function suggesting(
 			icons: false,
 			// It's all there already, so someone who types fast gets what they see.
 			activateOnTypingDelay: 0,
-			interactionDelay: 0
+			interactionDelay: 0,
+			// It depends on what's suggested whether one of them is marked, and which.
+			selectOnOpen: false
 		}),
 		EditorState.phrases.of({ Completions: 'Suggestions' }),
 		// Without an open list, Tab leaves the editor as it leaves any other field.
 		Prec.highest(
 			keymap.of([
-				{ key: 'Enter', run: accept },
-				{ key: 'Tab', run: accept }
+				// What was typed stays, and Enter only closes the list if nothing in it is marked.
+				{ key: 'Enter', run: (view) => accept(view) !== 'nothing' },
+				{ key: 'Tab', run: (view) => accept(view) === 'taken' }
 			])
 		),
 		tooltips({ tooltipSpace: seenPart }),
-		EditorView.updateListener.of(({ state, startState }) => {
+		EditorView.updateListener.of(({ view, state, startState, docChanged, selectionSet }) => {
+			const options = currentCompletions(state);
+			if (options !== currentCompletions(startState)) {
+				const marked = options.findIndex((option) => (option as Option).isMarked);
+				if (marked >= 0) {
+					view.dispatch({ effects: setSelectedCompletion(marked) });
+				}
+			}
 			if (completionStatus(startState) !== null && completionStatus(state) === null) {
 				list.asked = null;
 				onclosed();
+			}
+			const { line, number, chosen } = placeAt(state, false);
+			if (selectionSet && !docChanged && chosen && isListed(line, number, chosen)) {
+				startCompletion(view);
 			}
 		})
 	];
@@ -476,7 +685,7 @@ function seenPart({ dom }: EditorView) {
 }
 
 export function createEditor(options: EditorOptions): Editor {
-	const { parent, attributes, paint, indent, onchange, onlabels, onsubmit } = options;
+	const { parent, attributes, paint, indent, onchange, onlabels, oncursor, onsubmit } = options;
 
 	const list: { asked: Asked | null } = { asked: null };
 
@@ -515,9 +724,13 @@ export function createEditor(options: EditorOptions): Editor {
 					...standardKeymap
 				]),
 				painted(paint),
+				// The one given last goes first.
+				hiding(options.hidden),
+				choosingWhole(options.wholeAt),
 				labels,
 				marked,
-				EditorView.updateListener.of(({ docChanged, state, startState }) => {
+				EditorView.updateListener.of(({ view, docChanged, state, startState }) => {
+					oncursor(view.hasFocus ? state.doc.lineAt(state.selection.main.head).number : null);
 					if (docChanged) {
 						onchange(state.doc.toString());
 					}

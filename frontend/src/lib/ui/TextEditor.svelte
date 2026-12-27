@@ -5,7 +5,15 @@
 
 	interface Props extends Pick<
 		EditorOptions,
-		'paint' | 'indent' | 'suggest' | 'onclosed' | 'onsubmit'
+		| 'paint'
+		| 'hidden'
+		| 'wholeAt'
+		| 'isListed'
+		| 'indent'
+		| 'suggest'
+		| 'onclosed'
+		| 'oncursor'
+		| 'onsubmit'
 	> {
 		label: string;
 		value: string;
@@ -21,9 +29,13 @@
 		labels,
 		wrongLine,
 		paint,
+		hidden,
+		wholeAt,
+		isListed,
 		indent,
 		suggest,
 		onclosed,
+		oncursor,
 		onsubmit
 	}: Props = $props();
 
@@ -57,9 +69,13 @@
 						'aria-describedby': `${id}-labels`
 					},
 					paint,
+					hidden,
+					wholeAt,
+					isListed,
 					indent,
 					suggest,
 					onclosed,
+					oncursor,
 					onlabels: (labels) => {
 						seen = labels;
 					},

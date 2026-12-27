@@ -23,4 +23,13 @@ export { default as TextField } from './TextField.svelte';
 export { default as ThemeToggle } from './ThemeToggle.svelte';
 export { default as Words } from './Words.svelte';
 export { focusFirstInvalid, focusLost, showErrors, startOn } from './focus';
-export type { Edit, Label, Span, Suggestion, Suggestions, TypingPlace } from './editor';
+export type {
+	Edit,
+	Hidden,
+	HiddenPart,
+	Label,
+	Span,
+	Suggestion,
+	Suggestions,
+	TypingPlace
+} from './editor';
