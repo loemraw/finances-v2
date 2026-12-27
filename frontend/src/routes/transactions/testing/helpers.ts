@@ -178,9 +178,9 @@ export const editor = () => screen.getByRole('textbox', { name: 'hledger text' }
 
 /**
  * A text without the transaction's id. It isn't something to edit, so tests don't care whether it's
- * in the editor and hidden, or not there at all.
+ * in the editor and hidden, or not there at all. In a comment, a comma divides it from the rest.
  */
-export const withoutId = (text: string) => text.replace(/ {2}; id:t\d+(?=\n|$)/, '');
+export const withoutId = (text: string) => text.replace(/(?: {2};|,) id:t\d+(?=\n|$)/, '');
 
 /** What is typed there. */
 export const written = () => withoutId(textIn(editor()));
