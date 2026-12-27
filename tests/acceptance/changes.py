@@ -169,11 +169,16 @@ class Journal:
 
     def split(self, accounts: Collection[str], start: str, end: str) -> list[str]:
         """Payees of what had something come from one place and go to another, besides these."""
-        signs = defaultdict(set)
+        found: dict[tuple[str, str], Amounts] = {}
         for part in self.others(accounts, start, end):
-            if effect := self.spent(part):
-                signs[part.entry, part.payee].add(effect > 0)
-        return sorted({payee for (_, payee), both in signs.items() if len(both) == 2})
+            places = found.setdefault((part.entry, part.payee), defaultdict(Decimal))
+            places[part.account] += self.spent(part)
+        both = [
+            payee
+            for (_, payee), places in found.items()
+            if min(places.values()) < 0 < max(places.values())
+        ]
+        return sorted(set(both))
 
     def by_prices(self, accounts: Collection[str], start: str, end: str) -> Amounts:
         """For each asset, what it's worth more than before and than what was paid since."""
