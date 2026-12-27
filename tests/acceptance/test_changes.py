@@ -538,6 +538,20 @@ def test_a_closed_account_that_still_holds_something(app: App, books: Folder) ->
     alone = explained(app, "2024-11-01", "2024-11-30", OLD)
     assert value(alone["change"]) == usd("-85")
 
+    # Once it's empty, it counts for the days when it wasn't.
+    rest = f"""\
+2024-12-02 The rest of it
+    {CHECKING}  175 USD
+    {OLD}
+
+2024-12-02 The shares
+    {BROKERAGE}  2 VTI
+    {OLD}
+"""
+    books.append("transactions/2024.journal", f"\n{rest}")
+    before = explained(app, "2024-11-01", "2024-11-30")
+    assert value(before["start"]) == usd("1860")  # 1000 + 300 + 2 * 280
+
 
 def test_what_cannot_be_asked(app: App, books: Folder) -> None:
     books.fill(accounts=ACCOUNTS, entries=EVERYTHING, prices=PRICES)

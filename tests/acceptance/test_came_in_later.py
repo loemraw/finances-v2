@@ -207,10 +207,10 @@ def test_a_price_that_came_later_and_what_makes_no_difference(kept: App) -> None
     kept.send("PUT", "/api/entries/dinner", body)
     assert later(kept, day(-3)) is None
 
-    # So the one with another category isn't listed next to one that did make a difference.
+    # So neither is listed next to one that did make a difference.
     bought = buy(kept, day(-4), "-12.50")
     found = later(kept, day(-3))
-    assert found and bought in ids(found)
-    assert "dinner" not in ids(found)
+    assert ids(found) == [bought]
+    assert found
     assert (number(found["effect"]), number(found["others"])) == (Decimal("-12.50"), 0)
     undo_last(kept, 3)

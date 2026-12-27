@@ -235,6 +235,7 @@ def explained(
     assert (value(change["start"]), value(change["end"])) == (before, after), where
     difference = (after[0] or NOTHING) - (before[0] or NOTHING)
     assert (optional(change["change"]["value"]) or NOTHING) == difference, where
+    assert sorted(change["change"]["missing"]) == sorted({*before[1], *after[1]}), where
 
     # The promise: money and prices are all of it, to the last digit.
     money, prices = (number(change[part]["total"]) for part in ("money", "prices"))
