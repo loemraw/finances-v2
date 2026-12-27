@@ -12,15 +12,21 @@ import {
 import {
 	addBooks,
 	click,
+	detailsOf,
+	dropDisabledFocus,
+	inBooks,
 	labels,
 	listed,
 	openList,
 	openText,
+	row,
 	WHOLE_FOODS,
 	written
 } from './testing/helpers';
 
 const PAYMENT = 'Card payment, Dec 22';
+/** What the two are called as one. */
+const JOINED = 'Checking → Sapphire, Dec 22';
 const CLOSEST = 'Payment Thank You, Dec 23';
 const FARTHER = 'Refund, Dec 18';
 const QUESTION = 'Join these two into one move?';
@@ -79,9 +85,43 @@ describe('joining two transactions into a move', () => {
 			body: { expected: text, other, other_expected: otherText }
 		});
 		expect(transactions.get(id).kind).toBe('move');
-		expect(listed().filter((who) => who === PAYMENT)).toHaveLength(1);
+		expect(listed().filter((who) => who === JOINED)).toHaveLength(1);
+		expect(listed()).not.toContain(PAYMENT);
 		await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it.each([
+		{ from: PAYMENT, other: CLOSEST },
+		{ from: CLOSEST, other: PAYMENT }
+	])('leaves the focus on the joined move, joined from $from', async ({ from, other }) => {
+		const { id, other: otherId } = await openPayment();
+		// It's between the two in the list, so the move isn't where the other half was.
+		transactions.add(
+			'2026-12-22 * Bakery\n    Expenses:Rent  4.00 USD\n    Assets:Ally Bank:Checking'
+		);
+		if (from !== PAYMENT) {
+			await click(detailsOf(PAYMENT));
+			await openText(from, otherId);
+			await waitFor(() => expect(labels()).not.toEqual({}));
+		}
+		await choose(other);
+		const release = backend.hold('POST', /\/join$/);
+		await click(screen.getByRole('button', { name: 'Join them' }));
+		await waitFor(() => expect(backend.sent).toHaveLength(1));
+		await settle();
+		dropDisabledFocus();
+		release();
+
+		await waitFor(() => expect(listed()).toContain(JOINED));
+		expect(transactions.get(id).kind).toBe('move');
+		await settle();
+		dropDisabledFocus();
+		await settle();
+		// It's in the row of the move, or in its details right below.
+		const at = document.activeElement?.closest('tr, [role="row"]') ?? null;
+		expect(at, `${document.activeElement?.tagName} is in the list`).not.toBeNull();
+		expect([row(JOINED), row(JOINED).nextElementSibling].includes(at)).toBe(true);
 	});
 
 	it('changes nothing for "Keep both"', async () => {
@@ -94,7 +134,7 @@ describe('joining two transactions into a move', () => {
 		await settle();
 		expect(backend.sent).toEqual([]);
 		expect(listed()).toEqual(expect.arrayContaining([PAYMENT, CLOSEST]));
-		expect(transactions.textOf(id)).toBe(before);
+		expect(inBooks(id)).toBe(before);
 		expect(document.body, 'the focus is not lost').not.toHaveFocus();
 	});
 

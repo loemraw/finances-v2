@@ -4,6 +4,8 @@ import { beforeCursor } from '$lib/ui/testing/editor';
 import { backend, press, settle, transactions } from '../accounts/testing/harness';
 import {
 	addBooks,
+	askedAbout,
+	inBooks,
 	click,
 	editor,
 	findSuggestion,
@@ -93,7 +95,7 @@ describe('the buttons that change a text', () => {
 			const before = written();
 			await change(name);
 			expect(backend.sent).toEqual([]);
-			expect(transactions.textOf(id)).toBe(before);
+			expect(inBooks(id)).toBe(before);
 			await undo();
 			expect(written()).toBe(before);
 		}
@@ -122,7 +124,7 @@ describe('the buttons that change a text', () => {
 			['Expenses:Food:Groceries', '42.1'],
 			['Expenses:Household', '20']
 		]);
-		expect(transactions.textOf(id)).toContain('; food');
+		expect(inBooks(id)).toContain('; food');
 	});
 
 	it('split a mortgage payment, and the mortgage takes the rest', async () => {
@@ -214,7 +216,7 @@ describe('the buttons that change a text', () => {
 		expect(written(), 'the lines are other ones now').toBe(before);
 
 		release();
-		await waitFor(() => expect(transactions.asked).toContain(before));
+		await waitFor(() => expect(askedAbout()).toContain(before));
 		await settle();
 		if (written() === before) await change('Add a split');
 		await typeName('Expenses:Household');
@@ -227,7 +229,7 @@ describe('the buttons that change a text', () => {
 			['Expenses:Household', '20']
 		]);
 		for (const comment of ['a line more', 'with the coupon', 'receipt in the drawer']) {
-			expect(transactions.textOf(id)).toContain(comment);
+			expect(inBooks(id)).toContain(comment);
 		}
 	});
 });
