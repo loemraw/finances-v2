@@ -1714,8 +1714,14 @@
 		color: var(--editor-amount-ink);
 	}
 
+	/* A long account name may go on below after any of its colons. */
+	.ui-editor__step::after {
+		content: '\200b';
+	}
+
+	/* Not `nowrap`: in that, Safari types protected spaces, which hledger takes for letters. */
 	.ui-editor__whole {
-		white-space: nowrap;
+		white-space: pre;
 	}
 
 	.ui-editor__comment {
