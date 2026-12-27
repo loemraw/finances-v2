@@ -680,7 +680,14 @@ describe('bringing in', () => {
 		await settle();
 	}
 
-	const FAILURES: { what: string; reason: string; start: () => void; stop: () => void }[] = [
+	const FAILURES: {
+		what: string;
+		reason: string;
+		start: () => void;
+		stop: () => void;
+		/** Any other reason shows at once. */
+		patience?: typeof PATIENCE;
+	}[] = [
 		...(['another sync is running', 'there were too many', 'SimpleFIN is silent'] as const).map(
 			(what) => ({
 				what,
@@ -705,7 +712,8 @@ describe('bringing in', () => {
 			what: "the app can't be reached",
 			reason: "Couldn't reach the app",
 			start: () => (backend.offline = true),
-			stop: () => (backend.offline = false)
+			stop: () => (backend.offline = false),
+			patience: PATIENCE
 		}
 	];
 
@@ -718,7 +726,7 @@ describe('bringing in', () => {
 		failure.start();
 		await bringIn();
 
-		await expectReason(() => bringInForm(TWO_BANKS), failure.reason);
+		await expectReason(() => bringInForm(TWO_BANKS), failure.reason, failure.patience);
 		await settle();
 		expect(entered()).toEqual(before);
 		expect(choices()).toEqual(chosenBefore);

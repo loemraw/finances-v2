@@ -127,7 +127,14 @@ describe('syncing', () => {
 		expect(choices()).toEqual([LEAVE, LEAVE, LEAVE, LEAVE]);
 	});
 
-	const FAILURES: { what: string; reason: string; start: () => void; stop: () => void }[] = [
+	const FAILURES: {
+		what: string;
+		reason: string;
+		start: () => void;
+		stop: () => void;
+		/** Any other reason shows at once. */
+		patience?: typeof PATIENCE;
+	}[] = [
 		...(['another sync is running', 'there were too many', 'SimpleFIN is silent'] as const).map(
 			(what) => ({
 				what,
@@ -140,7 +147,8 @@ describe('syncing', () => {
 			what: "the app can't be reached",
 			reason: "Couldn't reach the app",
 			start: () => (backend.offline = true),
-			stop: () => (backend.offline = false)
+			stop: () => (backend.offline = false),
+			patience: PATIENCE
 		}
 	];
 
@@ -153,7 +161,7 @@ describe('syncing', () => {
 
 		await waitFor(
 			() => expect(alertsIn(section(TWO_BANKS)).map(textOf).join()).toContain(failure.reason),
-			PATIENCE
+			failure.patience
 		);
 		expect(alertsIn(document.body)).toHaveLength(1);
 		for (const { place } of accountPlaces()) expect(alertsIn(place)).toEqual([]);
