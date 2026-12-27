@@ -16,6 +16,7 @@ from itertools import islice
 from ..books import (
     Books,
     Draft,
+    UnreadableError,
     amounts_of,
     any_name,
     exact_name,
@@ -29,7 +30,12 @@ from ..schemas import (
     AmountOut,
     CategoriesOut,
     CategoryOut,
+    PayeeOut,
+    PayeesOut,
     PostingOut,
+    ReadingOut,
+    ReadPartOut,
+    ReadProblemOut,
     Review,
     TransactionKind,
     TransactionOut,
@@ -266,6 +272,14 @@ def read_list(answers: Sequence[str], texts: Mapping[str, str]) -> dict[int, Tra
     return dict(zip(places, _transactions(found, costs, texts), strict=True))
 
 
+def read_days(books: Books, first: date, last: date) -> list[TransactionOut]:
+    """The transactions from one day up to another, in their order in the books."""
+    texts = books.texts()  # first, see `read_transactions`
+    period = f"date:{first}..{last + timedelta(days=1)}"
+    answers = books.outputs(*list_commands(books.names().assets, [period]))
+    return list(read_list(answers, texts).values())
+
+
 def _transactions(
     shown: Sequence[Printed], costs: Iterable[Printed], texts: Mapping[str, str]
 ) -> list[TransactionOut]:
@@ -280,13 +294,13 @@ def _transactions(
         own = [name for name in names if is_owned(name)]
         categories = [name for name in names if not is_owned(name)]
         change = _change(postings)
-        payee, _, note = first["description"].partition("|")
+        payee, note = _payee_and_note(first["description"])
         found.append(
             TransactionOut(
                 id=printed.id,
                 date=first["date"],
-                payee=payee.strip(),
-                note=note.strip() or None,
+                payee=payee,
+                note=note or None,
                 review=printed.review,
                 upcoming=first["date"] > today,
                 kind=_kind(change, own, categories),
@@ -298,6 +312,11 @@ def _transactions(
             )
         )
     return found
+
+
+def _payee_and_note(description: str) -> tuple[str, str]:
+    payee, _, note = description.partition("|")
+    return payee.strip(), note.strip()
 
 
 def _with_costs(rows: Sequence[_Row], costs: Sequence[_Row]) -> Iterator[tuple[_Row, _Row]]:
@@ -366,6 +385,28 @@ def _amount(asset: str, number: str) -> AmountOut:
     return AmountOut(asset=asset, quantity=plain(Decimal(number)))
 
 
+def read_unsaved(books: Books, text: str, entry_id: str | None) -> ReadingOut:
+    """How hledger reads the text of a transaction that someone is still writing."""
+    try:
+        read = books.read_text(text, entry_id)
+    except UnreadableError as exc:
+        problem = ReadProblemOut(message=str(exc), line=exc.line)
+        return ReadingOut(review=None, parts=[], problem=problem)
+    parts = [
+        ReadPartOut(
+            line=posting.line,
+            account=posting.account,
+            amounts=[
+                AmountOut(asset=asset, quantity=plain(number)) for asset, number in posting.amounts
+            ],
+            is_rest=posting.is_rest,
+            is_new=posting.is_new,
+        )
+        for posting in read.postings
+    ]
+    return ReadingOut(review=_REVIEWS.get(read.mark), parts=parts, problem=None)
+
+
 def read_categories(books: Books) -> CategoriesOut:
     [counts] = books.outputs(["balance", _CATEGORIES, "--count", "--flat", "-N", "-O", "csv"])
     used = {row["account"]: int(row["balance"]) for row in table(counts)}
@@ -375,6 +416,17 @@ def read_categories(books: Books) -> CategoriesOut:
             for name in categories_among(books.names().declared_accounts)
         ]
     )
+
+
+def read_payees(books: Books) -> PayeesOut:
+    """Everyone that transactions are with, the most used first."""
+    [listed] = books.outputs(["print", "-O", "csv"])
+    # A transaction has several rows, and all of them say the same.
+    described = {row["txnidx"]: row["description"] for row in table(listed)}
+    used = Counter(_payee_and_note(description)[0] for description in described.values())
+    del used[""]
+    found = sorted(used.items(), key=lambda item: (-item[1], item[0].casefold(), item[0]))
+    return PayeesOut(payees=[PayeeOut(name=name, used=count) for name, count in found])
 
 
 def categories_among(names: Iterable[str]) -> list[str]:

@@ -5,8 +5,7 @@
 	import { idSearch, searchAddress } from '$lib/navigation';
 	import { Button, LoadProblem, Table } from '$lib/ui';
 	import type { Account } from '../accounts/data';
-	import { placeName } from '../budgets/data';
-	import { describeAccounts, type Names } from '../transactions/data';
+	import { describeAccounts, nameAccounts, type Names } from '../transactions/data';
 	import { AFTERWARDS, loadLater, type Later } from './data';
 
 	interface Props {
@@ -29,10 +28,7 @@
 
 	const count = $derived(later?.transactions.length ?? 0);
 	const others = $derived(later && isVisible(later.others, main) ? later.others : null);
-	const names = $derived<Names>({
-		accounts: new Map(accounts.map((account) => [account.id, placeName(account.id, accounts)])),
-		categories: []
-	});
+	const names = $derived<Names>({ accounts: nameAccounts(accounts), categories: [] });
 
 	async function load() {
 		problem = null;

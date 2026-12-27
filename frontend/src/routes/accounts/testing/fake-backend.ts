@@ -488,8 +488,11 @@ export class FakeBackend {
 			this.mistakes.push(`${method} ${path} isn't sent as JSON`);
 		}
 		const write = { method, path, body: this.tidy(body) };
-		// The page asks this again and again by itself, whatever anyone does.
-		const isRead = method === 'GET' || path === '/api/connections/plaid/links/finish';
+		// The page asks the first again and again by itself, and the second only asks how hledger
+		// reads a text.
+		const isRead =
+			method === 'GET' ||
+			['/api/connections/plaid/links/finish', '/api/entries/read'].includes(path);
 		if (isRead) this.reads.push(path);
 		else this.sent.push(write);
 

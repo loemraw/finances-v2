@@ -24,18 +24,23 @@ from ..schemas import (
     DisconnectedOut,
     EntryDeleteIn,
     EntryOut,
+    EntryReadIn,
     EntryUpdateIn,
     FlowOut,
+    HalvesOut,
     HealthOut,
     HistoryOut,
     HoldingUpdateIn,
     HoldingUpdateOut,
+    JoinIn,
     LaterOut,
     LinkIn,
     LinkOut,
     LinksFinishedOut,
     MainAssetIn,
     OwedIn,
+    PayeesOut,
+    ReadingOut,
     RegisterOut,
     ReviewAllIn,
     SyncOut,
@@ -53,6 +58,7 @@ from ..services import (
     changes,
     flow,
     history,
+    joining,
     later,
     overview,
     register,
@@ -168,9 +174,31 @@ def take_apart(books: OpenBooks, entry_id: str) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/transactions/{entry_id}/halves", tags=["transactions"])
+def list_halves(books: OpenBooks, entry_id: str) -> HalvesOut:
+    """What could be its other half, if it's half of a move."""
+    return joining.read_halves(books, entry_id)
+
+
+@router.post("/transactions/{entry_id}/join", tags=["transactions"])
+def join_halves(books: OpenBooks, entry_id: str, body: JoinIn) -> TransactionOut:
+    return joining.join(books, entry_id, body)
+
+
 @router.get("/categories", tags=["transactions"])
 def list_categories(books: OpenBooks) -> CategoriesOut:
     return transactions.read_categories(books)
+
+
+@router.get("/payees", tags=["transactions"])
+def list_payees(books: OpenBooks) -> PayeesOut:
+    return transactions.read_payees(books)
+
+
+@router.post("/entries/read", tags=["entries"])
+def read_unsaved_entry(books: OpenBooks, body: EntryReadIn) -> ReadingOut:
+    """How hledger reads a text that isn't saved. This changes nothing."""
+    return transactions.read_unsaved(books, body.text, body.id)
 
 
 @router.get("/budget", tags=["budget"])
@@ -223,7 +251,13 @@ def get_entry(books: OpenBooks, entry_id: str) -> EntryOut:
 
 @router.put("/entries/{entry_id}", tags=["entries"])
 def replace_entry(books: OpenBooks, entry_id: str, body: EntryUpdateIn) -> EntryOut:
-    return transaction_edits.replace_entry(books, entry_id, expected=body.expected, text=body.text)
+    return transaction_edits.replace_entry(
+        books,
+        entry_id,
+        expected=body.expected,
+        text=body.text,
+        new_categories=body.new_categories or [],
+    )
 
 
 @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["entries"])

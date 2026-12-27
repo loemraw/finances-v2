@@ -179,11 +179,13 @@ def keep_balances(
     accounts: Mapping[str, Identity],
     *,
     refuse: str,
+    because: str = "",
     besides: Collection[str] = (),
 ) -> None:
     """Have hledger confirm that every own account still has what it had.
 
-    `has` is what it said to `balances_commands` before. `refuse` starts the message if it doesn't.
+    `has` is what it said to `balances_commands` before. `refuse` starts the message if it doesn't,
+    and `because` ends it.
     """
     before = [read_quantities(answer) for answer in has]
 
@@ -196,7 +198,7 @@ def keep_balances(
                 )
                 if held != holds and account not in besides:
                     title = accounts[account].title if account in accounts else account
-                    raise DomainValidationError(f"{refuse} the balance of {title}.")
+                    raise DomainValidationError(f"{refuse} the balance of {title}{because}.")
 
     draft.confirm(*balances_commands(assets), judge=judge)
 

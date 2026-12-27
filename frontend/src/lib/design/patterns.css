@@ -563,10 +563,6 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.ui-kv-list__figure {
-		white-space: nowrap;
-	}
-
 	/* =========================================================================
 	 * Fields
 	 * ========================================================================= */
@@ -1280,12 +1276,6 @@
 			align-items: baseline;
 		}
 
-		.ui-kv-list__figure {
-			display: inline-block;
-			min-width: 16ch;
-			text-align: right;
-		}
-
 		.ui-page-back a {
 			min-height: auto;
 			padding-block: 0;
@@ -1933,6 +1923,7 @@
 	/* What was typed and what is in the books, next to each other if there's room. */
 	.ui-compare {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-4);
 	}
 
@@ -1994,6 +1985,208 @@
 		font-size: var(--text-sm);
 		overflow-wrap: normal;
 		white-space: pre;
+	}
+
+	/* The editor (`TextEditor.svelte`). What scrolls is CodeMirror's own element. */
+	.ui-editor .cm-scroller {
+		max-height: var(--editor-max-height);
+		overflow: auto;
+	}
+
+	.ui-editor {
+		min-width: 0;
+		background-color: var(--editor-bg);
+		color: var(--editor-ink);
+		border: var(--border-thin) solid var(--editor-border-color);
+		border-radius: var(--field-radius);
+		font-family: var(--font-mono);
+		font-size: var(--editor-font-size);
+		font-variant-numeric: tabular-nums;
+		line-height: var(--leading-base);
+	}
+
+	/* Its colors would be lost on the fill that other fields get, so this one gets a frame. */
+	.ui-editor:focus-within {
+		border-color: var(--color-ink);
+		outline: var(--border-active) solid var(--color-focus-bg);
+	}
+
+	.ui-editor__text:focus {
+		outline: none;
+	}
+
+	.ui-editor__date {
+		color: var(--editor-date-ink);
+	}
+
+	.ui-editor__mark {
+		color: var(--editor-mark-ink);
+		font-weight: var(--font-weight-bold);
+	}
+
+	.ui-editor__code {
+		color: var(--editor-code-ink);
+	}
+
+	.ui-editor__payee {
+		color: var(--editor-payee-ink);
+		font-weight: var(--font-weight-bold);
+	}
+
+	.ui-editor__note {
+		color: var(--editor-note-ink);
+	}
+
+	.ui-editor__account {
+		color: var(--editor-account-ink);
+	}
+
+	.ui-editor__amount {
+		color: var(--editor-amount-ink);
+	}
+
+	/* A long account name may go on below after any of its colons. */
+	.ui-editor__step::after {
+		content: '\200b';
+	}
+
+	/* Not `nowrap`: in that, Safari types protected spaces, which hledger takes for letters. */
+	.ui-editor__whole {
+		white-space: pre;
+	}
+
+	.ui-editor__comment {
+		color: var(--editor-comment-ink);
+		font-style: italic;
+	}
+
+	.ui-editor__wrong {
+		/* Wavy, because a straight line under this ink is a link. */
+		text-decoration: underline wavy var(--border-thin) var(--editor-wrong-color);
+		text-underline-offset: 0.2em;
+	}
+
+	.ui-editor__label {
+		margin-left: var(--space-5);
+		color: var(--editor-label-ink);
+		font-family: var(--font-sans);
+		font-size: var(--text-sm);
+		user-select: none;
+	}
+
+	.ui-editor__label[data-hidden='true'] {
+		visibility: hidden;
+	}
+
+	/* The room for what's hidden, for as long as something else may come there. */
+	.ui-editor__place::after {
+		content: attr(data-text);
+		visibility: hidden;
+	}
+
+	/* Below its line on a phone, starting where that starts, and further away from the next one. */
+	@media (max-width: 767.98px) {
+		.ui-editor__label {
+			display: grid;
+			grid-template-columns: auto minmax(0, 1fr);
+			margin-left: calc(-1 * var(--editor-hang));
+			padding-bottom: var(--space-3);
+			line-height: var(--leading-tight);
+			text-indent: 0;
+			white-space: normal;
+		}
+
+		.ui-editor__label::before {
+			content: attr(data-indent);
+			font-family: var(--font-mono);
+			font-size: var(--editor-font-size);
+			white-space: pre;
+		}
+
+		/* CodeMirror ends a line with one after a label. Here it would be a line of its own. */
+		.ui-editor__label + br {
+			display: none;
+		}
+	}
+
+	.ui-editor .cm-tooltip-autocomplete li {
+		box-sizing: border-box;
+		height: var(--editor-option-height);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ui-editor .cm-completionDetail {
+		overflow: hidden;
+		color: var(--editor-label-ink);
+		font-size: var(--text-sm);
+		text-overflow: ellipsis;
+	}
+
+	.ui-editor [aria-selected] .cm-completionDetail {
+		color: inherit;
+	}
+
+	.ui-editor__actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+	}
+
+	.ui-choices {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: var(--space-2);
+		padding: 0;
+		list-style: none;
+	}
+
+	/* A sentence, which may take several lines on a phone. */
+	.ui-choices__choice {
+		text-align: left;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
+	/* As high as a finger needs. */
+	@media (max-width: 767.98px) {
+		.ui-editor {
+			--editor-list-entries: 5;
+			--editor-option-height: var(--layout-touch-min);
+		}
+	}
+
+	.ui-kept {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+
+	/* For screen readers only. */
+	.ui-editor__labels {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.ui-editor__problem {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--space-1);
+		padding-left: var(--space-3);
+		border-left: var(--border-active) solid var(--editor-wrong-color);
+		font-size: var(--text-sm);
+	}
+
+	.ui-editor__problem .ui-code {
+		--code-bg: var(--panel-bg);
 	}
 
 	.ui-code:focus-visible {
@@ -2178,6 +2371,13 @@
 		position: sticky;
 		z-index: 2;
 		top: var(--space-2);
+	}
+
+	/* A long text mustn't cover the page, and nothing of it may be out of sight on a phone. */
+	.ui-unsaved .ui-code {
+		white-space: pre-wrap;
+		max-height: 12rem;
+		overflow-y: auto;
 	}
 
 	/* On every page, so it takes little more room than its link. */

@@ -238,7 +238,7 @@ class EntryOut(BaseModel):
     text: str
     file: str
     line: int
-    recognized_move: bool  # a sync made it out of two transactions
+    recognized_move: bool  # it was two transactions at the banks
 
 
 class EntryDeleteIn(_Input):
@@ -457,14 +457,67 @@ class TransactionUpdateIn(_Input):
     review: Review | None = None
 
 
+class HalvesOut(BaseModel):
+    """What could be the other half of a move, the closest first."""
+
+    transactions: list[TransactionOut]
+
+
+class JoinIn(_Input):
+    """The texts of both, as the person saw them."""
+
+    expected: str
+    other: str
+    other_expected: str
+
+
 class ReviewAllIn(_Input):
     q: str
     version: str
 
 
 class EntryUpdateIn(_Input):
+    """`new_categories` are those in the text that aren't in the books yet, to be added to them."""
+
     expected: str
     text: str
+    new_categories: list[Annotated[str, StringConstraints(max_length=240)]] | None = None
+
+
+class EntryReadIn(_Input):
+    """`id` is the transaction that the text is for, if it's in the books already."""
+
+    text: str
+    id: str | None = None
+
+
+class ReadPartOut(BaseModel):
+    """One posting. `line` is where it is in the text, from 1.
+
+    What a sale gained isn't always written, and then hledger adds a part for it. That one has the
+    transaction's own line.
+    """
+
+    line: int
+    account: str
+    amounts: list[AmountOut]
+    is_rest: bool
+    is_new: bool
+
+
+class ReadProblemOut(BaseModel):
+    """hledger's own message. `line` is null if it's about the whole transaction."""
+
+    message: str
+    line: int | None
+
+
+class ReadingOut(BaseModel):
+    """How hledger reads a text that isn't saved yet. With a `problem` there are no parts."""
+
+    review: Review | None
+    parts: list[ReadPartOut]
+    problem: ReadProblemOut | None
 
 
 class CategoryOut(BaseModel):
@@ -476,6 +529,17 @@ class CategoryOut(BaseModel):
 
 class CategoriesOut(BaseModel):
     categories: list[CategoryOut]
+
+
+class PayeeOut(BaseModel):
+    """`used` counts the transactions with it."""
+
+    name: str
+    used: int
+
+
+class PayeesOut(BaseModel):
+    payees: list[PayeeOut]
 
 
 # The budget. Money out is negative, and money in is positive.

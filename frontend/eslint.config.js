@@ -75,6 +75,11 @@ export default ts.config(
 								'Do not import headless UI libraries directly in routes. Extend or wrap primitives in src/lib/ui/ and import from "$lib/ui".'
 						},
 						{
+							group: ['@codemirror/*'],
+							message:
+								'Use TextEditor from "$lib/ui". It loads CodeMirror only once a text is opened.'
+						},
+						{
 							group: ['$lib/design/*.css', '../lib/design/*.css'],
 							message:
 								'Design stylesheets are loaded once in src/routes/+layout.svelte. Use primitives from "$lib/ui" or semantic classes from src/lib/design/patterns.css.'

@@ -192,6 +192,7 @@ class BankJournal:
         """Remember which transaction in the books it is, and the `fingerprint` of that."""
         line = dict(self._lines[sent.number] or {})
         line |= {"entry": entry, "written": written}
+        line.pop("apart", None)
         if apart:
             line["apart"] = True
         self._put(sent.number, line)
@@ -201,14 +202,17 @@ class BankJournal:
             if line and "id" in line and (sent := _sent(number, line)):
                 yield sent
 
-    def halves_of(self, entry_id: str) -> list[Sent]:
-        """The two transactions that a sync made one move of. Nothing if it isn't such a move."""
-        found = [
+    def of_entry(self, entry_id: str) -> list[Sent]:
+        """What became this transaction in the books."""
+        return [
             sent
             for number, line in enumerate(self._lines)
             if line and line.get("entry") == entry_id and (sent := _sent(number, line))
-            if sent.written
         ]
+
+    def halves_of(self, entry_id: str) -> list[Sent]:
+        """The two transactions that were made one move. Nothing if it isn't such a move."""
+        found = [sent for sent in self.of_entry(entry_id) if sent.written]
         return found if len(found) == 2 else []
 
     def _put(self, number: int, line: _Line) -> None:

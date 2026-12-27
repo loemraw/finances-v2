@@ -15,6 +15,8 @@ export interface Outcome {
 	isNewCategory?: boolean;
 	/** The page says how to take it back. */
 	canUndo?: boolean;
+	/** The transaction to go on from, for someone who hasn't gone on to something else. */
+	focus?: string;
 	/** The search that shows what was added. */
 	search?: string;
 }

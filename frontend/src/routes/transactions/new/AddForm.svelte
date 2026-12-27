@@ -2,7 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { navigating } from '$app/state';
 	import { api, unwrap } from '$lib/api/client';
-	import { NUMBER_MESSAGE, parseAmount, today } from '$lib/input';
+	import { NUMBER_MESSAGE, parseAmount } from '$lib/input';
 	import { goOn } from '$lib/moves';
 	import { searchAddress, transactionSearch } from '$lib/navigation';
 	import {
@@ -17,8 +17,10 @@
 	} from '$lib/ui';
 	import type { Account } from '../../accounts/data';
 	import { groupCategories, nameOf, outcomeOf, readFailure, titleOf, type Names } from '../data';
+	import KeptNotice from '../KeptNotice.svelte';
 	import { comeBackWith, refreshAfter, type Outcome } from '../shown';
 	import { tellFailure } from '../unsaved.svelte';
+	import { clearForm, hasTyped, holdForm, form as kept, settleForm } from './form.svelte';
 
 	interface Props {
 		/** What amounts are in. */
@@ -44,23 +46,19 @@
 		{ label: 'Move to', options: accounts }
 	]);
 
-	let date = $state(today());
-	let payee = $state('');
-	let amount = $state('');
-	let account = $state('');
-	let target = $state('');
-	let note = $state('');
 	let errors = $state<Partial<Record<'date' | 'payee' | 'amount' | 'account' | 'target', string>>>(
 		{}
 	);
 	let error = $state<string | null>(null);
 	/** The search for one that may have been added. */
 	let doubtful = $state<string | null>(null);
-	let saving = $state(false);
+	/** It was typed before someone went to another page. */
+	let isRestored = $state(hasTyped());
 	let form: HTMLFormElement | undefined = $state();
 	let isGone = false;
 
-	const isMove = $derived(names.accounts.has(target));
+	const fields = $derived(kept.fields);
+	const isMove = $derived(names.accounts.has(fields.target));
 
 	/** Whether a bank brings in what happens in an account, so that adding it would double it. */
 	function warnAbout(id: string): string | undefined {
@@ -73,16 +71,17 @@
 
 	/** The change in the account, or null if what's typed isn't one. */
 	function readChange(): string | null {
-		const [, sign = '', digits = ''] = /^([-+\u2212]?)\s*(.*)$/.exec(amount.trim()) ?? [];
+		const [, sign = '', digits = ''] = /^([-+\u2212]?)\s*(.*)$/.exec(fields.amount.trim()) ?? [];
 		const size = parseAmount(digits);
 		if (size === null || size === '0') {
 			return null;
 		}
-		const isOut = sign ? sign !== '+' : target.startsWith('Expenses:');
+		const isOut = sign ? sign !== '+' : fields.target.startsWith('Expenses:');
 		return isOut ? `-${size}` : size;
 	}
 
 	function check(change: string | null) {
+		const { date, payee, amount, account, target } = fields;
 		errors = {};
 		if (!date) {
 			errors.date = 'Enter a date';
@@ -109,7 +108,7 @@
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
-		if (saving) {
+		if (kept.isSaving) {
 			return;
 		}
 		const change = readChange();
@@ -118,8 +117,10 @@
 			void focusFirstInvalid(form);
 			return;
 		}
-		saving = true;
+		kept.isSaving = true;
 		error = doubtful = null;
+		const sent = $state.snapshot(fields);
+		const { date, payee, note, account, target } = sent;
 		const search = transactionSearch({ date, payee: payee.trim() });
 		const title = titleOf({ payee: payee.trim(), date });
 		try {
@@ -145,9 +146,10 @@
 				error = reason;
 				doubtful = failure.isUnclear ? search : null;
 			});
-			saving = false;
+			kept.isSaving = false;
 			return;
 		}
+		settleForm(sent);
 		// For someone who has gone to the list already.
 		const outcome: Outcome = { text: `Added ${title}`, isSaved: true, search };
 		void refreshAfter(outcome);
@@ -155,6 +157,20 @@
 		if (!isGone) {
 			await leave(outcome);
 		}
+		kept.isSaving = false;
+	}
+
+	async function cancel() {
+		clearForm();
+		await leave(null);
+	}
+
+	function startOver() {
+		clearForm();
+		errors = {};
+		error = doubtful = null;
+		isRestored = false;
+		form?.querySelector('input')?.focus();
 	}
 
 	async function leave(outcome: Outcome | null) {
@@ -164,7 +180,18 @@
 		await goOn(back);
 	}
 
-	onMount(() => startOn(form?.querySelector('input')));
+	onMount(() => {
+		if (!hasTyped()) {
+			// It may have been another day when the form was last open.
+			clearForm();
+		}
+		startOn(form?.querySelector('input'));
+	});
+
+	$effect(() => {
+		void $state.snapshot(fields);
+		holdForm();
+	});
 
 	onDestroy(() => {
 		isGone = true;
@@ -172,20 +199,23 @@
 </script>
 
 <form class="ui-form" novalidate onsubmit={save} bind:this={form}>
+	{#if isRestored && hasTyped()}
+		<KeptNotice disabled={kept.isSaving} onstartover={startOver} />
+	{/if}
 	<div class="ui-form__row">
-		<TextField label="Date" type="date" bind:value={date} error={errors.date} />
+		<TextField label="Date" type="date" bind:value={kept.fields.date} error={errors.date} />
 		<TextField
 			label="Payee"
 			class="ui-field--grow"
 			maxlength={200}
-			bind:value={payee}
+			bind:value={kept.fields.payee}
 			error={errors.payee}
 		/>
 	</div>
 	<TextField
 		label="Amount"
 		mono
-		bind:value={amount}
+		bind:value={kept.fields.amount}
 		error={errors.amount}
 		hint="In {main}. Just the number: the category says whether it's money out or in. Start with + for a refund."
 	/>
@@ -194,20 +224,20 @@
 			label="Account"
 			class="ui-field--grow"
 			options={[CHOOSE, ...accounts]}
-			bind:value={account}
+			bind:value={kept.fields.account}
 			error={errors.account}
-			hint={warnAbout(account)}
+			hint={warnAbout(fields.account)}
 		/>
 		<SelectField
 			label="Category or account"
 			class="ui-field--grow"
 			options={targets}
-			bind:value={target}
+			bind:value={kept.fields.target}
 			error={errors.target}
-			hint={warnAbout(target) ?? 'Choose another account to move money there.'}
+			hint={warnAbout(fields.target) ?? 'Choose another account to move money there.'}
 		/>
 	</div>
-	<TextField label="Note" qualifier="optional" maxlength={500} bind:value={note} />
+	<TextField label="Note" qualifier="optional" maxlength={500} bind:value={kept.fields.note} />
 	{#if error}
 		<Notice tone="error">
 			<Reason reason={error} />
@@ -221,7 +251,7 @@
 	{/if}
 	<div class="ui-form__actions">
 		<Button type="submit" variant="primary">Add</Button>
-		<Button disabled={saving} onclick={() => leave(null)}>Cancel</Button>
-		<SavingNote {saving} />
+		<Button disabled={kept.isSaving} onclick={cancel}>Cancel</Button>
+		<SavingNote saving={kept.isSaving} />
 	</div>
 </form>

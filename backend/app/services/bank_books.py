@@ -687,12 +687,9 @@ class _Work:
 
     def _write_move(self, move: _Move) -> None:
         left, arrived, day, place = move.left, move.arrived, move.day, move.place
-        names = [half.link.account.name for half in (left, arrived)]
-        if names[0] == names[1]:
-            names = [half.link.account.title for half in (left, arrived)]
         amount, asset = left.sent.amount, left.sent.asset
         text = (
-            f"{day} ! {_described(' → '.join(map(for_a_line, names)))}\n"
+            f"{day} ! {named_move(left.link.account, arrived.link.account)}\n"
             f"    {left.link.id}    {self._draft.amount(amount, asset)}\n"
             f"    {arrived.link.id}"
         )
@@ -982,6 +979,14 @@ def compose(
         f"    {account_id}    {draft.amount(sent.amount, sent.asset)}\n"
         f"    {category}"
     )
+
+
+def named_move(left: Identity, arrived: Identity) -> str:
+    """The description of a move between two accounts."""
+    names = [left.name, arrived.name]
+    if names[0] == names[1]:
+        names = [left.title, arrived.title]
+    return _described(" → ".join(map(for_a_line, names)))
 
 
 def _described(text: str) -> str:

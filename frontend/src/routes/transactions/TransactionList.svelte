@@ -9,6 +9,7 @@
 		groupCategories,
 		HELP_ADDRESS,
 		loadCategories,
+		loadEntry,
 		loadList,
 		loadRows,
 		readFailure,
@@ -16,10 +17,11 @@
 		type ListPage,
 		type Names
 	} from './data';
+	import { keptIds } from './kept.svelte';
 	import SaveOutcome from './SaveOutcome.svelte';
 	import { refreshAfter, show, takeAdded, type Outcome } from './shown';
 	import TransactionRow from './TransactionRow.svelte';
-	import { tellFailure } from './unsaved.svelte';
+	import { tellFailure, tellGone } from './unsaved.svelte';
 
 	interface Props {
 		/** What the page shows first. It refreshes itself after a save. */
@@ -81,6 +83,7 @@
 				stale = null;
 				list = next;
 				categories = nextCategories;
+				void letGo();
 			}
 			done = outcome.isSaved ? outcome : null;
 		} catch {
@@ -89,6 +92,9 @@
 			}
 		}
 		await tick();
+		if (outcome.focus && !isGone && isWithin(focused, id)) {
+			findIn(outcome.focus, '[data-details]')?.focus();
+		}
 		// A button that is only waiting for its save gets the focus back from its row.
 		if (place >= 0 && !(focused?.isConnected && stale === null)) {
 			focusRow(id, place);
@@ -126,6 +132,26 @@
 		return id
 			? body?.querySelector<HTMLElement>(`[data-transaction="${CSS.escape(id)}"] ${selector}`)
 			: null;
+	}
+
+	/** Whether the focus is still in the rows of a transaction, or nowhere because they are gone. */
+	function isWithin(focused: Element | null, id: string | undefined): boolean {
+		const { activeElement, body: page } = document;
+		return id !== undefined && (activeElement === focused || activeElement === page);
+	}
+
+	/** Say so if a transaction is gone that something was typed for. */
+	async function letGo() {
+		const isShown = (id: string) => list.transactions.some((transaction) => transaction.id === id);
+		for (const id of keptIds().filter((kept) => !isShown(kept))) {
+			try {
+				await loadEntry(id);
+			} catch (err) {
+				if (readFailure(err, [404]).isStale) {
+					tellGone(id);
+				}
+			}
+		}
 	}
 
 	async function refreshAgain() {
@@ -210,6 +236,7 @@
 	}
 
 	onMount(() => {
+		void letGo();
 		done = takeAdded();
 		if (done) {
 			void tick().then(focusResult);

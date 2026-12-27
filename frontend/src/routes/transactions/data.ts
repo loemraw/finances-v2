@@ -3,6 +3,7 @@ import {
 	loadBook,
 	loadProblem,
 	withBook,
+	type Asset,
 	type Book,
 	type Failed,
 	type Fetch,
@@ -10,7 +11,7 @@ import {
 } from '$lib/books/book';
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import { parseQuantity } from '$lib/input';
-import type { KeyValueItem, SelectGroup } from '$lib/ui';
+import type { SelectGroup } from '$lib/ui';
 import { unknownName } from '$lib/unknown';
 import { isZero, loadAccounts, type Account } from '../accounts/data';
 import type { Outcome } from './shown';
@@ -18,6 +19,7 @@ import type { Outcome } from './shown';
 export type Transaction = Schemas['TransactionOut'];
 export type Transactions = Schemas['TransactionsOut'];
 export type Entry = Schemas['EntryOut'];
+export type Reading = Schemas['ReadingOut'];
 type Amount = Schemas['AmountOut'];
 
 /** The search for everything to review. */
@@ -29,11 +31,26 @@ export const HELP_ADDRESS = 'https://hledger.org/hledger.html#queries';
 const PAGE = 100;
 const MOST = 1000;
 
-/** What the rows and the pickers need to say what things are called. */
+/** What an own account is called, and what it is. */
+export interface OwnAccount extends Pick<Account, 'name' | 'bank' | 'kind'> {
+	/** Its name, with the bank if another account has the same name. */
+	title: string;
+	isClosed: boolean;
+}
+
+/** What the rows, the pickers and the labels need to say what things are called. */
 export interface Names {
-	/** Of own accounts, by id. */
-	accounts: Map<string, string>;
+	/** By id. */
+	accounts: Map<string, OwnAccount>;
 	categories: string[];
+}
+
+/** What else can be typed in a text. */
+export interface Words {
+	/** The most used first. */
+	payees: string[];
+	/** The main one first. */
+	assets: Pick<Asset, 'symbol' | 'name'>[];
 }
 
 /** What a list was opened from. Each transaction then says which part of it counted there. */
@@ -151,19 +168,73 @@ export function loadNewPage(fetch?: Fetch): Promise<NewPage> {
 }
 
 export async function loadEntry(id: string): Promise<Entry> {
-	return unwrap(api.GET('/api/entries/{entry_id}', { params: { path: { entry_id: id } } }));
+	const entry = await unwrap(
+		api.GET('/api/entries/{entry_id}', { params: { path: { entry_id: id } } })
+	);
+	return withPlainLines(entry);
+}
+
+/** With one kind of line ends, whatever the file has. The backend sees no difference. */
+export const withPlainLines = (entry: Entry): Entry => ({
+	...entry,
+	text: entry.text.replaceAll('\r\n', '\n')
+});
+
+/** From the last time, for the moment until they're loaded again. */
+let knownWords: Words = { payees: [], assets: [] };
+
+export function lastWords(): Words {
+	return knownWords;
+}
+
+export async function loadWords(): Promise<Words> {
+	try {
+		const [{ payees }, { main, assets }] = await Promise.all([
+			unwrap(api.GET('/api/payees')),
+			loadBook()
+		]);
+		knownWords = {
+			payees: payees.map(({ name }) => name),
+			assets: assets.toSorted((a, b) => Number(b.symbol === main) - Number(a.symbol === main))
+		};
+	} catch {
+		// They can still be typed in full.
+	}
+	return knownWords;
+}
+
+/** What could be the other half of a transaction, if that's half of a move. */
+export async function loadHalves(id: string): Promise<Transaction[]> {
+	const { transactions } = await unwrap(
+		api.GET('/api/transactions/{entry_id}/halves', { params: { path: { entry_id: id } } })
+	);
+	return transactions;
+}
+
+/** How hledger reads a text for a transaction, before it's saved. */
+export async function readUnsaved(id: string, text: string, signal: AbortSignal): Promise<Reading> {
+	try {
+		return await unwrap(api.POST('/api/entries/read', { body: { id, text }, signal }));
+	} catch (err) {
+		if (err instanceof ApiError && err.status === 422) {
+			// It isn't a single transaction, so hledger isn't even asked.
+			return { review: null, parts: [], problem: { message: err.message, line: null } };
+		}
+		throw err;
+	}
 }
 
 /** Accounts by their name, with the bank if another one has the same. */
-function nameAccounts(accounts: Account[]): Map<string, string> {
+export function nameAccounts(accounts: Account[]): Names['accounts'] {
 	const seen = new Map<string, number>();
 	for (const { name } of accounts) {
 		seen.set(name.toLowerCase(), (seen.get(name.toLowerCase()) ?? 0) + 1);
 	}
 	return new Map(
-		accounts.map(({ id, name, bank }) => {
+		accounts.map(({ id, name, bank, kind, closed }) => {
 			const isShared = (seen.get(name.toLowerCase()) ?? 0) > 1;
-			return [id, isShared && bank ? `${bank} ${name}` : name];
+			const title = isShared && bank ? `${bank} ${name}` : name;
+			return [id, { name, bank, kind, title, isClosed: closed !== null }];
 		})
 	);
 }
@@ -171,7 +242,7 @@ function nameAccounts(accounts: Account[]): Map<string, string> {
 /** What people call an own account or a category: "Checking", or "Food: Groceries". */
 export function nameOf(id: string, names: Names): string {
 	return (
-		names.accounts.get(id) ??
+		names.accounts.get(id)?.title ??
 		unknownName(id) ??
 		id.replace(/^(?:Income|Expenses|Assets|Liabilities):/, '').replaceAll(':', ': ')
 	);
@@ -195,6 +266,18 @@ export function groupCategories(names: Names): SelectGroup[] {
 /** "Whole Foods, Dec 1", which tells rows apart. */
 export function titleOf({ payee, date }: Pick<Transaction, 'payee' | 'date'>): string {
 	return `${payee || 'No payee'}, ${formatRecentDate(date)}`;
+}
+
+/** What an own account is called on its own, such as "Sapphire at Chase". */
+export function withBank({ name, bank }: Pick<OwnAccount, 'name' | 'bank'>): string {
+	return bank ? `${name} at ${bank}` : name;
+}
+
+/** Such as "Payment Thank You, Dec 23, Sapphire at Chase". */
+export function describeHalf(half: Transaction, names: Names): string {
+	const [id = ''] = half.accounts;
+	const own = names.accounts.get(id);
+	return `${titleOf(half)}, ${own ? withBank(own) : nameOf(id, names)}`;
 }
 
 /** The only category, if that is something to choose. Not for a split, a move or a trade. */
@@ -255,17 +338,7 @@ export function describeChange({ kind, change, postings }: Transaction): string[
 	return change.map(({ quantity, asset }) => formatChange(quantity, asset));
 }
 
-const write = ({ quantity, asset }: Amount) => `${formatQuantity(quantity, asset)} ${asset}`;
-
-/** Every part with its exact amount, and what was paid for it. */
-export function describeParts({ postings }: Transaction, names: Names): KeyValueItem[] {
-	return postings.map(({ account, amount, cost, note }) => ({
-		term: nameOf(account, names),
-		figure: write(amount),
-		value: [cost && `for ${write(cost)}`, note && `(${note})`].filter(Boolean).join(' '),
-		mono: true
-	}));
-}
+export const write = ({ quantity, asset }: Amount) => `${formatQuantity(quantity, asset)} ${asset}`;
 
 export interface Failure {
 	reason: string;
@@ -275,8 +348,9 @@ export interface Failure {
 	isUnclear: boolean;
 }
 
-export function readFailure(err: unknown): Failure {
-	const isStale = err instanceof ApiError && err.status === 409;
+/** `stale` is how the backend says that it changed. */
+export function readFailure(err: unknown, stale = [409]): Failure {
+	const isStale = err instanceof ApiError && stale.includes(err.status);
 	const reason = isStale ? 'This changed since you opened it.' : reasonFor(err);
 	return { reason, isStale, isUnclear: isUnanswered(err) };
 }

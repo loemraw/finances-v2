@@ -41,6 +41,8 @@
 		id: `${id}-control`,
 		class: mono ? 'ui-field__control ui-field__control--mono' : 'ui-field__control',
 		'data-ui': 'field-control',
+		// Neither an amount nor hledger text is something a phone should correct.
+		...(mono && { autocapitalize: 'off' as const, autocorrect: 'off' as const, spellcheck: false }),
 		autocomplete: 'off' as const,
 		'aria-invalid': error ? ('true' as const) : undefined,
 		'aria-describedby': error ? `${id}-error` : hint ? `${id}-hint` : undefined

@@ -9,11 +9,12 @@ from __future__ import annotations
 import copy
 import re
 import uuid
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 
 from ..services.errors import DomainValidationError
+from .refusals import only_one
 
 ACCOUNTS = "accounts.journal"
 
@@ -26,6 +27,7 @@ _BEFORE_COMMENT_RE = re.compile(r"[^\s;]+[^\S\n]*[*!]?[^\S\n]*(?:\([^)\n]*\))?")
 # Its date, and the mark after that.
 _MARK_RE = re.compile(r"([^\s;*!]+)([^\S\n]*)(?:([*!])([^\S\n]?))?")
 _EMPTY_COMMENT_RE = re.compile(r"\s*;\s*?(?=\r?$)")
+OTHER_ID = "The id of a transaction can't be changed."
 _GIVEN_ID_RE = re.compile(r"(?:  ; |, | )id:[0-9a-f]{12}$")
 
 _PRICE_RE = re.compile(r'P\s+(\S+)(?:\s+\d{1,2}:\S+)?\s+(?:"([^"]*)"|([^\s\d.,;+-]+))')
@@ -36,6 +38,8 @@ _QUOTED_RE = re.compile(r'"[^"]*"')
 _DECLARED_RE = re.compile(r"^(account\s+)(\S.*?)(?=\s{2,}|\t|\s*$)")
 # On a posting's line, after a mark such as `!`. A virtual posting has it in brackets.
 _POSTED_RE = re.compile(r"^(\s+(?:[*!]\s*)?)([^\s;].*?)(?=\s{2,}|\t|\s*$)")
+# The same with all that's in front of the name.
+_ACCOUNT_LINE_RE = re.compile(r"\s+(\S.*?)(?=\s{2,}|\t|\s*$)")
 _COMMODITY_RE = re.compile(r'commodity\s+(?:[^";]*"([^"]*)"|([^;]*))')
 
 
@@ -70,7 +74,7 @@ class _Tag:
     end: int
 
 
-def _comment_start(header: str) -> int:
+def comment_start(header: str) -> int:
     before = _ACCOUNT_RE.match(header) or _BEFORE_COMMENT_RE.match(header)
     return header.find(";", before.end() if before else 0)
 
@@ -81,7 +85,7 @@ def _tags(text: str, *, of_postings: bool = False) -> Iterator[_Tag]:
         if number and not of_postings and not line.lstrip().startswith(";"):
             return
         line = line.rstrip("\r")
-        position = (line.find(";") if number else _comment_start(line)) + 1
+        position = (line.find(";") if number else comment_start(line)) + 1
         while position and (colon := line.find(":", position)) >= 0:
             words = line[position:colon]
             if not words or words[-1].isspace():
@@ -112,8 +116,13 @@ def with_id(text: str, entry_id: str) -> str:
         line = lines[tag.line]
         lines[tag.line] = f"{line[: tag.start]}{entry_id}{line[tag.end :]}"
         return "\n".join(lines)
-    lines[0] = _with_comment(lines[0], f"id:{entry_id}")
-    return "\n".join(lines)
+    return with_own_id(text, entry_id)
+
+
+def with_own_id(text: str, entry_id: str) -> str:
+    """The transaction with this id in its first line, before one that a person wrote below it."""
+    header, *rest = text.split("\n")
+    return "\n".join([_with_comment(header, f"id:{entry_id}"), *rest])
 
 
 def tags(text: str) -> dict[str, str]:
@@ -130,29 +139,43 @@ def with_tags(text: str, changes: Mapping[str, str | None]) -> str:
     left = dict(changes)
     for tag in reversed([tag for tag in _tags(text) if tag.name in changes]):
         value = left.pop(tag.name, None)
-        line = lines[tag.line]
-        before, after = line[: tag.start - len(tag.name) - 1], line[tag.end :]
-        if value is not None:
-            lines[tag.line] = f"{before}{tag.name}:{value}{after}"
-            continue
-        if after.startswith(",") and before.rstrip()[-1:] in (";", ","):
-            line = before + after[1:].lstrip(" ")
+        if value is None:
+            _remove(tag, lines)
         else:
-            line = before.rstrip().removesuffix(",") + after
-        lines[tag.line] = line = _EMPTY_COMMENT_RE.sub("", line)
-        if tag.line and not line.strip():
-            del lines[tag.line]
+            line = lines[tag.line]
+            lines[tag.line] = f"{line[: tag.start]}{value}{line[tag.end :]}"
     added = ", ".join(f"{name}:{value}" for name, value in left.items() if value is not None)
     if added:
         lines[0] = _with_comment(lines[0], added)
     return "\n".join(lines)
 
 
+def _without_id(text: str) -> str:
+    """The transaction without its own id. Another one that a person wrote is only a comment."""
+    lines = text.split("\n")
+    own = next((tag for tag in _tags(text) if tag.name == "id" and tag.value), None)
+    if own:
+        _remove(own, lines)
+    return "\n".join(lines)
+
+
+def _remove(tag: _Tag, lines: list[str]) -> None:
+    line = lines[tag.line]
+    before, after = line[: tag.start - len(tag.name) - 1], line[tag.end :]
+    if after.startswith(",") and before.rstrip()[-1:] in (";", ","):
+        line = before + after[1:].lstrip(" ")
+    else:
+        line = before.rstrip().removesuffix(",") + after
+    lines[tag.line] = line = _EMPTY_COMMENT_RE.sub("", line)
+    if tag.line and not line.strip():
+        del lines[tag.line]
+
+
 def _with_comment(line: str, text: str) -> str:
     """The first line of an entry with this at the end of its comment."""
     header = line.rstrip()
     ending = "\r" if line.endswith("\r") else ""
-    start = _comment_start(header)
+    start = comment_start(header)
     separator = "  ; "
     if start >= 0:
         # After a comma, an existing tag keeps its value.
@@ -177,6 +200,68 @@ def posted_accounts(text: str) -> list[str]:
     """The account of each posting, as it's written there, without the brackets of a virtual one."""
     found = map(_POSTED_RE.match, text.split("\n")[1:])
     return [_in_brackets(match[2])[1] for match in found if match]
+
+
+def posting_lines(text: str) -> list[int]:
+    """The line of each posting, from 1."""
+    lines = enumerate(text.split("\n"), 1)
+    return [number for number, line in lines if line[:1].isspace() and _POSTED_RE.match(line)]
+
+
+@dataclass(frozen=True)
+class PostingParts:
+    """`account` includes a mark or brackets, and `amount` all that's said about it."""
+
+    account: str
+    amount: str
+    comments: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Parts:
+    """What a transaction's text consists of besides its mark and its description."""
+
+    date: str
+    code: str
+    comments: tuple[str, ...]  # without the app's id
+    postings: tuple[PostingParts, ...]
+
+
+def parts_of(text: str) -> Parts:
+    header, *lines = _without_id(text).replace("\r\n", "\n").split("\n")
+    start = comment_start(header)
+    before = _BEFORE_COMMENT_RE.match(header)
+    first = before[0] if before else ""
+    comments: list[list[str]] = [[header[start + 1 :]] if start >= 0 else []]
+    postings: list[tuple[str, str]] = []
+    for line in lines:
+        said, has_comment, comment = line.partition(";")
+        if said.strip():
+            account = _ACCOUNT_LINE_RE.match(line)
+            assert account is not None  # it has something in it
+            said, has_comment, comment = line[account.end() :].partition(";")
+            postings.append((account[1], said.strip()))
+            comments.append([])
+        if has_comment:
+            comments[-1].append(comment)
+    said_of = [tuple(filter(None, map(str.strip, some))) for some in comments]
+    return Parts(
+        date=first.split(" ")[0].split("\t")[0],
+        code=first.partition("(")[2].removesuffix(")").strip(),
+        comments=said_of[0],
+        postings=tuple(
+            PostingParts(account, amount, below)
+            for (account, amount), below in zip(postings, said_of[1:], strict=True)
+        ),
+    )
+
+
+def with_comments(text: str, comments: Sequence[Sequence[str]]) -> str:
+    """The transaction with comments below each of its lines."""
+    return "\n".join(
+        "\n".join([line, *(f"    ; {comment}" for comment in below)])
+        for line, below in zip(text.split("\n"), comments, strict=True)
+    )
 
 
 def without_given_id(text: str) -> str:
@@ -480,10 +565,7 @@ def single_transaction(text: str) -> tuple[str, str]:
     while lines and not lines[0].strip():
         lines.pop(0)
     text = "\n".join(lines)
-    blocks = Document(text).blocks
     date = _FULL_DATE_RE.match(text)
-    if len(blocks) != 1 or not date:
-        raise DomainValidationError(
-            "Write exactly one transaction, starting with its full date, such as 2026-01-31."
-        )
+    if len(Document(text).blocks) != 1 or not date:
+        raise DomainValidationError(only_one(lines, has_date=bool(date)))
     return text, date[1]

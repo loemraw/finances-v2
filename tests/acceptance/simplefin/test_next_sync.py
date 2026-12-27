@@ -16,6 +16,7 @@ from .bank import (
     SPENT,
     UNEXPLAINED,
     Bank,
+    Seen,
     account,
     in_order,
     midnight,
@@ -407,3 +408,34 @@ def test_a_bank_that_is_weeks_behind(bank: Bank) -> None:
     ]
     assert bank.books.balance(CHECKING) == {"USD": Decimal(94)}
     assert bank.sync()["added"] == 0
+
+
+def test_a_payee_with_the_name_of_an_account(bank: Bank) -> None:
+    """In someone's own text it would be a mistake. What a bank sends still comes in."""
+    day = bank.day
+    first = moved("1", day(-5), "-10.00", f"Transfer to {CARD}")
+    noted = moved("2", day(-3), "-20.00", "Sam", description=f"{CARD}  -20 USD")
+    bank.reports(account("Checking", "100.00", first), account("Card", "0"))
+    bank.start("Checking", "Card")
+    bank.reports(account("Checking", "80.00", first, noted), account("Card", "0"))
+    assert bank.sync()["added"] == 1
+
+    before = bank.listed()
+    assert [one.text for one in before] == [
+        f"Transfer to {CARD}",
+        f"Sam | {CARD} -20 USD",
+    ]
+    for one in before:
+        entry = bank.entry(one.text)
+        path = f"/api/entries/{entry['id']}"
+        new = entry["text"].replace(SPENT, "Expenses:Gifts").replace(" ! ", " * ")
+        new = new.replace(one.text, f"{one.text}, for Sam")
+        body = {"expected": entry["text"], "text": new}
+        bank.app.send("PUT", path, body | {"new_categories": ["Expenses:Gifts"]})
+    assert bank.sync()["added"] == 0
+
+    assert bank.listed() == [
+        Seen(one.date, "*", f"{one.text}, for Sam", {CHECKING: amount, gifts: -amount})
+        for one in before
+        for gifts, amount in [("Expenses:Gifts", one.changes[CHECKING])]
+    ]

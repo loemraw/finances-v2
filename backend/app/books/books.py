@@ -20,11 +20,13 @@ from ..services.errors import (
 from .accept import Accepted, Workspace, accept
 from .draft import BANK, Draft, find_entry, texts_of
 from .git import Commit
-from .hledger import MAIN, Hledger, Names, parse_report
+from .hledger import MAIN, Hledger, HledgerRefusal, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode, shown_decimals
 from .names import account_name
 from .past import PastBooks
+from .reading import ReadText, UnreadableError, read_text
 from .records import Change, Entry, Snapshot
+from .refusals import Known, explain_elsewhere
 from .rules import Rule, read_rules
 from .state import State
 from .store import Store
@@ -164,6 +166,20 @@ class Books:
             )
         )
 
+    def read_text(self, text: str, entry_id: str | None = None) -> ReadText:
+        """What the transaction in a text would be if it were saved, without saving it.
+
+        `entry_id` is the transaction it's for, if there is one already. Raises `UnreadableError` if
+        hledger refuses it. This doesn't wait for a write that's going
+        on, apart from the moment in which that one replaces the files.
+        """
+        documents, known = self._documents(), self._known()
+        return read_text(text, entry_id, documents=documents, known=known, hledger=self._hledger)
+
+    def _known(self) -> Known:
+        names = self.names()
+        return Known(names.accounts, names.assets)
+
     def at_once[T](self, read: Callable[[], T]) -> T:
         """What `read` gives, all of it about the same state of the books.
 
@@ -279,6 +295,23 @@ class Books:
             with self._store.scratch() as scratch, self._draft(start, scratch, message) as draft:
                 yield draft
                 self._apply(start, draft.finish(), draft.message)
+
+    @contextmanager
+    def plainly(self, text: str | None = None, entry_id: str | None = None) -> Iterator[None]:
+        """Say in a sentence why hledger refuses a change of one transaction, not with its message.
+
+        That one is about the files as they would become, which nobody can look at. `text` is what
+        someone wrote for the transaction `entry_id`, if it's likely about that.
+        """
+        try:
+            yield
+        except HledgerRefusal as exc:
+            if text is not None:
+                try:
+                    self.read_text(text, entry_id)
+                except UnreadableError as unreadable:
+                    raise unreadable from exc
+            raise DomainValidationError(explain_elsewhere(str(exc), self._known())) from exc
 
     def prepare_and_write[T](self, message: str, work: Callable[[Draft], T]) -> T:
         """Like `write`, but others can write as well while `work` changes the draft.

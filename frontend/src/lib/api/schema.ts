@@ -380,6 +380,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/entries/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Unsaved Entry
+         * @description How hledger reads a text that isn't saved. This changes nothing.
+         */
+        post: operations["read_unsaved_entry_api_entries_read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries/{entry_id}": {
         parameters: {
             query?: never;
@@ -467,6 +487,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/payees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Payees */
+        get: operations["list_payees_api_payees_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/transactions": {
         parameters: {
             query?: never;
@@ -530,6 +567,43 @@ export interface paths {
         put?: never;
         /** Take Apart */
         post: operations["take_apart_api_transactions__entry_id__apart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{entry_id}/halves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Halves
+         * @description What could be its other half, if it's half of a move.
+         */
+        get: operations["list_halves_api_transactions__entry_id__halves_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/transactions/{entry_id}/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Join Halves */
+        post: operations["join_halves_api_transactions__entry_id__join_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -886,10 +960,25 @@ export interface components {
             /** Text */
             text: string;
         };
-        /** EntryUpdateIn */
+        /**
+         * EntryReadIn
+         * @description `id` is the transaction that the text is for, if it's in the books already.
+         */
+        EntryReadIn: {
+            /** Id */
+            id?: string | null;
+            /** Text */
+            text: string;
+        };
+        /**
+         * EntryUpdateIn
+         * @description `new_categories` are those in the text that aren't in the books yet, to be added to them.
+         */
         EntryUpdateIn: {
             /** Expected */
             expected: string;
+            /** New Categories */
+            new_categories?: string[] | null;
             /** Text */
             text: string;
         };
@@ -953,6 +1042,14 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * HalvesOut
+         * @description What could be the other half of a move, the closest first.
+         */
+        HalvesOut: {
+            /** Transactions */
+            transactions: components["schemas"]["TransactionOut"][];
+        };
         /** HealthOut */
         HealthOut: {
             /** Hledger */
@@ -1008,6 +1105,18 @@ export interface components {
             account: components["schemas"]["AccountOut"];
             /** Newer */
             newer: boolean;
+        };
+        /**
+         * JoinIn
+         * @description The texts of both, as the person saw them.
+         */
+        JoinIn: {
+            /** Expected */
+            expected: string;
+            /** Other */
+            other: string;
+            /** Other Expected */
+            other_expected: string;
         };
         /**
          * Kind
@@ -1169,6 +1278,21 @@ export interface components {
             /** Id */
             id: string;
         };
+        /**
+         * PayeeOut
+         * @description `used` counts the transactions with it.
+         */
+        PayeeOut: {
+            /** Name */
+            name: string;
+            /** Used */
+            used: number;
+        };
+        /** PayeesOut */
+        PayeesOut: {
+            /** Payees */
+            payees: components["schemas"]["PayeeOut"][];
+        };
         /** PlaidOut */
         PlaidOut: {
             /** Ready */
@@ -1228,6 +1352,45 @@ export interface components {
         };
         /** @enum {string} */
         Provider: "simplefin" | "plaid";
+        /**
+         * ReadPartOut
+         * @description One posting. `line` is where it is in the text, from 1.
+         *
+         *     What a sale gained isn't always written, and then hledger adds a part for it. That one has the
+         *     transaction's own line.
+         */
+        ReadPartOut: {
+            /** Account */
+            account: string;
+            /** Amounts */
+            amounts: components["schemas"]["AmountOut"][];
+            /** Is New */
+            is_new: boolean;
+            /** Is Rest */
+            is_rest: boolean;
+            /** Line */
+            line: number;
+        };
+        /**
+         * ReadProblemOut
+         * @description hledger's own message. `line` is null if it's about the whole transaction.
+         */
+        ReadProblemOut: {
+            /** Line */
+            line: number | null;
+            /** Message */
+            message: string;
+        };
+        /**
+         * ReadingOut
+         * @description How hledger reads a text that isn't saved yet. With a `problem` there are no parts.
+         */
+        ReadingOut: {
+            /** Parts */
+            parts: components["schemas"]["ReadPartOut"][];
+            problem: components["schemas"]["ReadProblemOut"] | null;
+            review: components["schemas"]["Review"] | null;
+        };
         /**
          * ReasonKind
          * @enum {string}
@@ -2179,6 +2342,39 @@ export interface operations {
             };
         };
     };
+    read_unsaved_entry_api_entries_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntryReadIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_entry_api_entries__entry_id__get: {
         parameters: {
             query?: never;
@@ -2392,6 +2588,26 @@ export interface operations {
             };
         };
     };
+    list_payees_api_payees_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayeesOut"];
+                };
+            };
+        };
+    };
     list_transactions_api_transactions_get: {
         parameters: {
             query?: {
@@ -2548,6 +2764,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_halves_api_transactions__entry_id__halves_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HalvesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    join_halves_api_transactions__entry_id__join_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionOut"];
+                };
             };
             /** @description Validation Error */
             422: {

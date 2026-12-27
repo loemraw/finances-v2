@@ -19,7 +19,18 @@ export { default as Reason } from './Reason.svelte';
 export { default as SavingNote } from './SavingNote.svelte';
 export { default as SelectField, type SelectGroup, type SelectOption } from './SelectField.svelte';
 export { default as Table } from './Table.svelte';
+export { default as TextEditor } from './TextEditor.svelte';
 export { default as TextField } from './TextField.svelte';
 export { default as ThemeToggle } from './ThemeToggle.svelte';
 export { default as Words } from './Words.svelte';
 export { focusFirstInvalid, focusLost, showErrors, startOn } from './focus';
+export type {
+	Edit,
+	Hidden,
+	HiddenPart,
+	Label,
+	Span,
+	Suggestion,
+	Suggestions,
+	TypingPlace
+} from './editor';

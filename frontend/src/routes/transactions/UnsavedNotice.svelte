@@ -2,10 +2,10 @@
 	import { tick } from 'svelte';
 	import { Button, Notice } from '$lib/ui';
 	import SaveFailure from './SaveFailure.svelte';
-	import { clearUnsaved, listUnsaved } from './unsaved.svelte';
+	import { dismissUnsaved, listUnsaved } from './unsaved.svelte';
 
 	async function dismiss() {
-		clearUnsaved();
+		dismissUnsaved();
 		await tick();
 		document.querySelector('h1')?.focus();
 	}

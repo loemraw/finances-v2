@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 
-from ..books import Books, Draft, Names, posted_accounts, without_lot
+from ..books import Books, Draft, Names, posted_accounts, refuse_lost, table, without_lot
 from ..money import plain
 from ..schemas import (
     EntryOut,
@@ -31,7 +31,7 @@ from .transactions import (
     version_of,
 )
 
-_MARKS = {Review.TO_REVIEW: "!", Review.REVIEWED: "*", None: ""}
+MARKS = {Review.TO_REVIEW: "!", Review.REVIEWED: "*", None: ""}
 _ROOT_RE = re.compile("^(Income|Expenses):")
 _ANOTHER_WAY = (
     "hledger reads this transaction differently than the app, because of something else in the "
@@ -58,7 +58,7 @@ def add_transaction(books: Books, body: TransactionCreateIn) -> TransactionOut:
             raise DomainValidationError("Choose two different accounts.")
         amount = amount.copy_negate()  # a plain minus would round
 
-    with books.write(f"Add {payee} ({body.date})") as draft:
+    with books.plainly(), books.write(f"Add {payee} ({body.date})") as draft:
         names = draft.names()
         for account in filter(None, (body.account, body.to_account)):
             if not is_owned(account) or account not in names.accounts:
@@ -85,7 +85,7 @@ def add_transaction(books: Books, body: TransactionCreateIn) -> TransactionOut:
                 and (first.asset, first.quantity) == (asset, plain(amount))
             )
 
-        added = _confirm(draft, names.assets, entry_id, is_as_meant)
+        added = confirm_reading(draft, names.assets, entry_id, is_as_meant)
     return added[0]
 
 
@@ -98,9 +98,9 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
     if not has_category and "review" not in given:
         raise DomainValidationError("Say what to change: the category, or the review mark.")
 
-    with books.write("Change a transaction") as draft:
+    with books.plainly(), books.write("Change a transaction") as draft:
         text = draft.unchanged(entry_id, body.expected).text
-        payee = _titled(text)
+        payee = titled(text)
         names = draft.names()
         meant: list[str] | None = None  # its accounts, if one of them changes
         if has_category:
@@ -116,7 +116,7 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
             meant = [category if name == old else without_lot(name) for name in accounts]
             draft.message = f"Put {payee} in {_shown(category)}"
         if "review" in given:
-            draft.set_mark([entry_id], _MARKS[body.review])
+            draft.set_mark([entry_id], MARKS[body.review])
         if not has_category:
             draft.message = {
                 Review.TO_REVIEW: f"Mark {payee} as to review",
@@ -133,17 +133,42 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
             posted = [posting.account for posting in found.postings]
             return meant is None or _in_turn(posted) == _in_turn(meant)
 
-        changed = _confirm(draft, names.assets, entry_id, is_as_meant)
+        changed = confirm_reading(draft, names.assets, entry_id, is_as_meant)
     return changed[0]
 
 
-def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> EntryOut:
-    with books.write("Edit a transaction") as draft:
-        draft.message = f"Edit {_titled(draft.unchanged(entry_id, expected).text)}"
+def replace_entry(
+    books: Books, entry_id: str, *, expected: str, text: str, new_categories: Sequence[str]
+) -> EntryOut:
+    with books.plainly(text, entry_id), books.write("Edit a transaction") as draft:
+        before = draft.unchanged(entry_id, expected).text
+        draft.message = f"Edit {titled(before)}"
+        names = draft.names()
         draft.replace(entry_id, text, expected=expected)
+        refuse_lost(draft.entry(entry_id).text, before, names.accounts)
+        if new_categories:
+            _declare_categories(draft, names, entry_id, new_categories)
         # Read before the save counts, because nothing may fail after that.
         entry = read_entry(draft, entry_id)
     return entry
+
+
+def _declare_categories(
+    draft: Draft, names: Names, entry_id: str, categories: Sequence[str]
+) -> None:
+    """Add the categories that the new text of a transaction brings along."""
+    for category in categories:
+        known = _new_category(names, category)
+        if known != category:
+            raise DomainValidationError(f"There's already a category called {known}.")
+        draft.declare_account(category)
+
+    def judge(answers: list[str]) -> None:
+        used = {without_lot(row["account"].strip("()[]")) for row in table(answers[0])}
+        if unused := [name for name in categories if name not in used]:
+            raise DomainValidationError(f"{unused[0]} isn't in the text, so it can't be added.")
+
+    draft.confirm(transaction_commands(names.assets, entry_id)[0], judge=judge)
 
 
 def review_all(books: Books, *, q: str, version: str, counted: bool) -> None:
@@ -162,7 +187,7 @@ def review_all(books: Books, *, q: str, version: str, counted: bool) -> None:
         ids = {printed.id for printed in found}
         draft.message = f"Mark {len(ids)} transactions as reviewed"
         if len(ids) == 1:
-            draft.message = f"Mark {_titled(draft.entry(next(iter(ids))).text)} as reviewed"
+            draft.message = f"Mark {titled(draft.entry(next(iter(ids))).text)} as reviewed"
         draft.set_mark(ids, "*")
 
         def judge(answers: list[str]) -> None:
@@ -172,7 +197,7 @@ def review_all(books: Books, *, q: str, version: str, counted: bool) -> None:
         draft.confirm(find_command([], [TO_REVIEW]), judge=judge)
 
 
-def _confirm(
+def confirm_reading(
     draft: Draft,
     assets: Sequence[str],
     entry_id: str,
@@ -233,7 +258,7 @@ def _shown(category: str) -> str:
     return category.partition(":")[2].replace(":", ": ")
 
 
-def _titled(text: str) -> str:
+def titled(text: str) -> str:
     """The payee and the day, as the history names a transaction."""
     header = text.split("\n")[0].partition(";")[0]
     found = re.match(r"([^\s=]+)(?:=\S+)?\s*(?:[*!]\s*)?(?:\([^)]*\)\s*)?([^|]*)", header)
