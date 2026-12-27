@@ -97,10 +97,23 @@ export function formatMoment(moment: string): string {
 	return new Date(moment).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-/** "Dec 24, 3:05 PM" this year and "Dec 24, 2025, 3:05 PM" otherwise. */
-export function formatRecentMoment(moment: string): string {
-	const time = new Date(moment).toLocaleTimeString(LOCALE, { timeStyle: 'short' });
-	return `${formatRecentDate(moment)}, ${time}`;
+/** "3:05 PM", in the browser's time zone. */
+export function formatTime(moment: string): string {
+	return new Date(moment).toLocaleTimeString(LOCALE, { timeStyle: 'short' });
+}
+
+/** "today, 3:05 PM", also for tomorrow and yesterday, and otherwise "Dec 20, 3:05 PM". */
+export function formatWhen(moment: string): string {
+	const date = new Date(moment);
+	const day = new Date();
+	day.setDate(day.getDate() + 1);
+	for (const name of ['tomorrow', 'today', 'yesterday']) {
+		if (date.toDateString() === day.toDateString()) {
+			return `${name}, ${formatTime(moment)}`;
+		}
+		day.setDate(day.getDate() - 1);
+	}
+	return `${formatRecentDate(moment)}, ${formatTime(moment)}`;
 }
 
 /** "A", "A and B", or "A, B, and C". */

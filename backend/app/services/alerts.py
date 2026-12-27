@@ -12,10 +12,13 @@ from .connections import Kept, KeptAccount, Needs
 from .overview import identities
 
 _TOO_LONG = timedelta(days=2)
+# One step that helps every bank of the connection.
+_ASKS_FOR_ALL: dict[Needs, str] = {
+    "token": "SimpleFIN needs a new setup token for {banks}.",
+    "renewal": "Your SimpleFIN subscription has ended. Renew it to keep syncing {banks}.",
+}
 _ASKS: dict[Needs, str] = {
     "login": "{bank} needs you to log in again.",
-    "token": "{bank} needs a new setup token from SimpleFIN.",
-    "renewal": "{bank} can't sync because your SimpleFIN subscription has ended. Renew it there.",
     "reconnecting": "{bank} can't sync any more. Disconnect it, and connect it again.",
 }
 
@@ -23,13 +26,21 @@ _ASKS: dict[Needs, str] = {
 def alerts_about(
     connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf
 ) -> Iterator[AlertOut]:
-    """One for each bank of a connection that has accounts in the books, if there's a reason."""
+    """What's wrong with the banks of a connection that have accounts in the books."""
     names = [name for name, tags in tags_of.items() if tags.get("synced", "").startswith(prefix)]
     banks: defaultdict[str, list[KeptAccount]] = defaultdict(list)
     for account in identities(names, tags_of).values():
         said = kept.accounts.get(tags_of[account.id]["synced"].removeprefix(prefix))
         if said and not account.closed:
             banks[said.bank].append(said)
+    general = kept.problem.needs if kept.problem else None
+    if general in _ASKS_FOR_ALL:
+        named = list(banks) or [kept.name]
+        if len(named) > 2:
+            named = [", ".join(named[:-1]) + ",", named[-1]]
+        text = _ASKS_FOR_ALL[general].format(banks=" and ".join(named))
+        yield AlertOut(kind="login", text=text, connection=connection_id)
+        return
     for bank, accounts in (banks or {kept.name: []}).items():
         problems = [kept.problem, *(account.problem for account in accounts)]
         if needs := next((one.needs for one in problems if one and one.needs), None):

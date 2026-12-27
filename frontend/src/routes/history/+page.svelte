@@ -5,13 +5,19 @@
 	import { reload } from '$lib/moves';
 	import { Button, focusLost, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import ChangeItem from './ChangeItem.svelte';
-	import { loadChanges, loadHistoryPage, type Change, type Changes } from './changes';
+	import {
+		loadChanges,
+		loadHistoryPage,
+		type Change,
+		type Changes,
+		type HistoryPage
+	} from './changes';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 
 	/** What the page shows. It refreshes itself after an undo. */
-	let page = $derived(data);
+	let page: HistoryPage = $derived(data);
 	/** The newest changes, and the older ones that were asked for since. */
 	let list = $derived<Changes | null>(page.state === 'ready' ? page.list : null);
 	let undoing = $state<string | null>(null);

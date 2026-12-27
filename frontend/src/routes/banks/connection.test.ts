@@ -61,7 +61,7 @@ describe('a connection', () => {
 		const { books } = addBanks();
 		await openBanks();
 
-		expect(section(TWO_BANKS)).toHaveTextContent('Synced Dec 24, 3:04 PM');
+		expect(section(TWO_BANKS)).toHaveTextContent('Synced today, 3:04 PM');
 		expect(section(VANGUARD)).toHaveTextContent('Not synced yet');
 		const inPlace = (address: string, connection: string) =>
 			amountsIn(textOf(placeOf(linkTo(address, section(connection)))));
@@ -121,7 +121,7 @@ describe('syncing', () => {
 
 		const place = () => placeOf(linkTo(pathTo(books.everyday)));
 		await waitFor(() => expect(amountsIn(textOf(place()))).toEqual(['-99.95']));
-		expect(section(TWO_BANKS)).toHaveTextContent('Synced Dec 24, 9:30 PM');
+		expect(section(TWO_BANKS)).toHaveTextContent('Synced today, 9:30 PM');
 		expect(section(VANGUARD)).toHaveTextContent('Not synced yet');
 		expect(choices()).toEqual([LEAVE, LEAVE, LEAVE, LEAVE]);
 	});
@@ -155,7 +155,7 @@ describe('syncing', () => {
 		);
 		expect(alertsIn(document.body)).toHaveLength(1);
 		for (const { place } of accountPlaces()) expect(alertsIn(place)).toEqual([]);
-		expect(section(TWO_BANKS)).toHaveTextContent('Synced Dec 24, 3:04 PM');
+		expect(section(TWO_BANKS)).toHaveTextContent('Synced today, 3:04 PM');
 		expect(statusText()).toBe('');
 		expect(chosen(picker('Joint'))).toBe(HERE);
 
@@ -345,7 +345,7 @@ describe('a problem', () => {
 		expect(accountPlaces()).toHaveLength(7);
 		// It didn't work, so nothing says that it did.
 		expect(statusText()).toBe('');
-		expect(section(TWO_BANKS)).toHaveTextContent('Synced Dec 24, 3:04 PM');
+		expect(section(TWO_BANKS)).toHaveTextContent('Synced today, 3:04 PM');
 	});
 });
 

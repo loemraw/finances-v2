@@ -5,15 +5,18 @@ import { loadAccounts, type Account, type Kind } from '../accounts/data';
 export type Connection = Schemas['ConnectionOut'];
 export type BankAccount = Schemas['BankAccountOut'];
 export type Problem = Schemas['ProblemOut'];
-export type SyncResult = Schemas['SyncOut'];
 
 /** What something that was done led to. */
 export interface Result {
 	/** The connection it's about, or null if it's about the page. */
 	at: string | null;
 	text: string;
+	/** The part of the text that leads to what's new, at its start. */
+	fresh?: string;
 	failed?: boolean;
 }
+
+export type Said = Pick<Result, 'text' | 'fresh'>;
 
 export interface Banks {
 	connections: Connection[];
@@ -41,37 +44,43 @@ export async function loadBanksPage(fetch?: Fetch): Promise<BanksPage> {
 	}
 }
 
-/** What a sync did, "1 new transaction, 3 balances". Null if the connection says why it didn't. */
-export function describeSync(before: Connection, synced: SyncResult): string | null {
-	if (synced.connection.synced === before.synced) {
+const count = (number: number, what: string) => `${number} ${what}${number === 1 ? '' : 's'}`;
+
+/**
+ * What the last sync did, "1 new transaction, 3 balances", if there was one since `before`. Null
+ * if the connection says why it didn't work.
+ */
+export function describeSync(before: Connection, now: Connection): Said | null {
+	const last = now.last_sync;
+	if (!last || now.synced === before.synced) {
 		return null;
 	}
-	const { added, moves, balances } = synced;
-	const parts = [
-		[added, 'new transaction'],
-		[moves, 'move'],
-		[balances, 'balance']
-	] as const;
-	const text = parts
-		.filter(([count]) => count > 0)
-		.map(([count, what]) => `${count} ${what}${count === 1 ? '' : 's'}`)
-		.join(', ');
-	return text || 'Nothing new';
+	const parts: [number, string][] = [
+		[last.added, 'new transaction'],
+		[last.moves, 'move'],
+		[last.balances, 'balance']
+	];
+	const found = parts.filter(([number]) => number > 0).map((part) => count(...part));
+	const text = found.join(', ') || 'Nothing new';
+	return {
+		text:
+			last.left_out > 0 ? `${text}. ${count(last.left_out, 'account')} couldn't be updated.` : text,
+		...(last.added > 0 ? { fresh: found[0] } : {})
+	};
 }
 
 /** The same for a sync that was to bring accounts in. Those that didn't come in say why. */
 export function describeBringingIn(
 	before: Connection,
-	synced: SyncResult,
+	{ added, moves, balances, connection }: Schemas['SyncOut'],
 	{ accounts }: Schemas['BankAccountsIn']
-): string | null {
-	const { added, moves, balances, connection } = synced;
+): Said | null {
 	const isIn = connection.accounts.some(
 		(at) => at.account !== null && accounts.some(({ id }) => id === at.id)
 	);
 	return isIn || added + moves + balances > 0
-		? describeSync(before, synced)
-		: 'Nothing was brought in.';
+		? describeSync(before, connection)
+		: { text: 'Nothing was brought in.' };
 }
 
 /** What came of someone's visit to Plaid's page. */

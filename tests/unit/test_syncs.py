@@ -312,13 +312,13 @@ def test_what_only_the_person_can_do_shows_at_once(
     bank: Bank, start: Start, status: str, says: str
 ) -> None:
     with start() as app:
-        path = f"/api/connections/{bank.connect(app, 'Checking')}/sync"
+        path = f"/api/connections/{bank.connect(app, 'Checking', 'Brokerage')}/sync"
         for mode in (status, "500"):  # a failure after that doesn't hide it
             bank.fail(mode)
             app.post(path)
             [(kind, text)] = alerts(app)
             assert kind == "login"
-            assert text.startswith("River Bank ")
+            assert "River Bank and Summit Investments" in text  # one step helps both
             assert says in text
             assert connections(app)[0]["problem"]["needs_token"] is (status == "403")
         bank.fail(None)

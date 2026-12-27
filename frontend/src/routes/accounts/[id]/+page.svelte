@@ -11,7 +11,7 @@
 
 	let { data }: PageProps = $props();
 
-	let shown = $derived(data);
+	let shown: AccountPage = $derived(data);
 	const asked = $derived(page.url.searchParams.get('holding'));
 
 	/** A refresh after a save found that the account can't be shown any more. */

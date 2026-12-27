@@ -62,6 +62,15 @@
 
 	const isMove = $derived(names.accounts.has(target));
 
+	/** Whether a bank brings in what happens in an account, so that adding it would double it. */
+	function warnAbout(id: string): string | undefined {
+		const chosen = active.find((one) => one.id === id);
+		const isSynced = chosen?.everyday && (chosen.bank_says ?? chosen.bank_problem);
+		return isSynced
+			? `${chosen.bank ?? 'Its bank'} brings in this account's transactions by itself.`
+			: undefined;
+	}
+
 	/** The change in the account, or null if what's typed isn't one. */
 	function readChange(): string | null {
 		const [, sign = '', digits = ''] = /^([-+\u2212]?)\s*(.*)$/.exec(amount.trim()) ?? [];
@@ -187,6 +196,7 @@
 			options={[CHOOSE, ...accounts]}
 			bind:value={account}
 			error={errors.account}
+			hint={warnAbout(account)}
 		/>
 		<SelectField
 			label="Category or account"
@@ -194,7 +204,7 @@
 			options={targets}
 			bind:value={target}
 			error={errors.target}
-			hint="Choose another account to move money there."
+			hint={warnAbout(target) ?? 'Choose another account to move money there.'}
 		/>
 	</div>
 	<TextField label="Note" qualifier="optional" maxlength={500} bind:value={note} />

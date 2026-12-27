@@ -159,7 +159,9 @@ export const STALE = 'This changed since you opened it.';
 export class Refusal extends Error {
 	constructor(
 		readonly status: number,
-		readonly detail: string
+		readonly detail: string,
+		/** What else the answer has. */
+		readonly more: object = {}
 	) {
 		super(detail);
 	}
@@ -549,7 +551,7 @@ export class FakeBackend {
 			}
 		} catch (refusal) {
 			if (!(refusal instanceof Refusal)) throw refusal;
-			return { status: refusal.status, body: { detail: refusal.detail } };
+			return { status: refusal.status, body: { detail: refusal.detail, ...refusal.more } };
 		}
 		this.mistakes.push(`${method} ${path}`);
 		return { status: 404, body: { detail: 'Not Found' } };
