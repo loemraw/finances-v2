@@ -41,8 +41,9 @@ def of_savings(banks: Banks) -> list[Decimal]:
 def share_savings_later(banks: Banks) -> dict[str, str]:
     """Someone chooses it at the bank just now, which lists it at once, without its history.
 
-    Nothing can be chosen in the sandbox without a browser, so it's hidden at first. The answer has
-    the ids of its transactions by their text.
+    Nothing can be chosen in the sandbox without a browser, so it's hidden at first. It comes with an
+    id that the app hasn't seen, or else it would be one that was shared before. The answer has the
+    ids of its transactions by their text.
     """
     connection = banks.at(PLATYPUS)
     [savings] = [a["id"] for a in connection["accounts"] if a["name"] == "Savings"]
@@ -58,6 +59,7 @@ def share_savings_later(banks: Banks) -> dict[str, str]:
     banks.open_page(connection["id"])
     banks.plaid.tell("transactions", leave_out=list(ids.values()))
     banks.plaid.tell("hide", accounts=[])
+    banks.plaid.tell("ids", **{savings: "NeverSeenBefore"})
     # Plaid's page says that it worked, and asks for a phone number. Many close it there.
     banks.plaid.person("finish", until="connected")
     answer = banks.finish()
@@ -275,7 +277,7 @@ def test_already_here_while_it_waits(banks: Banks) -> None:
 
 
 def test_undoing_a_sync_from_before_connecting_again(new_app: Banks) -> None:
-    """What was undone comes back, although the new connection never brought it in."""
+    """It waits for the newer ones as always, and what was undone comes back."""
     banks = new_app
     checking = account(
         *("Checking", "depository", 71.5),
@@ -304,9 +306,14 @@ def test_undoing_a_sync_from_before_connecting_again(new_app: Banks) -> None:
     assert banks.sync_at(PLATYPUS)["added"] == 0
     assert banks.listed() == everything
 
+    before = banks.books.files()
+    path = f"/api/history/{synced}/undo"
+    assert banks.app.refused("POST", path, {}, status=409)
+    assert banks.books.files() == before
+    banks.app.undo(banks.app.changes()[0]["id"])  # connecting again
     banks.app.undo(synced)
     assert len(banks.listed()) == len(everything) - 1
-    assert banks.sync_at(PLATYPUS)["added"] == 1
+    assert banks.bring_in(PLATYPUS, {"Checking": CHECKING})["added"] == 1
     assert banks.listed() == everything
     assert banks.books.balance(CHECKING) == {"USD": Decimal("71.5")}
     assert banks.sync_at(PLATYPUS)["added"] == 0
