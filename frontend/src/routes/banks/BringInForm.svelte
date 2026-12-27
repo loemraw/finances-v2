@@ -54,9 +54,10 @@
 		});
 	});
 
+	const lastSync = $derived(connection.last_sync?.at);
 	$effect(() => {
 		// The answer may have failed to arrive, and what came of it shows after all.
-		if (connection.last_sync?.at) {
+		if (lastSync) {
 			error = null;
 		}
 	});

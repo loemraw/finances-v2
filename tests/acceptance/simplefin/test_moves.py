@@ -269,3 +269,30 @@ def test_what_was_taken_apart_stays_apart(bank: Bank, amount: str) -> None:
     other = SPENT if amount.startswith("-") else EARNED
     assert (answer["added"], answer["moves"]) == (1, 0)
     assert bank.listed() == [*apart, seen(day(-2), "New", amount, SAVINGS, other)]
+
+
+def test_between_two_connections(bank: Bank) -> None:
+    day = bank.day
+    sent = moved("1", day(-3), "-50.00", "To savings")
+    arrived = moved("1", day(-2), "50.00", "Deposit")
+    bank.reports(
+        account("Checking", "450.00", sent), account("Savings", "150.00", arrived)
+    )
+    answers = []
+    for name in ("Checking", "Savings"):
+        connection = bank.connect()
+        [at] = [a for a in connection["accounts"] if a["name"] == name]
+        new = {"name": name, "bank": at["bank"], "kind": name.lower()}
+        body = {"since": day(-30), "accounts": [{"id": at["id"], "new": new}]}
+        path = f"/api/connections/{connection['id']}"
+        answers.append(bank.app.send("POST", f"{path}/accounts", body))
+        assert bank.app.send("POST", f"{path}/sync", {})["added"] == 0
+
+    assert [(a["added"], a["moves"]) for a in answers] == [(1, 0), (0, 1)]
+    [move] = bank.listed()
+    assert (move.date, move.changes) == (
+        day(-3),
+        {CHECKING: Decimal(-50), SAVINGS: Decimal(50)},
+    )
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(450)}
+    assert bank.books.balance(SAVINGS) == {"USD": Decimal(150)}

@@ -277,9 +277,11 @@
 				clear();
 				await finish(next, (shown) => arrived.reduce(put, shown));
 			} else if (found.gave_up) {
-				clear();
-				results = [...results, { at: null, text: 'Nothing was connected.' }];
-				await focusOnResult(null);
+				const at = found.gave_up_on ?? null;
+				clear(at ?? undefined);
+				const text = at === null ? 'Nothing was connected.' : 'Nothing was changed.';
+				results = [...results, { at, text }];
+				await focusOnResult(at);
 			}
 		} catch (err) {
 			waitingError = waiting ? reasonFor(err) : null;

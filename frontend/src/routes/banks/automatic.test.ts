@@ -155,7 +155,7 @@ describe('a sync', () => {
 				await waitFor(() => expect(statusText()).toBe('5 new transactions'), { timeout: 5000 });
 			}
 			expect(alertTexts().join()).toMatch(runs ? /^$/ : /reach the app/);
-			expect(button('Sync')).toBeEnabled();
+			await waitFor(() => expect(button('Sync')).toBeEnabled());
 		},
 		10_000
 	);

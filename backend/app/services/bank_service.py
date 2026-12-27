@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Set
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from ..schemas import Provider
@@ -31,7 +31,9 @@ class Asked:
     starts: Mapping[str, date]
     # Those that are only coming in now. What's missing for them is worth waiting for.
     new: Set[str]
-    # Up to which day each of those has everything.
+    # When someone began to share an account, if its history may still be on its way since then.
+    shared: Mapping[str, datetime]
+    # Up to which day each of those in `starts` has everything.
     reached: Mapping[str, date]
     # Accounts that should be in the answer, and those for which older ones are hardly needed.
     known: Set[str]

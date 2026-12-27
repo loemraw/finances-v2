@@ -374,6 +374,21 @@ describe('waiting for the history', () => {
 		expect(within(section('Citi')).getByRole('button', { name: 'Bring in' })).toBeEnabled();
 	});
 
+	it('says why it was refused until something else is known', async () => {
+		const { connection } = await fillIn();
+		banks.syncByItself(connection);
+		show(true);
+		await settle();
+		backend.failNext('POST', /\/accounts$/, 'That name is taken.', 409);
+		await bringIn('Citi');
+		const said = () => alertsIn(section('Citi')).map(textOf);
+		await waitFor(() => expect(said()).toEqual(['That name is taken.']));
+
+		show(true); // looks again
+		await settle();
+		expect(said()).toEqual(['That name is taken.']);
+	});
+
 	it('takes nobody back who has left meanwhile', async () => {
 		const { release } = await start();
 		await open('/accounts');

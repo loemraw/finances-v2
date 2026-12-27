@@ -79,6 +79,24 @@ def test_an_address_in_the_settings_may_write(app: App, books: Folder) -> None:
         assert response.is_success, f"{method} {path}: {response.text}"
 
 
+def test_behind_a_proxy_that_changes_the_host(app: App, books: Folder) -> None:
+    """The app sees its own host, and the page has another. The browser tells whether they match."""
+    writes = one_write_of_each_kind(app, books)
+    page = {"Origin": "https://books.example"}
+
+    for method, path, body, params in writes:
+        for site in ("cross-site", "same-site", "none", ""):
+            headers = page | {"Sec-Fetch-Site": site}
+            app.refused(method, path, body, status=403, headers=headers, **params)
+
+    for method, path, body, params in writes:
+        headers = page | {"Sec-Fetch-Site": "same-origin"}
+        response = app.client.request(
+            method, path, json=body, params=params, headers=headers
+        )
+        assert response.is_success, f"{method} {path}: {response.text}"
+
+
 def test_only_json_is_accepted(app: App, books: Folder) -> None:
     """A form on another site can send these without the browser asking first."""
     for method, path, body, params in one_write_of_each_kind(app, books):

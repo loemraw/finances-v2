@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     plaid_secret_file: Path | None = None
     # How long bringing accounts in waits for a bank that's still sending its history.
     plaid_history_wait_seconds: float = 120
+    # An account that's shared later has all of its history, even if it's short, once Plaid has got
+    # nothing new for so long.
+    plaid_history_quiet_seconds: float = 600
 
     # When every connection syncs by itself, in the server's time zone. Never if it's empty.
     sync_times: str = "06:30,18:30"
