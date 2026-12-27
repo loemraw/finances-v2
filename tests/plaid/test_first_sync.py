@@ -19,35 +19,22 @@ from .banks import (
     PLATYPUS,
     SAVINGS,
     STILL_COMING,
+    WAIT,
     Banks,
     account,
     in_order,
+    is_out,
     left,
     new,
+    opening,
 )
 
-OPENING = "Equity:Opening balances"
 HOLDINGS = "/investments/holdings/get"
-WAIT = "PLAID_HISTORY_WAIT_SECONDS"
 
 
 def day_before(banks: Banks) -> str:
     """The one before the first that most of these bring in."""
     return banks.day(-31)
-
-
-def opening(banks: Banks, account_id: str) -> tuple[str, Decimal]:
-    entries = banks.books.entries(f"acct:^{OPENING}$", "date:2000-")
-    [found] = [
-        (entry["tdate"], posting)
-        for entry in entries
-        for posting in entry["tpostings"]
-        if posting["paccount"] == account_id
-    ]
-    [amount] = found[1]["pamount"]
-    quantity = amount["aquantity"]
-    exact = Decimal(quantity["decimalMantissa"]).scaleb(-quantity["decimalPlaces"])
-    return found[0], exact
 
 
 def test_every_kind_of_account(banks: Banks) -> None:
@@ -127,16 +114,6 @@ def test_every_kind_of_account(banks: Banks) -> None:
     banks.plaid.works()
     assert banks.sync_at(PLATYPUS)["added"] == 1
     assert banks.sync_at(PLATYPUS)["added"] == 0
-
-
-def is_out(banks: Banks, *names: str) -> None:
-    """Nothing about these accounts is in the books or in their history."""
-    left_out = {a["name"]: a for a in banks.at(PLATYPUS)["accounts"]}
-    written = "\n".join([*banks.books.files().values(), banks.books.saved_changes()])
-    for name in names:
-        assert left_out[name]["account"] is None
-        assert left_out[name]["id"] not in written
-        assert f"{PLATYPUS}:{name}" not in written
 
 
 @pytest.mark.parametrize("banks", [{WAIT: "1"}], indirect=True, ids=[""])

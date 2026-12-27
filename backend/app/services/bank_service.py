@@ -10,7 +10,7 @@ from typing import Protocol
 from ..schemas import Provider
 from .bank_answers import Answer
 from .bank_books import Source
-from .connections import Problem
+from .connections import Problem, Shared
 from .errors import DomainError
 
 
@@ -31,7 +31,9 @@ class Asked:
     starts: Mapping[str, date]
     # Those that are only coming in now. What's missing for them is worth waiting for.
     new: Set[str]
-    # Up to which day each of those has everything.
+    # How those came that were shared later, if their history may still be on its way.
+    shared: Mapping[str, Shared]
+    # Up to which day each of those in `starts` has everything.
     reached: Mapping[str, date]
     # Accounts that should be in the answer, and those for which older ones are hardly needed.
     known: Set[str]

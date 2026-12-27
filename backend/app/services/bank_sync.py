@@ -36,7 +36,7 @@ from .bank_books import (
     try_out,
 )
 from .bank_service import Asked, BankService, BankTroubleError
-from .bank_shown import TagsOf, remember, shown
+from .bank_shown import TagsOf, how_shared, remember, shown
 from .connections import Connection, Connections, Kept, Links, OpenLink, Problem
 from .errors import (
     ConflictError,
@@ -136,6 +136,7 @@ class Banks:
         tags_of = books.accounts()
         connections: list[ConnectionOut] = []
         gave_up = False
+        gave_up_on: str | None = None
         failure: DomainError | None = None
         with self._links.in_use:
             for link in self._links.open():
@@ -146,11 +147,14 @@ class Banks:
                     failure = exc  # the other ones may lead to something
                     continue
                 connections += done
-                gave_up = gave_up or was_given_up
+                if was_given_up:
+                    gave_up, gave_up_on = True, link.connection
             waiting = self._is_waiting()
         if failure and not connections and not gave_up:
             raise failure
-        return LinksFinishedOut(connections=connections, gave_up=gave_up, waiting=waiting)
+        return LinksFinishedOut(
+            connections=connections, gave_up=gave_up, gave_up_on=gave_up_on, waiting=waiting
+        )
 
     def _is_waiting(self) -> bool:
         return any(link.is_waiting for link in self._links.open())
@@ -192,17 +196,18 @@ class Banks:
         try:
             visits = self._plaid.visits(link.token)
             with self._connections.using(link.connection) as connection:
-                problem = connection.kept.problem
-                # Plaid still asks for a phone number then, but the bank is connected already.
-                is_through = visits.is_logged_in and problem is not None and problem.needs_login
-                if not (visits.is_finished or is_through):
+                if not visits.is_through:
                     return [], self._note_given_up(link, visits.given_up, visits.is_given_up)
-                found = self._look(connection, tags_of)
+                found = self._look(connection, tags_of, began=visits.started)
         except (LinkOverError, NotFoundError):
             self._links.remove(link)
             return [], False
+        except ConflictError:
+            return [], False  # it's syncing, so this is for later
         self._links.remove(link)
-        return ([], True) if found.problem else ([found], False)
+        # Any other problem isn't about what someone did there.
+        needs_login = found.problem is not None and found.problem.needs_login
+        return ([], True) if needs_login else ([found], False)
 
     def _note_given_up(self, link: OpenLink, given_up: int, is_given_up: bool) -> bool:
         """Remember it, because it's only told once. They may go on at the same page."""
@@ -263,7 +268,9 @@ class Banks:
         self._connections.make_sure_it_can_store()
         return self._simplefin.claim(address)
 
-    def _look(self, connection: Connection, tags_of: TagsOf) -> ConnectionOut:
+    def _look(
+        self, connection: Connection, tags_of: TagsOf, *, began: datetime | None = None
+    ) -> ConnectionOut:
         """What a new access leads to. It's stored by now, so a failure is only a problem."""
         connection.kept.problem = None
         try:
@@ -273,7 +280,7 @@ class Banks:
         except DomainError as exc:
             connection.kept.problem = Problem(message=str(exc))
         else:
-            remember(connection.kept, answer)
+            remember(connection.kept, answer, began=began)
         _save_after(connection)
         return self._shown(connection.id, connection.kept, tags_of)
 
@@ -284,7 +291,10 @@ class Banks:
             raise DomainValidationError(problem)
         prefix = self._source(connection.id, connection.kept).prefix
         links = try_out(books, prefix, since, choices)
-        starts = {reference: first_day(link.progress) for reference, link in links.items()}
+        # An account that was another one at the bank stays that one if it can't come in.
+        is_here = any(choice.asked.account for choice in choices)
+        asked = (try_out(books, prefix, None, []) if is_here else {}) | links
+        starts = {reference: first_day(link.progress) for reference, link in asked.items()}
         for choice in choices:
             connection.kept.accounts[choice.asked.id].problem = None  # it may be over
         coming: list[Choice] = []
@@ -369,6 +379,7 @@ class Banks:
             starts={key: first_day(how_far) for key, how_far in so_far.items()},
             reached={key: how_far.synced for key, how_far in so_far.items() if how_far.synced},
             new={choice.asked.id for choice in choices},
+            shared={key: shared for key in so_far if (shared := how_shared(connection.kept, key))},
             known=known | so_far.keys(),
             unlikely={
                 key

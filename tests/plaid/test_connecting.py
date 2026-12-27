@@ -24,15 +24,22 @@ def test_a_new_bank(new_app: Banks) -> None:
     ends = datetime.fromisoformat(answer["expires"]) - datetime.now(UTC)
     assert timedelta(minutes=20) < ends < timedelta(minutes=40)
 
-    nothing_yet = {"connections": [], "gave_up": False, "waiting": True}
+    nothing = {
+        "connections": [],
+        "gave_up": False,
+        "gave_up_on": None,
+        "waiting": False,
+    }
+    nothing_yet = nothing | {"waiting": True}
     assert banks.finish() == nothing_yet
-    banks.plaid.person("open")
+    banks.plaid.person("close")  # which Plaid never says
     banks.stack.restart()
     assert banks.waiting()
     assert banks.finish() == nothing_yet
 
+    banks.plaid.person("give_up", until="at_bank")
+    assert banks.finish() == nothing_yet
     banks.plaid.person("give_up")
-    nothing = {"connections": [], "gave_up": False, "waiting": False}
     assert banks.finish() == nothing | {"gave_up": True}
     assert banks.finish() == nothing
     assert not banks.waiting()
@@ -67,7 +74,14 @@ def test_a_new_bank(new_app: Banks) -> None:
     assert banks.finish() == nothing
 
     # The same bank again is another connection, such as someone else's login.
-    second = banks.connect_at(PLATYPUS, money)
+    # This time the bank asks on a page of its own, and Plaid's goes on after that.
+    banks.open_page()
+    banks.plaid.logs_in(PLATYPUS, money, oauth=True, until="at_bank")
+    assert banks.finish() == nothing_yet
+    banks.plaid.logs_in(PLATYPUS, money, oauth=True)
+    answer = banks.finish()
+    [second] = answer["connections"]
+    assert answer == nothing | {"connections": [second]}
     assert second["id"] != connection["id"]
     assert [c["id"] for c in banks.connections()] == [connection["id"], second["id"]]
 

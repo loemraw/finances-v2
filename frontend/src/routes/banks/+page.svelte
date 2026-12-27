@@ -195,7 +195,7 @@
 				await refresh();
 				arrived = connections.filter((now) => {
 					const known = before.find(({ id }) => id === now.id);
-					return !known || (known.problem?.needs_login && !now.problem);
+					return !known || (known.problem?.needs_login && !now.problem?.needs_login);
 				});
 			}
 			const isOver = arrived.length > 0 || (found.gave_up && !waiting);
@@ -210,9 +210,11 @@
 				clear();
 				await finish(next, (shown) => arrived.reduce(put, shown));
 			} else if (found.gave_up) {
-				clear();
-				results = [...results, { at: null, text: 'Nothing was connected.' }];
-				await focusOnResult(null);
+				const at = found.gave_up_on ?? null;
+				clear(at ?? undefined);
+				const text = at === null ? 'Nothing was connected.' : 'Nothing was changed.';
+				results = [...results, { at, text }];
+				await focusOnResult(at);
 			}
 		} catch (err) {
 			waitingError = waiting ? reasonFor(err) : null;

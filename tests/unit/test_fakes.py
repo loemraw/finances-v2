@@ -255,13 +255,38 @@ def test_plaid_has_someone_at_its_page(
     assert "finished_at" not in visits()[0]
     between.post("/_control/person", json={"does": "give_up"})
     [left] = visits()
-    assert left["exit"] and left["finished_at"] and not left["results"]
+    assert left["exit"] and left["finished_at"]
+    assert left["exit"]["metadata"]["link_session_id"] == left["link_session_id"]
+    assert not left["results"]["item_add_results"]
     between.post("/_control/person", json={"does": "connect"})
-    [result] = visits()[1]["results"]["item_add_results"]
+    visit = visits()[1]
+    [result] = visit["results"]["item_add_results"]
+    assert visit["started_at"] < visit["finished_at"]
+    assert not visit.get("exit")
     assert (result["public_token"], result["institution"]["name"]) == (
         "public-1",
         "Some Bank",
     )
+
+    # A login again says that it worked before it's over, and what it was for at the end.
+    page |= {"hosted_link_url": "https://plaid.example/2", "link_token": "link-2"}
+    sandbox["/item/get"] = {"item": {"institution_id": "ins_1"}}
+    between.post("/link/token/create", json=KEYS | {"access_token": "access-1"})
+
+    def views() -> tuple[bool, bool, int]:
+        body = KEYS | {"link_token": "link-2"}
+        [visit] = between.post("/link/token/get", json=body).json()["link_sessions"]
+        seen = {e["event_metadata"].get("view_name") for e in visit["events"]}
+        added = visit["results"]["item_add_results"]
+        return "CONNECTED" in seen, "finished_at" in visit, len(added)
+
+    for until, seen in {
+        "at_bank": (False, False, 0),
+        "connected": (True, False, 0),
+        "done": (True, True, 1),
+    }.items():
+        between.post("/_control/person", json={"does": "finish", "until": until})
+        assert views() == seen
 
     def holds(text: str) -> list[str]:
         found: list[str] = between.post("/_control/holds", json={"text": text}).json()
@@ -318,6 +343,9 @@ def test_plaid_changes_what_it_was_told(
     found = between.post("/transactions/sync", json=body).json()
     assert found == {"transactions_update_status": "PART"}
     assert between.post("/_control/count", json={}).json() == {"count": 1}
+    between.post("/_control/hide", json={"accounts": ["a"]})
+    assert between.post("/accounts/get", json=body).json() == {"accounts": []}
+    assert ask(0) == ([], 0)
     # The app knows the new id, and the sandbox the old one.
     asked: list[Any] = []
     sandbox["/x"] = lambda body: asked.append(body["options"]) or {}

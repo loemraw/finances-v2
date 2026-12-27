@@ -8,7 +8,7 @@ up in a message or a log.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic, sleep
@@ -23,7 +23,7 @@ from .bank_books import DAYS_TO_REPLACE, Source
 from .bank_http import NOT_READ, Json, dicts, not_understood, read_json, request, text, without
 from .bank_service import Asked, BankTroubleError
 from .bank_text import one_line
-from .connections import Problem
+from .connections import Problem, Shared
 from .errors import (
     ConflictError,
     DomainError,
@@ -31,7 +31,15 @@ from .errors import (
     TooManyRequestsError,
     UpstreamProviderError,
 )
-from .plaid_answers import WHO, add_holdings, add_transactions, last_heard, read_accounts
+from .plaid_answers import (
+    WHO,
+    add_holdings,
+    add_transactions,
+    last_heard,
+    last_update,
+    read_accounts,
+    read_moment,
+)
 
 _PRODUCTION = "production.plaid.com"
 _FURTHEST = timedelta(days=730)
@@ -40,7 +48,12 @@ _AHEAD = timedelta(days=7)
 _MOST_IN_A_PAGE = 500
 _MOST_TRIES = 5
 # How long to wait before asking again whether a bank has sent its history.
-_PAUSE = 4
+# Plaid allows 15 of some requests a minute.
+_PAUSE = 5
+# What Plaid first gets of an account's history, and then the rest at once. It's 30 days.
+_FIRST_PART = timedelta(days=35)
+# Usually all of it is there within a minute.
+_A_WHILE = timedelta(hours=1)
 _MOST_IN_A_MESSAGE = 500
 # What an access and the other secrets look like, for one that isn't known here.
 _SECRET_RE = re.compile(r"(access|public|link|processor)-(sandbox|development|production)-[\w-]+")
@@ -49,6 +62,13 @@ _NOT_READY = "PRODUCT_NOT_READY"
 _COMPLETE = "HISTORICAL_UPDATE_COMPLETE"
 _NO_HISTORY_YET = Problem(
     message="Your bank is still sending its history. Try again in a few minutes."
+)
+_NO_HISTORY = Problem(
+    message="Plaid hasn't got this account's history from your bank. Try again later, or bring in "
+    "transactions since today to go on without it."
+)
+_NOTHING_NEW_YET = Problem(
+    message="Plaid hasn't got this account's history from your bank yet. Sync again later."
 )
 
 _WANTS_LOGIN = {
@@ -108,10 +128,10 @@ class Visits:
     """What people did at Plaid's page so far. It can be opened more than once."""
 
     connected: Sequence[Connected]
+    started: datetime | None  # the first visit
     given_up: int  # how many visits ended without anything
     is_given_up: bool  # the last one did
-    is_finished: bool  # the last one got to the end
-    is_logged_in: bool  # the last one got as far as the bank
+    is_through: bool  # one of them got through to the bank
 
 
 @dataclass(frozen=True)
@@ -132,6 +152,7 @@ class Plaid:
         self._client_id_file = settings.plaid_client_id_file
         self._secret_file = settings.plaid_secret_file
         self._most_seconds = settings.plaid_history_wait_seconds
+        self._quiet = timedelta(seconds=settings.plaid_history_quiet_seconds)
 
     @property
     def is_ready(self) -> bool:
@@ -165,25 +186,25 @@ class Plaid:
         """For logging in again, or else for choosing what the bank shares."""
         if not choose_accounts:
             return self._link({"access_token": access})
-        return self._link(
-            {
-                "access_token": access,
-                "additional_consented_products": ["investments"],
-                "update": {"account_selection_enabled": True},
-            }
-        )
+        choosing = {"access_token": access, "update": {"account_selection_enabled": True}}
+        return self._link({**choosing, "additional_consented_products": ["investments"]}, choosing)
 
-    def _link(self, options: Json) -> Link:
+    def _link(self, options: Json, otherwise: Json | None = None) -> Link:
+        """`otherwise` is for a bank that doesn't have what the options ask for."""
         body = {
             "client_name": "Finances",
             "language": "en",
             "country_codes": ["US"],
             "user": {"client_user_id": "owner"},
             "hosted_link": {},
-            **options,
         }
         try:
-            answer = self._ask("/link/token/create", body)
+            try:
+                answer = self._ask("/link/token/create", {**body, **options})
+            except PlaidError as exc:
+                if exc.code != "INVALID_FIELD" or otherwise is None:
+                    raise
+                answer = self._ask("/link/token/create", {**body, **otherwise})
         except PlaidError as exc:
             if problem := _problem(exc, "Your bank"):
                 raise ConflictError(problem.message) from None
@@ -208,19 +229,12 @@ class Plaid:
             dicts(WHO, answer, "link_sessions"), key=lambda session: text(session, "started_at")
         )
         given_up = [bool(session.get("exit")) for session in sessions]
-        last = sessions[-1] if sessions else {}
-        is_over = bool(last.get("finished_at"))
-        seen = {
-            text(metadata, "view_name")
-            for event in dicts(WHO, last, "events")
-            if isinstance(metadata := event.get("event_metadata"), dict)
-        }
         return Visits(
             connected=[bank for session in sessions for bank in _connected(session)],
+            started=_started(sessions[0]) if sessions else None,
             given_up=sum(given_up),
             is_given_up=bool(given_up) and given_up[-1],
-            is_finished=is_over and not given_up[-1],
-            is_logged_in="CONNECTED" in seen,
+            is_through=any(map(_is_through, sessions)),
         )
 
     def exchange(self, public_token: str) -> NewAccess:
@@ -264,24 +278,21 @@ class Plaid:
                         raise
 
         try:
-            has_history = bool(asked.starts) and self._has_all_history(ask, until)
+            lacking, complete = self._lacking_history(ask, asked, until)
+            starts = [start for key, start in asked.starts.items() if key not in lacking]
             about = ask("/item/get")
             item = about.get("item")
             if isinstance(item, dict):
                 name = one_line(text(item, "institution_name")) or name
-            if has_history:
-                since = min(asked.starts.values()) - DAYS_TO_REPLACE
-                answer, transactions = self._transactions(ask, since)
-                is_waiting = False
+            if starts:
+                answer, transactions = self._transactions(ask, min(starts) - DAYS_TO_REPLACE)
             else:
                 answer, transactions = ask("/accounts/get"), []
-                is_waiting = bool(asked.starts)
             heard = last_heard(about, "transactions")
             accounts, unreadable = read_accounts(answer, name, heard)
+            for key in lacking.keys() & accounts.keys():
+                accounts[key].problem = accounts[key].problem or lacking[key]
             add_transactions(accounts, transactions)
-            if is_waiting:
-                for key in asked.starts.keys() & accounts.keys():
-                    accounts[key].problem = accounts[key].problem or _NO_HISTORY_YET
         except PlaidError as exc:
             if problem := _problem(exc, name):
                 raise BankTroubleError(problem) from None
@@ -320,7 +331,54 @@ class Plaid:
             missing=dict.fromkeys(asked.known - listed, gone),
             problem=problem,
             is_incomplete=False,
+            complete=complete,
         )
+
+    def _lacking_history(
+        self, ask: Callable[..., Json], asked: Asked, until: float
+    ) -> tuple[dict[str, Problem], set[str]]:
+        """The accounts in `starts` that Plaid doesn't have everything of yet, and what to say.
+
+        And those in `shared` that it has everything of, as it turned out.
+        """
+        if not asked.starts:
+            return {}, set()
+        if not self._has_all_history(ask, until):
+            return dict.fromkeys(asked.starts, _NO_HISTORY_YET), set()
+        # That's about the bank as it was when it was connected. What someone shares later is
+        # listed before its history is there.
+        waiting = {
+            key: shared
+            for key, shared in asked.shared.items()
+            if key in asked.starts and asked.starts[key] < shared.found.astimezone().date()
+        }
+        if waiting:
+            listed, _ = read_accounts(ask("/accounts/get"), asked.name, None)
+            waiting = {
+                key: shared
+                for key, shared in waiting.items()
+                # There's nothing but the holdings of investments, which don't come from there.
+                if key in listed and listed[key].kind is not Kind.INVESTMENTS
+            }
+        complete: set[str] = set()
+        problems: dict[str, Problem] = {}
+        while waiting:
+            now, heard = datetime.now(UTC), last_update(ask("/item/get"), "transactions")
+            complete |= _with_older_transactions(ask, waiting)
+            problems = {}
+            for key, shared in waiting.items():
+                if heard and heard > shared.began:
+                    if now - max(heard, shared.found) >= self._quiet:
+                        complete.add(key)
+                    problems[key] = _NO_HISTORY_YET
+                elif now - shared.began < _A_WHILE:
+                    problems[key] = _NO_HISTORY_YET
+                else:
+                    problems[key] = _NO_HISTORY if key in asked.new else _NOTHING_NEW_YET
+            waiting = {key: shared for key, shared in waiting.items() if key not in complete}
+            if not waiting or not _wait(until):
+                break
+        return {key: problems[key] for key in waiting}, complete
 
     def _has_all_history(self, ask: Callable[..., Json], until: float) -> bool:
         """`/transactions/get` doesn't say when it has only a part. Only this one does."""
@@ -404,6 +462,51 @@ class Plaid:
             code=text(answer, "error_code"),
             message=one_line(message)[:_MOST_IN_A_MESSAGE] or f"HTTP {status}",
         )
+
+
+def _with_older_transactions(ask: Callable[..., Json], shared: Mapping[str, Shared]) -> set[str]:
+    """Those that have more than the first part. The rest came together with it."""
+    ends = {key: how.began.date() - _FIRST_PART for key, how in shared.items()}
+    long_ago = date.today() - _FURTHEST
+    first, last = min(how.gone or long_ago for how in shared.values()), max(ends.values())
+    if first > last:
+        return set()
+    answer = ask(
+        "/transactions/get",
+        start_date=str(first),
+        end_date=str(last),
+        options={"account_ids": sorted(shared), "count": _MOST_IN_A_PAGE},
+    )
+    found = [
+        (text(item, "account_id"), text(item, "date"))
+        for item in dicts(WHO, answer, "transactions")
+    ]
+    return {
+        key
+        for key, day in found
+        if key in shared and str(shared[key].gone or "") < day <= str(ends[key])
+    }
+
+
+def _started(session: Json) -> datetime | None:
+    try:
+        return read_moment(session["started_at"])
+    except NOT_READ:
+        return None
+
+
+def _is_through(session: Json) -> bool:
+    """Whether Plaid's page has said that it worked.
+
+    It then asks for a phone number, and the visit only ends after that. By then the bank is
+    connected already, so many close the page there.
+    """
+    seen = {
+        text(metadata, "view_name")
+        for event in dicts(WHO, session, "events")
+        if isinstance(metadata := event.get("event_metadata"), dict)
+    }
+    return "CONNECTED" in seen or bool(session.get("finished_at") and not session.get("exit"))
 
 
 def _connected(session: Json) -> Iterator[Connected]:

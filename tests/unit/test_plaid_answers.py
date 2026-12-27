@@ -52,6 +52,26 @@ def test_accounts(saved: Any) -> None:
     assert all(a.problem is None for a in found.values())
 
 
+@pytest.mark.parametrize("digits", [("1111", "1111"), (None, None), ("1111", None)])
+def test_two_accounts_of_one_name(
+    saved: Any, digits: tuple[str | None, str | None]
+) -> None:
+    """Neither gets lost, even if their last digits don't tell them apart."""
+    checking = saved["accounts"][0]
+    assert checking["account_id"] == "checking"
+    saved["accounts"] = [
+        checking
+        | {"account_id": key, "name": "Checking", "mask": mask}
+        | {"balances": checking["balances"] | {"current": balance}}
+        for key, mask, balance in zip("ab", digits, (1, 2), strict=True)
+    ]
+    found = accounts_in(saved)
+    assert {key: (a.balance, a.last4) for key, a in found.items()} == {
+        "a": (1, digits[0]),
+        "b": (2, digits[1]),
+    }
+
+
 def test_transactions(saved: Any) -> None:
     """Money that leaves is positive at Plaid, for a card as well."""
     waiting = saved["transactions"][0] | {"pending": True, "transaction_id": "later"}

@@ -300,8 +300,9 @@ class LinkOut(BaseModel):
 
 
 class LinksFinishedOut(BaseModel):
-    connections: list[ConnectionOut]  # the ones that are new or work again
+    connections: list[ConnectionOut]  # the ones that someone was done with
     gave_up: bool  # said once
+    gave_up_on: str | None  # the connection that's as it was, unless it was about a new one
     waiting: bool
 
 

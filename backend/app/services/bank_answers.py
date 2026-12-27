@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -90,3 +90,5 @@ class Answer:
     problem: Problem | None
     # Whether something may be missing for any account, because the problem isn't about one bank.
     is_incomplete: bool
+    # Those of `Asked.shared` for which all of the history is there by now.
+    complete: Collection[str] = ()
