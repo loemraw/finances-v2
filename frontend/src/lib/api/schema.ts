@@ -819,7 +819,9 @@ export interface components {
         };
         /**
          * FlowNodeOut
-         * @description `column` is where it's drawn: a source, all of them, a group, or a place in it.
+         * @description `column` is where it's drawn: a source, all of them, a group, or a category in it.
+         *
+         *     `parts` is what a category in a group is made of, if that's more than one place.
          */
         FlowNodeOut: {
             /** Column */
@@ -828,6 +830,8 @@ export interface components {
             id: string;
             /** Label */
             label: string;
+            /** Parts */
+            parts: components["schemas"]["FlowPartOut"][];
             /** Query */
             query: string | null;
             /** Value */
@@ -849,6 +853,15 @@ export interface components {
             out: components["schemas"]["TotalOut"];
             /** To */
             to: string;
+        };
+        /** FlowPartOut */
+        FlowPartOut: {
+            /** Label */
+            label: string;
+            /** Query */
+            query: string;
+            /** Value */
+            value: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {

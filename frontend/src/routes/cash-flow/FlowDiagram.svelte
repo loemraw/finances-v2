@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { sankey, sankeyLinkHorizontal } from 'd3-sankey';
-	import { formatMoney } from '$lib/format';
 	import { figureAddress } from '$lib/navigation';
-	import { fullName, type Flow, type FlowNode } from './data';
+	import { amountOf, fullName, type Flow, type FlowNode } from './data';
 
 	let { flow, main, label }: { flow: Flow; main: string; label: string } = $props();
 
@@ -13,6 +12,7 @@
 	/** About what a letter takes. */
 	const LETTER = 6.5;
 
+	const id = $props.id();
 	let width = $state(0);
 	/** What someone points at, or has got to with the keyboard. */
 	let reached = $state<string | null>(null);
@@ -87,7 +87,7 @@
 	{@const isFirst = node.node.column === 0}
 	{@const isLast = node.node.column === 3}
 	{@const space = isFirst || isLast ? side : (across - 2 * side) / 3 - THICK}
-	{@const text = fit(node.node.label, formatMoney(node.node.value, main), space - 12)}
+	{@const text = fit(node.node.label, amountOf(node.node, flow, main), space - 12)}
 	<rect
 		class="ui-flow__node"
 		x={x0}
@@ -96,7 +96,10 @@
 		height={Math.max(y1 - y0, 1)}
 		data-lit={lit.includes(node.id) ? '' : undefined}
 	/>
+	<!-- The outline is a copy under the name, so that it doesn't cut into the line under it. -->
+	<use class="ui-flow__outline" href="#{id}-{node.index}" />
 	<text
+		id="{id}-{node.index}"
 		class="ui-flow__name"
 		x={isFirst ? x0 - 6 : x1 + 6}
 		y={(y0 + y1) / 2}
@@ -122,7 +125,7 @@
 			/>
 		{/each}
 		{#each drawn.nodes as node (node.id)}
-			{@const { label: name, value, query } = node.node}
+			{@const { label: name, query } = node.node}
 			{#if query === null}
 				<g
 					role="presentation"
@@ -132,7 +135,7 @@
 			{:else}
 				<a
 					href={figureAddress(query, fullName(node.node, flow))}
-					aria-label="{name}, {formatMoney(value, main)}"
+					aria-label="{name}, {amountOf(node.node, flow, main)}"
 					onpointerenter={() => (reached = node.id)}
 					onpointerleave={() => (reached = null)}
 					onfocus={() => (reached = node.id)}

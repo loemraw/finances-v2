@@ -466,14 +466,24 @@ class TargetIn(_Input):
 # Cash flow
 
 
+class FlowPartOut(BaseModel):
+    label: str
+    value: str
+    query: str
+
+
 class FlowNodeOut(BaseModel):
-    """`column` is where it's drawn: a source, all of them, a group, or a place in it."""
+    """`column` is where it's drawn: a source, all of them, a group, or a category in it.
+
+    `parts` is what a category in a group is made of, if that's more than one place.
+    """
 
     id: str
     label: str
     value: str
     column: int
     query: str | None
+    parts: list[FlowPartOut]
 
 
 class FlowLinkOut(BaseModel):
