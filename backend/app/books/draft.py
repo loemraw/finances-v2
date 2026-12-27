@@ -144,15 +144,30 @@ class Draft:
         """The text of each transaction by its id."""
         return texts_of(self._documents)
 
-    def add(self, text: str) -> str:
-        """Add one transaction to the file of its year, and return its id."""
+    def add(self, text: str, *, before: str | None = None, after: str | None = None) -> str:
+        """Add one transaction to the file of its year, and return its id.
+
+        With the id of another one, it goes right before or after that. Within a day, hledger goes
+        by the order in the files.
+        """
         text, year = single_transaction(text)
         entry_id = transaction_id(text)
         if entry_id is None or self._has(entry_id):
             entry_id = new_id()
             text = with_id(text, entry_id)
-        self._append(f"transactions/{year}.journal", text, blank_line=True)
+        if before or after:
+            self._insert(text, before=before, after=after)
+        else:
+            self._append(f"transactions/{year}.journal", text, blank_line=True)
         return entry_id
+
+    def move(self, entry_id: str, *, before: str | None = None, after: str | None = None) -> None:
+        """Put a transaction right before or after another one."""
+        _, index, entry = find_entry(self._documents, entry_id)
+        document = self._editable(entry.file)
+        text = document.blocks[index].text.replace("\r\n", "\n")
+        document.remove(index)
+        self._insert(text, before=before, after=after)
 
     def replace(self, entry_id: str, text: str, *, expected: str) -> None:
         """Give a transaction a new text, in the same place."""
@@ -339,6 +354,11 @@ class Draft:
             self._documents[file] = shared.copy() if shared else Document("")
             self._changed.add(file)
         return self._documents[file]
+
+    def _insert(self, text: str, *, before: str | None, after: str | None) -> None:
+        _, index, entry = find_entry(self._documents, before or after or "")
+        document = self._editable(entry.file)
+        document.insert_apart(index - 1 if before else index, document.in_own_newlines(text))
 
     def _append(self, file: str, text: str, *, blank_line: bool) -> None:
         document = self._editable(file)

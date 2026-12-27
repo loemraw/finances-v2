@@ -6,12 +6,12 @@ person has to say so.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft, Parts, exact_account, parts_of, with_comments
+from ..books import Books, Draft, Parts, parts_of, with_comments
 from ..money import plain
 from ..schemas import HalvesOut, JoinIn, Review, TransactionOut
 from .accounts import accounts_in
@@ -19,13 +19,14 @@ from .bank_books import named_move
 from .bank_journal import FILE, BankJournal, Sent, fingerprint
 from .bank_text import for_a_line
 from .errors import DomainValidationError
-from .overview import is_category, is_owned
+from .overview import Identity, is_category, is_owned
+from .places import Updates, balances_commands, choose_place, keep_balances
 from .transaction_edits import MARKS, confirm_reading, titled
 from .transactions import read_days, read_transaction, transaction_commands
-from .unmoved import read_updates
 
 _MOST_DAYS_APART = timedelta(days=10)
 _MOST_SHOWN = 5
+_WOULD_CHANGE = "Joining these would change"
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,9 @@ def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
         texts = [draft.unchanged(some_id, expected).text for some_id, expected in given]
         assets = draft.names().assets
         commands = [transaction_commands(assets, some_id) for some_id, _ in given]
-        answers = draft.outputs(*commands[0], *commands[1])
+        *answers, has, has_later = draft.outputs(
+            *commands[0], *commands[1], *balances_commands(assets)
+        )
         this, other = (
             _half(read_transaction(said, some_id, text))
             for said, (some_id, _), text in zip(
@@ -112,8 +115,16 @@ def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
 
         journal = BankJournal(draft.read(FILE))
         lines = [journal.of_entry(half.transaction.id) for half in halves]
-        text = _compose(draft, halves, lines)
+        accounts = accounts_in(draft)
+        # The day of the first one, as in a sync, or else of the other one.
+        days = sorted(half.day for half in halves)
+        updates = Updates(draft, [half.account for half in halves], days[0])
+        around = [updates.around(half.transaction.id, half.account, half.asset) for half in halves]
+        day, place = choose_place(days, around, accounts, refuse=_WOULD_CHANGE)
+        text = _compose(draft, day, halves, lines, accounts)
         draft.replace(move_id, text, expected=was)
+        if not place.has(updates.number_of(move_id)):
+            draft.move(move_id, **place.ids)
         draft.delete(gone.id, expected=gone.text)
         if any(lines):
             _tell_banks(journal, move_id, text, halves, lines)
@@ -126,14 +137,20 @@ def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
             posted = [(p.account, p.amount.asset, p.amount.quantity) for p in found.postings]
             return len(posted) == 2 and set(posted) == meant and found.review == review
 
+        keep_balances(draft, [has, has_later], assets, accounts, refuse=_WOULD_CHANGE)
         joined = confirm_reading(draft, assets, move_id, is_as_meant)
     return joined[0]
 
 
-def _compose(draft: Draft, halves: Sequence[_Half], lines: Sequence[Sequence[Sent]]) -> str:
+def _compose(
+    draft: Draft,
+    day: date,
+    halves: Sequence[_Half],
+    lines: Sequence[Sequence[Sent]],
+    accounts: Mapping[str, Identity],
+) -> str:
     """The same as a sync would write, with what people have added to either of them."""
     left, arrived = halves
-    accounts = accounts_in(draft)
     description = named_move(accounts[left.account], accounts[arrived.account])
     notes = dict.fromkeys(filter(None, map(_own_note, halves, lines)))
     codes = ", ".join(dict.fromkeys(half.parts.code for half in halves if half.parts.code))
@@ -144,7 +161,7 @@ def _compose(draft: Draft, halves: Sequence[_Half], lines: Sequence[Sequence[Sen
     mark = MARKS[_review_of(halves)]
     amount = next(part.amount for part in left.parts.postings if part.account == left.account)
     text = (
-        f"{_day_of(draft, halves)} {mark}{' ' if mark else ''}{description}\n"
+        f"{day} {mark}{' ' if mark else ''}{description}\n"
         f"    {left.account}    {amount or draft.amount(left.amount, left.asset)}\n"
         f"    {arrived.account}"
     )
@@ -174,28 +191,6 @@ def _review_of(halves: Sequence[_Half]) -> Review | None:
     reviews = {half.transaction.review for half in halves}
     return next(
         (review for review in (Review.TO_REVIEW, Review.REVIEWED) if review in reviews), None
-    )
-
-
-def _day_of(draft: Draft, halves: Sequence[_Half]) -> date:
-    """The day of the first one, as in a sync.
-
-    If the other account has an update between the two, it counted without the second one. Then
-    it's the day of that one, unless that changes what the first account had at an update.
-    """
-    first, last = sorted(halves, key=lambda half: half.day)
-    if first.day == last.day:
-        return first.day
-    accounts = [exact_account(half.account) for half in halves]
-    period = ["-b", str(first.day), "-e", str(last.day)]
-    [printed] = draft.outputs(["print", "-O", "json", *accounts, *period])
-    updated = {update.account for update in read_updates(printed) if update.asset == first.asset}
-    if last.account not in updated:
-        return first.day
-    if first.account not in updated:
-        return last.day
-    raise DomainValidationError(
-        "Both accounts have an update between these two, so one day can't be right for both."
     )
 
 

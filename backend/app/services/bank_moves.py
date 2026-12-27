@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 
 from ..books import Books, Draft, parts_of, posted_accounts, with_comments
+from ..money import plain
 from .accounts import accounts_in
 from .bank_books import compose, days_to_write, last_categories, reviewed_command
 from .bank_journal import FILE, BankJournal, fingerprint
 from .errors import ConflictError
-from .overview import is_owned
+from .overview import UNEXPLAINED, is_owned, quantities_command, read_quantities
+from .places import Updates, balances_commands, choose_place, keep_balances
 from .transactions import read_transaction, transaction_commands
+
+_WOULD_CHANGE = "Taking this apart would change"
 
 
 def is_recognized_move(books: Books | Draft, entry_id: str, text: str) -> bool:
@@ -26,9 +32,13 @@ def take_apart(books: Books, entry_id: str) -> None:
         halves = journal.halves_of(entry_id)
         if not halves or not _is_between_two(text):
             raise ConflictError("This isn't a move that was two transactions at the banks.")
-        commands = transaction_commands(draft.names().assets, entry_id)
         accounts = accounts_in(draft)
-        *answers, reviewed = draft.outputs(*commands, reviewed_command(accounts))
+        assets = draft.names().assets
+        *answers, reviewed, has, has_later = draft.outputs(
+            *transaction_commands(assets, entry_id),
+            reviewed_command(accounts),
+            *balances_commands(assets),
+        )
         move = read_transaction(answers, entry_id, text)
         # The accounts may have other names than when it came in.
         account_of = {
@@ -45,6 +55,10 @@ def take_apart(books: Books, entry_id: str) -> None:
         categories = last_categories(reviewed, accounts)
         account_ids = [account_of[half.amount, half.asset] for half in halves]
         days = days_to_write(draft, [[pair] for pair in zip(halves, account_ids, strict=True)])
+        moved_on = date.fromisoformat(move.date)
+        updates = Updates(draft, account_ids, min(moved_on, *days))
+        [then] = draft.outputs(quantities_command(assets, moved_on))
+        on_their_days = set()
         # What someone wrote at an account stays there. All else goes with the first one written.
         written = parts_of(text)
         own = {part.account: part.comments for part in written.postings}
@@ -66,21 +80,52 @@ def take_apart(books: Books, entry_id: str) -> None:
                 single = compose(half, account_id, day, draft, categories)
                 single = with_comments(single, [general, own.get(account_id, ()), []])
                 general = []
+                around = updates.around(entry_id, account_id, half.asset)
+                on_day = [
+                    replace(one, is_after=one.update.day < day)
+                    if min(days) < one.update.day < max(days)
+                    else one
+                    for one in around
+                ]
+                if on_day != around:
+                    # With an update between the two, each one counts on its real day.
+                    on_their_days.add(account_id)
+                _, place = choose_place([day], [on_day], accounts, refuse=_WOULD_CHANGE)
                 if is_replaced:
-                    single_id = draft.add(single)
+                    single_id = draft.add(single, **place.ids)
                 else:
                     draft.replace(entry_id, single, expected=text)
+                    if not place.has(updates.number_of(entry_id)):
+                        draft.move(entry_id, **place.ids)
                     single_id, is_replaced = entry_id, True
                 single_written = fingerprint(single, account_id)
-            # Otherwise only what the account holds is recorded, not what happens in it.
+            elif all(one.is_after for one in updates.around(entry_id, account_id, half.asset)):
+                # What happens in it isn't recorded, only what it holds. Nothing later says that.
+                held = read_quantities(then).get(account_id, {}).get(half.asset, Decimal(0))
+                _record_holding(
+                    draft, moved_on, account_id, draft.amount(Decimal(plain(held)), half.asset)
+                )
             journal.became(half, single_id, single_written, apart=True)
             for sent in others:  # from before the account was connected again
                 if sent.amount == half.amount:
                     journal.became(sent, single_id, None, apart=True)
         if not is_replaced:
             raise ConflictError("Neither of its accounts is an everyday one any more.")
+        keep_balances(
+            draft,
+            [has, has_later],
+            assets,
+            accounts,
+            refuse=_WOULD_CHANGE,
+            besides=on_their_days,
+        )
         draft.put(FILE, journal.text())
         draft.message = f"Take apart {move.payee} ({move.date})"
+
+
+def _record_holding(draft: Draft, day: date, account_id: str, amount: str) -> None:
+    draft.declare_account(UNEXPLAINED)
+    draft.add(f"{day} Update\n    {account_id}    = {amount}\n    {UNEXPLAINED}")
 
 
 def _is_between_two(text: str) -> bool:
