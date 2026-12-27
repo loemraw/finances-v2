@@ -77,6 +77,10 @@ def _half(transaction: TransactionOut) -> _Half | None:
 
 def read_halves(books: Books, entry_id: str) -> HalvesOut:
     """What could be the other half of this one, the closest first."""
+    return books.at_once(lambda: _read_halves(books, entry_id))
+
+
+def _read_halves(books: Books, entry_id: str) -> HalvesOut:
     books.entry(entry_id)  # raises if it's gone
     written = books.days().get(entry_id)
     if written is None:

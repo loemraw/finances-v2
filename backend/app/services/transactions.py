@@ -62,17 +62,13 @@ def read_transactions(
     books: Books, q: str, *, before: str | None, limit: int, counted: bool = False
 ) -> TransactionsOut:
     """What a search finds, newest first. Of one day, the last one in the books comes first."""
-    if counted:
-        return books.at_once(lambda: _read(books, q, before=before, limit=limit, counted=True))
-    return _read(books, q, before=before, limit=limit, counted=False)
+    return books.at_once(lambda: _read(books, q, before=before, limit=limit, counted=counted))
 
 
 def _read(
     books: Books, q: str, *, before: str | None, limit: int, counted: bool
 ) -> TransactionsOut:
     terms = search_terms(q)
-    # Read before hledger is asked. If something changes in between, a text is older than what's
-    # shown with it, so a save is refused. The other way around, it would go through unseen.
     days, texts = books.days(), books.texts()
     if before is not None and before not in days:
         raise NotFoundError(_GONE)
@@ -274,7 +270,7 @@ def read_list(answers: Sequence[str], texts: Mapping[str, str]) -> dict[int, Tra
 
 def read_days(books: Books, first: date, last: date) -> list[TransactionOut]:
     """The transactions from one day up to another, in their order in the books."""
-    texts = books.texts()  # first, see `read_transactions`
+    texts = books.texts()
     period = f"date:{first}..{last + timedelta(days=1)}"
     answers = books.outputs(*list_commands(books.names().assets, [period]))
     return list(read_list(answers, texts).values())
@@ -408,6 +404,10 @@ def read_unsaved(books: Books, text: str, entry_id: str | None) -> ReadingOut:
 
 
 def read_categories(books: Books) -> CategoriesOut:
+    return books.at_once(lambda: _read_categories(books))
+
+
+def _read_categories(books: Books) -> CategoriesOut:
     [counts] = books.outputs(["balance", _CATEGORIES, "--count", "--flat", "-N", "-O", "csv"])
     used = {row["account"]: int(row["balance"]) for row in table(counts)}
     return CategoriesOut(

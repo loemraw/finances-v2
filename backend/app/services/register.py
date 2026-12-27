@@ -29,6 +29,12 @@ def read_register(
     books: Books, account_id: str, asset: str, *, before: str | None, limit: int
 ) -> RegisterOut:
     """The transactions of one asset in an account up to today, newest first."""
+    return books.at_once(lambda: _read(books, account_id, asset, before=before, limit=limit))
+
+
+def _read(
+    books: Books, account_id: str, asset: str, *, before: str | None, limit: int
+) -> RegisterOut:
     names = books.names()
     if account_id not in identities(filter(is_owned, names.accounts), {}):
         raise NotFoundError(NO_ACCOUNT)
@@ -121,7 +127,11 @@ def _add_unmoved(rows: list[_Row], update: Update) -> None:
     )
 
 
-def read_entry(books: Books | Draft, entry_id: str) -> EntryOut:
+def read_entry(books: Books, entry_id: str) -> EntryOut:
+    return books.at_once(lambda: entry_in(books, entry_id))
+
+
+def entry_in(books: Books | Draft, entry_id: str) -> EntryOut:
     entry = books.entry(entry_id)
     return EntryOut(
         id=entry.id,

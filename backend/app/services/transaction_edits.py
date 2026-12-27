@@ -18,7 +18,7 @@ from ..schemas import (
 from .accounts import checked
 from .errors import ConflictError, DomainValidationError
 from .overview import is_owned, main_asset
-from .register import read_entry
+from .register import entry_in
 from .search import TO_REVIEW, search_terms
 from .transactions import (
     categories_among,
@@ -149,7 +149,7 @@ def replace_entry(
         if new_categories:
             _declare_categories(draft, names, entry_id, new_categories)
         # Read before the save counts, because nothing may fail after that.
-        entry = read_entry(draft, entry_id)
+        entry = entry_in(draft, entry_id)
     return entry
 
 

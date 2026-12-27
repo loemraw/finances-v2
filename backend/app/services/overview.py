@@ -209,6 +209,10 @@ class Overview:
 
 def read_overview(books: Books, said: BanksSaid) -> Overview:
     """Everything the list and the account pages show, as of today."""
+    return books.at_once(lambda: _read_overview(books, said))
+
+
+def _read_overview(books: Books, said: BanksSaid) -> Overview:
     accounts, assets = books.accounts(), books.assets()
     asked = _Questions(books.names().assets, main_asset(assets), _bank_says(accounts, said))
     try:
@@ -510,12 +514,15 @@ def _is_real(holding: HoldingOut) -> bool:
 
 def read_book(books: Books) -> BookOut:
     """The main asset, the assets and the banks, also of books that hledger can't read."""
+    return books.at_once(lambda: _read_book(books))
+
+
+def _read_book(books: Books) -> BookOut:
     problem = books.problem()
     try:
-        return read_overview(books, {}).book.model_copy(update={"problem": problem})
+        return _read_overview(books, {}).book.model_copy(update={"problem": problem})
     except DomainValidationError as exc:
-        # Someone may have broken them right after the first look.
-        problem = books.problem() or str(exc)
+        problem = problem or str(exc)
     declared = books.assets()
     accounts = books.accounts()
     return BookOut(
