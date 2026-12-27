@@ -209,7 +209,16 @@ def test_what_a_text_says(app: App, books: Folder) -> None:
         "a bad amount": f"2024-05-02 Shop\n    {FOOD}  5..5 USD\n    {CARD}",
     }
     problems = {name: read(app, text)["problem"] for name, text in wrong.items()}
-    assert "two or more spaces" in problems["one space, twice"]["message"]
+    said = {name: problem["message"] for name, problem in problems.items()}
+    # Each is a sentence or two about what was typed, and not what hledger prints.
+    for name, message in said.items():
+        assert "\n" not in message and " | " not in message, name
+        assert len(message) < 200 and message[-1] in ".?", name
+    for typed in ("two spaces", FOOD, "5 USD"):
+        assert typed in said["one space, twice"]
+    assert "1 USD" in said["unbalanced"]
+    assert "2024-13-02" in said["a bad date"]
+    assert "5..5" in said["a bad amount"]
     assert problems["a bad date"]["line"] == 1
     assert problems["a bad amount"]["line"] == 2
 
