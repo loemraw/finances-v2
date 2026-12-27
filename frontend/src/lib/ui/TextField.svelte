@@ -3,6 +3,8 @@
 
 	interface Props {
 		label: string;
+		labelHidden?: boolean;
+		placeholder?: string;
 		/** Shown in brackets after the label, such as "optional". */
 		qualifier?: string;
 		value: string;
@@ -21,6 +23,8 @@
 
 	let {
 		label,
+		labelHidden = false,
+		placeholder,
 		qualifier,
 		value = $bindable(),
 		type = 'text',
@@ -50,7 +54,12 @@
 </script>
 
 <div class={classes} data-ui="field" data-invalid={error ? 'true' : undefined}>
-	<label class="ui-field__label" data-ui="field-label" for={control.id}>
+	<label
+		class="ui-field__label"
+		class:ui-announced={labelHidden}
+		data-ui="field-label"
+		for={control.id}
+	>
 		{label}{#if qualifier}<span class="ui-field__qualifier">{` (${qualifier})`}</span>{/if}
 	</label>
 	{#if multiline}
@@ -58,7 +67,7 @@
 	{:else if type === 'date'}
 		<input {...control} type="date" {max} bind:value />
 	{:else}
-		<input {...control} {type} {inputmode} {maxlength} bind:value />
+		<input {...control} {type} {placeholder} {inputmode} {maxlength} bind:value />
 	{/if}
 	{#if error}
 		<p id="{id}-error" class="ui-field__error" data-ui="field-error">{error}</p>

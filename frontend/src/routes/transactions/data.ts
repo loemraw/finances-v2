@@ -289,9 +289,25 @@ export function categoryToChoose({ kind, categories, postings }: Transaction): s
 		: null;
 }
 
-/** How many parts a split has outside own accounts. */
-export function countParts({ categories, postings }: Transaction): number {
-	return postings.filter((part) => categories.includes(part.account)).length;
+/** Even two postings to the same category are two parts of a split. */
+export function splitParts({ categories, postings }: Transaction) {
+	const parts = postings.filter((part) => categories.includes(part.account));
+	return parts.length > 1 ? parts : [];
+}
+
+/** Keep every digit of a posting, including fractions smaller than a cent. */
+export function exactChange({ quantity, asset }: Amount): string {
+	return formatChange(quantity, asset, quantity.split('.')[1]?.length);
+}
+
+/** The change on our side has the opposite sign to the category posting. */
+export function describePart({ quantity, asset }: Amount): string {
+	const signed = isZero(quantity)
+		? '0'
+		: quantity.startsWith('-')
+			? quantity.slice(1)
+			: `-${quantity}`;
+	return exactChange({ quantity: signed, asset });
 }
 
 const isLess = ({ quantity }: Amount) => quantity.startsWith('-');
