@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
@@ -49,7 +48,7 @@ def test_new_books_from_nothing_to_a_first_balance_and_a_restart(
     ):
         app = App(client, stack.books)
         assert app.get("/api/book") == {
-            "today": str(date.today()),
+            "today": stack.books.day(),
             "main": None,
             "assets": [],
             "banks": [],
