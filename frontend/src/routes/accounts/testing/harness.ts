@@ -9,6 +9,8 @@ import * as kit from './fake-kit.svelte';
 import { FakeBudget } from '../../budgets/testing/fake-budget';
 import Host from './Host.svelte';
 import { FakeBanks } from '../../banks/testing/fake-banks';
+import { FakeChanges } from '../../changes/testing/fake-changes';
+import { FakeFlow } from '../../flow/testing/fake-flow';
 
 /**
  * Renders the real pages with only HTTP and SvelteKit's own modules faked.
@@ -24,9 +26,30 @@ vi.mock('$app/state', async () => {
 	return { navigating, page };
 });
 vi.mock('$app/navigation', async () => {
-	const { afterNavigate, goto, invalidateAll } = await import('./fake-kit.svelte');
-	return { afterNavigate, goto, invalidateAll };
+	const { afterNavigate, beforeNavigate, goto, invalidateAll, onNavigate, replaceState } =
+		await import('./fake-kit.svelte');
+	return { afterNavigate, beforeNavigate, goto, invalidateAll, onNavigate, replaceState };
 });
+
+/** Nothing is laid out here, so whatever draws to the room it has is told that there is enough. */
+const ROOM = { width: 1000, height: 600 };
+/** How much there is now. A test may take some of it away before it opens a page. */
+export const room = { ...ROOM };
+class FakeResizeObserver implements ResizeObserver {
+	constructor(private readonly tell: ResizeObserverCallback) {}
+	observe(target: Element): void {
+		const size = [{ inlineSize: room.width, blockSize: room.height }];
+		const contentRect = new DOMRect(0, 0, room.width, room.height);
+		const sizes = { borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size };
+		queueMicrotask(() => this.tell([{ target, contentRect, ...sizes }], this));
+	}
+	unobserve(): void {}
+	disconnect(): void {}
+}
+globalThis.ResizeObserver = FakeResizeObserver;
+for (const name of ['clientWidth', 'offsetWidth']) {
+	Object.defineProperty(HTMLElement.prototype, name, { get: () => room.width, configurable: true });
+}
 
 /** A browser resolves relative addresses and has its own kind of abort signal; Node does neither. */
 const NodeRequest = globalThis.Request;
@@ -55,6 +78,12 @@ export const address = () => kit.normal(kit.page.url);
 
 /** The banks that are connected, and SimpleFIN behind them. */
 export let banks = new FakeBanks(backend);
+
+/** What changed in the books, for the page that explains it. */
+export let changes = new FakeChanges(backend);
+
+/** Where money came from and went. */
+export let flow = new FakeFlow(backend);
 
 /** The address of an account's page, or of one below it such as `/edit`. */
 export function pathTo(account: StoredAccount | string, below = ''): string {
@@ -108,16 +137,21 @@ beforeEach(() => {
 	transactions = new FakeTransactions(backend);
 	destinations.length = 0;
 	kit.navigating.reset();
+	kit.forgetHistory();
+	room.width = ROOM.width;
 	budget = new FakeBudget(backend);
 	shown = null;
 	loading = false;
 	layouts = new Map();
 	banks = new FakeBanks(backend);
+	changes = new FakeChanges(backend);
+	flow = new FakeFlow(backend);
 	clearUnsaved(); // stays from page to page in an open tab, and each test starts a new one
 });
 
 afterEach(async () => {
 	await settle(); // or a late request would reach the next test's backend
+	listener?.disconnect();
 	vi.useRealTimers();
 	cleanup(); // before anything can fail, or the page would stay for the next test
 	expect(backend.mistakes, 'requests the backend has no answer for').toEqual([]);
@@ -195,10 +229,14 @@ async function dataFor(path: string): Promise<Data> {
 export async function prepare(
 	path: string,
 	withLayout = false,
-	keepFocus = false
+	keepFocus = false,
+	how: kit.MoveType = 'link'
 ): Promise<() => Promise<void>> {
+	const type = shown ? how : 'enter';
+	const from = shown && kit.page.url;
+	if (shown && !kit.mayLeave(path, type)) return async () => {};
 	const isLatest = kit.begin();
-	const arrive = shown ? kit.navigating.start(path) : () => {};
+	const arrive = shown ? kit.navigating.start(path, type) : () => {};
 	const { id } = kit.routeOf(new URL(path, window.location.href));
 	if (!(id in kit.PAGES)) throw new Error(`There is no page at ${path} yet`);
 	const data = await dataFor(path); // which throws where a page redirects to
@@ -209,6 +247,8 @@ export async function prepare(
 	return async () => {
 		if (!isLatest()) return;
 		const focused = document.activeElement;
+		kit.enter(path, type);
+		kit.tell('on', from, type, new URL(path, window.location.href));
 		kit.visit(path, data);
 		kit.shown.Page = Page as unknown as typeof kit.shown.Page;
 		if (shown?.withLayout !== withLayout) {
@@ -219,6 +259,8 @@ export async function prepare(
 		await tick();
 		arrive();
 		kit.arrived(focused, keepFocus);
+		kit.tell('after', from, type, kit.page.url);
+		if (type === 'popstate') kit.restore();
 		await tick();
 	};
 }
@@ -235,8 +277,40 @@ export async function open(path: string, withLayout = false): Promise<void> {
 	await show();
 }
 
+/** Follows a link on the page that is open, which has the focus then. */
+export async function follow(link: HTMLElement): Promise<void> {
+	const href = link.getAttribute('href');
+	expect(href, 'where the link leads').not.toBeNull();
+	const { pathname, search, hash } = new URL(href!, kit.page.url);
+	link.focus();
+	let isHandled = false;
+	const watch = (event: Event) => {
+		isHandled = event.defaultPrevented; // by the page, which then goes there itself
+		event.preventDefault(); // nothing leads anywhere here
+	};
+	window.addEventListener('click', watch, { once: true });
+	await fireEvent.click(link);
+	window.removeEventListener('click', watch);
+	const isHere = pathname + search === kit.page.url.pathname + kit.page.url.search;
+	if (!isHandled && hash && isHere) {
+		document.getElementById(decodeURIComponent(hash.slice(1)))?.focus();
+	} else if (!isHandled) {
+		const keepFocus = link.closest('[data-sveltekit-keepfocus]') !== null;
+		const show = await prepare(pathname + search, shown?.withLayout, keepFocus);
+		await show();
+	}
+	await settle();
+}
+
+/** Goes back to where the page before was left, as the browser's own button does. */
+export async function goBack(): Promise<void> {
+	const show = await prepare(kit.previous().path, shown?.withLayout, false, 'popstate');
+	await show();
+	await settle();
+}
+
 kit.move.within = async (path, keepFocus) => {
-	const show = await prepare(path, shown?.withLayout, keepFocus);
+	const show = await prepare(path, shown?.withLayout, keepFocus, 'goto');
 	await show();
 };
 kit.move.reload = (path) => {
@@ -251,6 +325,31 @@ export async function settle(): Promise<void> {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		quiet = backend.pending === 0 ? quiet + 1 : 0;
 	}
+}
+
+const LIVE = ['status', 'alert', 'log'].map((role) => `[role="${role}"]`);
+const REGIONS = [...LIVE, '[aria-live="polite"]', '[aria-live="assertive"]', 'output'].join();
+let listener: MutationObserver | null = null;
+
+/**
+ * What screen readers say by themselves from now on. A live region is read when its words change.
+ * One that comes to the page with its words in it often isn't, so that doesn't count.
+ */
+export function listen(): string[] {
+	const heard: string[] = [];
+	const regions = () =>
+		[...document.querySelectorAll(REGIONS)].filter((one) => !one.parentElement?.closest(REGIONS));
+	const known = new Map(regions().map((region) => [region, textOf(region)]));
+	listener?.disconnect();
+	listener = new MutationObserver(() => {
+		for (const region of regions()) {
+			const words = textOf(region);
+			if (words && known.has(region) && known.get(region) !== words) heard.push(words);
+			known.set(region, words);
+		}
+	});
+	listener.observe(document.body, { subtree: true, childList: true, characterData: true });
+	return heard;
 }
 
 // Finding things

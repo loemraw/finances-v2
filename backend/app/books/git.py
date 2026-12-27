@@ -6,6 +6,7 @@ repository outright, so git never goes looking for one in a folder above.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -117,6 +118,20 @@ class Git:
             contents = dict(zip(blobs, self._contents(blobs.values()), strict=True))
             _remember(self._files, tree, contents)
         return self._files[tree]
+
+    def read(self, tree: str) -> Snapshot:
+        """The same without keeping it. Unlike the rest, any thread can use this at any time."""
+        blobs = self._list_blobs(tree)
+        return dict(zip(blobs, self._contents(blobs.values()), strict=True))
+
+    def last_before(self, moment: datetime) -> str | None:
+        """The newest commit from before then."""
+        seconds = math.ceil(moment.timestamp()) - 1
+        found = self._run(
+            *("rev-list", "--first-parent", "--max-count=1", f"--min-age={seconds}", "HEAD"),
+            codes=(0, 128),
+        )
+        return found.decode().strip() or None
 
     def history(self) -> dict[str, str | None]:
         """The ids of all commits, newest first, each with the one it took back, if any.
@@ -243,12 +258,14 @@ class Git:
     def _blobs_of(self, tree: str) -> dict[str, str]:
         """The books' files in a commit or tree, each with the id of its content."""
         if tree not in self._blobs:
-            entries = self._run("ls-tree", "-r", "-z", tree).split(b"\0")
-            split = [entry.split(b"\t", 1) for entry in entries if entry]
-            blobs = {os.fsdecode(path): details.split()[2].decode() for details, path in split}
-            books = {path: blob for path, blob in blobs.items() if is_journal(path)}
-            _remember(self._blobs, tree, books)
+            _remember(self._blobs, tree, self._list_blobs(tree))
         return self._blobs[tree]
+
+    def _list_blobs(self, tree: str) -> dict[str, str]:
+        entries = self._run("ls-tree", "-r", "-z", tree).split(b"\0")
+        split = [entry.split(b"\t", 1) for entry in entries if entry]
+        blobs = {os.fsdecode(path): details.split()[2].decode() for details, path in split}
+        return {path: blob for path, blob in blobs.items() if is_journal(path)}
 
     def _store_blobs(self, files: Snapshot, scratch: Path) -> dict[str, str]:
         if not files:

@@ -897,6 +897,10 @@
 		padding-left: var(--space-4);
 	}
 
+	.ui-table .ui-table__part[data-deeper] > th {
+		padding-left: var(--space-8);
+	}
+
 	.ui-table--targets [data-fold='action'] {
 		grid-row: 2 / 4;
 		align-self: end;
@@ -1148,21 +1152,9 @@
 		}
 	}
 
-	/* =========================================================================
-	 * Desktop Breakpoint (>= 768px)
-	 * ========================================================================= */
-
-	@media (min-width: 768px) {
-		.ui-skip-link__inner {
-			padding-inline: var(--layout-gutter-desktop);
-		}
-
-		.ui-topbar {
-			border-bottom: var(--topbar-border-width) solid var(--topbar-border-color);
-		}
-
+	/* The top bar needs more than the rest of the desktop layout, to fit its links in one row. */
+	@media (min-width: 880px) {
 		.ui-topbar__inner {
-			padding-inline: var(--layout-gutter-desktop);
 			min-height: 3rem;
 			align-items: stretch;
 		}
@@ -1206,6 +1198,24 @@
 
 		.ui-topbar__mobile-panel {
 			display: none;
+		}
+	}
+
+	/* =========================================================================
+	 * Desktop Breakpoint (>= 768px)
+	 * ========================================================================= */
+
+	@media (min-width: 768px) {
+		.ui-skip-link__inner {
+			padding-inline: var(--layout-gutter-desktop);
+		}
+
+		.ui-topbar {
+			border-bottom: var(--topbar-border-width) solid var(--topbar-border-color);
+		}
+
+		.ui-topbar__inner {
+			padding-inline: var(--layout-gutter-desktop);
 		}
 
 		.ui-container {
@@ -1400,6 +1410,30 @@
 			width: 20%;
 		}
 
+		.ui-table--reasons thead th:nth-child(1) {
+			width: 34%;
+		}
+
+		.ui-table--reasons thead th:nth-child(3) {
+			width: 12rem;
+		}
+
+		.ui-table--days thead th:nth-child(1) {
+			width: 9rem;
+		}
+
+		.ui-table--days thead th:nth-child(n + 2):nth-child(-n + 4) {
+			width: 10rem;
+		}
+
+		.ui-table--days thead th:nth-child(5) {
+			width: auto;
+		}
+
+		.ui-table--flow thead th:nth-child(2) {
+			width: 14rem;
+		}
+
 		.ui-table--targets thead th:nth-child(1) {
 			width: 29%;
 		}
@@ -1425,6 +1459,10 @@
 
 		.ui-table .ui-table__part > th {
 			padding-left: var(--space-8);
+		}
+
+		.ui-table .ui-table__part[data-deeper] > th {
+			padding-left: calc(var(--space-8) + var(--space-4));
 		}
 
 		.ui-figures {
@@ -1597,6 +1635,269 @@
 	/* "Clear search" does this. */
 	.ui-search__field input::-webkit-search-cancel-button {
 		display: none;
+	}
+
+	/* What a list was opened from, and what its transactions come to there. */
+	.ui-counted {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: var(--space-4);
+		margin-bottom: var(--space-3);
+	}
+
+	.ui-counted__total {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	/* The period that a page is about. */
+	.ui-period {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: var(--space-3);
+		margin-bottom: var(--space-5);
+	}
+
+	.ui-period__of {
+		grid-column: 1 / -1;
+	}
+
+	/* Only for screen readers, such as the figure that comes after something was chosen. */
+	.ui-announced {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	/* What the page answers, before any of the details. */
+	.ui-answer {
+		margin-bottom: var(--space-4);
+	}
+
+	.ui-answer__change {
+		font-size: var(--text-lg);
+		font-weight: var(--font-weight-regular);
+		line-height: var(--leading-tight);
+	}
+
+	.ui-answer__figure {
+		font-family: var(--font-mono);
+		font-size: var(--figure-value-size);
+		font-variant-numeric: tabular-nums;
+		letter-spacing: -0.02em;
+		white-space: nowrap;
+	}
+
+	.ui-answer__books {
+		display: flex;
+		flex-wrap: wrap;
+		column-gap: var(--space-4);
+	}
+
+	.ui-answer__books a {
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--layout-touch-min);
+	}
+
+	@media (min-width: 768px) {
+		.ui-answer__books a {
+			min-height: auto;
+		}
+	}
+
+	.ui-answer__note {
+		font-size: var(--text-sm);
+		color: var(--figure-notes-ink);
+	}
+
+	.ui-answer .ui-amount {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+	}
+
+	/* A title with the sum of the table under it, right above its figures. */
+	.ui-total {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding-inline-end: calc(var(--space-3) + var(--border-thin));
+	}
+
+	.ui-total__figure {
+		font-family: var(--font-mono);
+		font-size: var(--text-lg);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	/* A line over days. Nothing in it is only said by a color. */
+	.ui-line__plot {
+		background-color: var(--table-bg);
+		border: var(--border-thin) solid var(--table-border-color);
+	}
+
+	.ui-line__drawing {
+		display: block;
+		width: 100%;
+	}
+
+	.ui-line__period {
+		fill: var(--table-group-bg);
+	}
+
+	.ui-line__rule {
+		stroke: var(--table-border-color);
+		stroke-width: 1;
+	}
+
+	.ui-line__label {
+		fill: var(--table-aside-ink);
+		font-size: var(--text-xs);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.ui-line__path {
+		fill: none;
+		stroke: var(--color-ink-muted);
+		stroke-width: 1.5;
+		stroke-linejoin: round;
+	}
+
+	.ui-line__path[data-period] {
+		stroke: var(--color-accent);
+		stroke-width: 3;
+	}
+
+	.ui-line__pointer {
+		stroke: var(--color-ink);
+		stroke-width: 1;
+	}
+
+	.ui-line__point {
+		fill: var(--color-ink);
+		stroke: var(--table-bg);
+		stroke-width: 2;
+	}
+
+	/* One day's part of the drawing, which is a link. */
+	.ui-line__day {
+		fill: transparent;
+	}
+
+	.ui-line__said {
+		margin-top: var(--space-2);
+		font-size: var(--text-sm);
+		color: var(--table-aside-ink);
+	}
+
+	/* Money from left to right. */
+	.ui-flow {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-5);
+	}
+
+	.ui-flow svg {
+		display: block;
+		width: 100%;
+	}
+
+	.ui-flow__link {
+		fill: none;
+		stroke: var(--color-ink-muted);
+		stroke-opacity: 0.22;
+	}
+
+	.ui-flow__link[data-thin] {
+		stroke-opacity: 0.7;
+	}
+
+	.ui-flow__link[data-lit] {
+		stroke: var(--color-accent);
+		stroke-opacity: 0.5;
+	}
+
+	.ui-flow__link[data-lit][data-thin] {
+		stroke-opacity: 1;
+	}
+
+	.ui-flow__node {
+		fill: var(--color-ink-muted);
+	}
+
+	.ui-flow__node[data-lit] {
+		fill: var(--color-accent);
+	}
+
+	.ui-flow__name {
+		fill: var(--color-ink);
+		font-size: var(--text-xs);
+	}
+
+	/* Names stand on the flow, so each has the page's color around it. */
+	.ui-flow__outline {
+		stroke: var(--color-bg);
+		stroke-width: 3px;
+		stroke-linejoin: round;
+	}
+
+	/* Only the name looks like a link, not the amount. */
+	.ui-flow a {
+		text-decoration: none;
+	}
+
+	.ui-flow a .ui-flow__label {
+		text-decoration: underline;
+		text-decoration-skip-ink: none;
+		text-underline-offset: 0.15em;
+	}
+
+	.ui-flow__amount {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.ui-flow a:focus-visible {
+		outline: none;
+	}
+
+	.ui-flow a:focus-visible .ui-flow__name {
+		fill: var(--color-focus-ink);
+	}
+
+	.ui-flow a:focus-visible .ui-flow__outline {
+		stroke: var(--color-focus-bg);
+		stroke-width: 10px;
+	}
+
+	/* A phone is too narrow for four columns with names. The table under it says the same. */
+	@media (max-width: 767.98px) {
+		.ui-flow__diagram {
+			display: none;
+		}
+	}
+
+	@media (min-width: 768px) {
+		.ui-period {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: flex-start;
+			gap: var(--space-4);
+		}
+
+		.ui-period > .ui-field {
+			flex: 0 1 var(--field-width);
+		}
+
+		.ui-total {
+			padding-inline-end: calc(var(--table-padding-x) + var(--border-thin));
+		}
 	}
 
 	/* What was typed and what is in the books, next to each other if there's room. */
@@ -1802,14 +2103,25 @@
 		color: var(--table-aside-ink);
 	}
 
-	/* Over the page that is still open, wherever it is scrolled to, without moving it. */
+	/*
+	 * In the free space between the navigation and the title, or at the top of the window once that is
+	 * scrolled away. It takes no room, and what is under it can still be clicked.
+	 */
 	.ui-loading {
-		position: fixed;
-		z-index: 2;
-		top: var(--space-2);
-		left: 50%;
-		translate: -50%;
-		padding: var(--space-1) var(--space-3);
+		position: sticky;
+		z-index: 3;
+		top: var(--space-6);
+		display: flex;
+		align-items: flex-end;
+		justify-content: center;
+		height: 0;
+		pointer-events: none;
+	}
+
+	.ui-loading > span {
+		padding-inline: var(--space-3);
+		font-size: var(--text-xs);
+		line-height: var(--space-5);
 		background-color: var(--notice-bg);
 		color: var(--notice-ink);
 		border: var(--border-thin) solid var(--color-ink);

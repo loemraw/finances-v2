@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence, Set
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +23,7 @@ from ..services.errors import DomainValidationError, ServiceUnavailableError
 
 MAIN = "main.journal"
 _TIMEOUT_SECONDS = 120
+_PROCESSES = 4
 _CHECK = ["check", "commodities", "accounts"]
 _LIST = ["print", "-O", "json"]
 _LIST_IDS = ["tags", "^id$", "--values", "--parsed"]
@@ -104,6 +106,16 @@ class Hledger:
         steps = [part for command in commands for part in (command, ["echo", _BREAK])]
         output = self._run_all(folder, *steps, also=also)
         return output.split(f"{_BREAK}\n")[: len(commands)]
+
+    def outputs_at_once(
+        self, folder: Path, commands: Sequence[Sequence[str]], also: str
+    ) -> list[str]:
+        """The same from a few processes at once."""
+        count = min(_PROCESSES, len(commands))
+        with ThreadPoolExecutor(count) as pool:
+            shares = [commands[start::count] for start in range(count)]
+            answers = list(pool.map(lambda share: self.outputs(folder, share, also), shares))
+        return [answers[index % count][index // count] for index in range(len(commands))]
 
     def included_files(self, folder: Path) -> frozenset[str]:
         """The files the books consist of. This runs none of the commands a file may name."""
@@ -349,6 +361,12 @@ def without_lot(name: str) -> str:
 def exact_account(name: str) -> str:
     """Like `exact_name`, for all postings of an account, those to its lots included."""
     return f"{exact_name(name).removesuffix('$')}(:[{{].*)?$"
+
+
+def exact_accounts(names: Iterable[str]) -> str:
+    """The same for several accounts."""
+    # Without any names this fits nothing, because no account is called an empty name.
+    return "|".join(map(exact_account, names)) or "^$"
 
 
 def query_terms(text: str) -> list[str]:
