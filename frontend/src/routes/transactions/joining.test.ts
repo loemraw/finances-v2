@@ -80,7 +80,7 @@ describe('joining two transactions into a move', () => {
 		});
 		expect(transactions.get(id).kind).toBe('move');
 		expect(listed().filter((who) => who === PAYMENT)).toHaveLength(1);
-		expect(screen.queryByText(QUESTION)).toBeNull();
+		await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
 

@@ -201,7 +201,7 @@ export class FakeTransactions {
 			['GET', /^\/api\/categories$/, () => ({ status: 200, body: this.categories() })],
 			['POST', /^\/api\/transactions$/, (_, body) => this.create(body)],
 			['GET', /^\/api\/payees$/, () => ({ status: 200, body: this.payees() })],
-			['GET', /^\/api\/transactions\/([^/]+)\/halves$/, (_, __, id) => this.halves(id)],
+			['GET', /^\/api\/transactions\/([^/]+)\/halves$/, (_, __, id) => this.sayHalves(id)],
 			['POST', /^\/api\/transactions\/([^/]+)\/join$/, (_, body, id) => this.join(id, body)],
 			['POST', /^\/api\/transactions\/review$/, (_, body) => this.markAll(body)],
 			['POST', /^\/api\/transactions\/([^/]+)\/apart$/, (_, body, id) => this.takeApart(id, body)],
@@ -382,7 +382,7 @@ export class FakeTransactions {
 			.slice(0, 5);
 	}
 
-	private halves(id: string): Answer | null {
+	private sayHalves(id: string): Answer | null {
 		if (!this.has(id)) return null;
 		return { status: 200, body: { transactions: this.halvesOf(id) } };
 	}
