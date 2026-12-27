@@ -72,7 +72,7 @@ describe('connecting', () => {
 		await openBanks();
 		expect(document.body).toHaveTextContent('No banks connected yet');
 		expect(document.body).toHaveTextContent("on Plaid's page");
-		expect(document.body).toHaveTextContent('add your banks at SimpleFIN');
+		expect(document.body).toHaveTextContent('Add your banks at SimpleFIN. It gives you a token');
 		expect(screen.queryByRole('form')).toBeNull();
 		expect(screen.getAllByRole('button', { name: /^Connect/ })).toHaveLength(2);
 
@@ -105,7 +105,7 @@ describe('connecting', () => {
 		await waitFor(() => section(NEW));
 		await settle();
 		expect(document.body).not.toHaveTextContent('No banks connected yet');
-		expect(section(NEW)).toHaveTextContent('Not synced yet');
+		expect(section(NEW)).toHaveTextContent('Nothing brought in yet');
 		expect(section(NEW)).toHaveTextContent(`${NEW} is connected. Choose what to bring in.`);
 		expect(amountsIn(textOf(placeOf(picker('Online Savings'))))).toEqual(['8,000.10']);
 		expect(amountsIn(textOf(placeOf(picker('Double Cash'))))).toEqual(['-1,850.75']);

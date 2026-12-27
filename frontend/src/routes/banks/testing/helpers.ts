@@ -66,10 +66,25 @@ export function addBanks() {
 	return { books, listed, twoBanks, vanguard };
 }
 
-export async function openBanks(): Promise<void> {
+/** The button to the accounts that were left out. */
+export const MORE = /^Bring in \d+ more accounts?$/;
+
+/** Opens the page as it comes. What's left out of a bank that has more is behind a button. */
+export async function openFolded(): Promise<void> {
 	await open('/banks');
 	await screen.findByRole('heading', { level: 1, name: 'Banks' });
 	await settle();
+}
+
+/** Shows what's left out of every bank. */
+export async function unfold(): Promise<void> {
+	for (const button of screen.queryAllByRole('button', { name: MORE })) button.click();
+	await settle();
+}
+
+export async function openBanks(): Promise<void> {
+	await openFolded();
+	await unfold();
 }
 
 // Finding things

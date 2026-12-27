@@ -27,9 +27,21 @@
 		busy: boolean;
 		/** Raises if it's refused, and then everything stays as it was chosen. */
 		onbring: (body: Schemas['BankAccountsIn']) => Promise<void>;
+		/** Whether anything is chosen. */
+		isFilledIn: boolean;
+		oncancel?: () => void;
 	}
 
-	let { left, connection, free, banks, busy, onbring }: Props = $props();
+	let {
+		left,
+		connection,
+		free,
+		banks,
+		busy,
+		onbring,
+		isFilledIn = $bindable(),
+		oncancel
+	}: Props = $props();
 
 	const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
 
@@ -73,6 +85,9 @@
 	const names = $derived(tellApart(rows));
 	const freeNames = $derived(tellApart(free));
 	const chosen = $derived(choices.filter((choice) => choice.way !== ''));
+	$effect(() => {
+		isFilledIn = chosen.length > 0;
+	});
 	const isWaiting = $derived(connection.waiting_for_history);
 
 	async function bring(event: SubmitEvent) {
@@ -100,10 +115,19 @@
 
 	onDestroy(() => {
 		isGone = true;
+		isFilledIn = false;
 	});
 </script>
 
-<form class="ui-panel" aria-labelledby="{id}-title" novalidate onsubmit={bring} bind:this={form}>
+<form
+	class="ui-panel"
+	aria-labelledby="{id}-title"
+	novalidate
+	tabindex="-1"
+	data-bring-in
+	onsubmit={bring}
+	bind:this={form}
+>
 	<fieldset class="ui-form" disabled={bringing || isWaiting}>
 		<h3 id="{id}-title" class="ui-panel__title">Accounts to bring in</h3>
 		<ul class="ui-rows">
@@ -181,6 +205,9 @@
 				<Button type="submit" variant="primary" disabled={busy || bringing || chosen.length === 0}>
 					Bring in
 				</Button>
+				{#if oncancel}
+					<Button onclick={oncancel}>Cancel</Button>
+				{/if}
 				<span class="ui-form__saving" aria-live="polite">
 					{bringing && !isWaiting ? 'Bringing in…' : ''}
 				</span>

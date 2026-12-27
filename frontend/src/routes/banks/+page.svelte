@@ -62,6 +62,7 @@
 	const hasPlaid = $derived(page.state === 'ready' && page.plaid.ready);
 	/** Without a bank yet, both ways to connect one are explained instead of being on top. */
 	const isChoosing = $derived(hasPlaid && connections.length === 0 && opened === null);
+	const hasAccounts = $derived(connections.some((c) => c.accounts.some((at) => at.account)));
 	const free = $derived.by(() => {
 		const listed = connections.flatMap((c) => c.accounts.filter((at) => at.listed));
 		const kept = new Set(listed.map((at) => at.account));
@@ -361,7 +362,7 @@
 		{#snippet actions()}
 			{#if connections.length > 1}
 				<Button
-					variant="primary"
+					variant={hasAccounts ? 'primary' : 'secondary'}
 					data-sync-all
 					disabled={idle.length === 0 || isStale}
 					onclick={() => sync(idle)}>Sync all</Button
@@ -407,7 +408,7 @@
 			</div>
 		{:else if result}
 			<div class="ui-section" tabindex="-1" data-result>
-				<Notice tone="status"><SaidText said={result} /></Notice>
+				<Notice tone={result.failed ? 'error' : 'status'}><SaidText said={result} /></Notice>
 			</div>
 		{/if}
 
@@ -433,7 +434,7 @@
 						</div>
 						<div class="ui-panel ui-stack">
 							<h2 class="ui-panel__title">SimpleFIN</h2>
-							<p>You add your banks at SimpleFIN, and paste the token you get there here.</p>
+							<p>Add your banks at SimpleFIN. It gives you a token to paste here.</p>
 							<div>
 								<Button data-connect="simplefin" onclick={() => open('simplefin')}
 									>Connect SimpleFIN</Button

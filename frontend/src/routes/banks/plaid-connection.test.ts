@@ -294,15 +294,15 @@ describe('"Sync all"', () => {
 			'3 new transactions'
 		);
 		expect(alertsAt(TWO_BANKS)).toContain("SimpleFIN didn't answer.");
-		expect(alertsIn(document.body)).toHaveLength(1);
+		expect(alertsIn(document.body), 'one there, and the summary').toHaveLength(2);
 		expect(backend.sent).toHaveLength(3);
 		// SimpleFIN's connection has two banks, and both couldn't be synced.
-		expect(statusText()).toContain(
-			`2 of 4 banks synced. 3 new transactions. ${TWO_BANKS} needs a look.`
+		expect(alertsIn(document.body)[0]).toHaveTextContent(
+			`2 of 4 banks synced. 3 new transactions. ${TWO_BANKS} couldn't be synced.`
 		);
 		const link = (name: string) => screen.getAllByRole('link', { name })[0]!;
 		expect(hrefOf(link('3 new transactions'))).toBe('/transactions?q=status%3A%21');
-		expect(link(`${TWO_BANKS} needs a look.`)).toHaveAttribute('href', `#${second.id}`);
+		expect(link(`${TWO_BANKS} couldn't be synced.`)).toHaveAttribute('href', `#${second.id}`);
 		expect(section(TWO_BANKS)).toHaveAttribute('id', second.id);
 		expect(screen.getByRole('button', { name: ALL })).toBeEnabled();
 	});
@@ -335,7 +335,7 @@ describe('"Sync all"', () => {
 		await openBanks();
 		await press(ALL);
 		await waitFor(() =>
-			expect(statusText()).toContain(
+			expect(alertsIn(document.body).map(textOf)).toContain(
 				'2 of 4 banks synced. Ally Bank needs you to log in again. Chase needs you to log in again.'
 			)
 		);

@@ -65,6 +65,9 @@
 	}: Props = $props();
 
 	let open = $state<'token' | 'disconnect' | null>(null);
+	/** Whether someone wants to bring in more than what's in, and whether they chose something. */
+	let bringsMore = $state(false);
+	let isFilledIn = $state(false);
 	let error = $state<string | null>(null);
 	/** The answer to what's owed that was given last, and what came of it. */
 	let said = $state.raw<{ id: string; owed: string; state: 'saving' | 'saved' | null } | null>(
@@ -86,6 +89,10 @@
 	);
 	const names = $derived(tellApart(here));
 	const left = $derived(connection.accounts.filter((at) => at.account === null));
+	/** What was left out on purpose is out of the way, but not what was refused or is filled in. */
+	const isBringInOpen = $derived(
+		here.length === 0 || bringsMore || isFilledIn || left.some((at) => at.problem)
+	);
 	const isPlaid = $derived(connection.provider === 'plaid');
 	const atPlaid = $derived(
 		connection.problem?.needs_login ? 'Log in again' : 'Choose accounts at the bank'
@@ -128,6 +135,7 @@
 			const answer = api.POST('/api/connections/{connection_id}/accounts', { params: path, body });
 			const now = await afterSync(before, unwrap(answer));
 			await ondone(describeBringingIn(before, now), now);
+			bringsMore = false;
 		});
 	}
 
@@ -200,6 +208,17 @@
 		onplaid(true);
 	}
 
+	function bringMore() {
+		bringsMore = true;
+		void focusOn('[data-bring-in]');
+	}
+
+	function bringNoMore() {
+		bringsMore = false;
+		isFilledIn = false;
+		void focusOn('[data-more]');
+	}
+
 	function close() {
 		const opener = open;
 		open = null;
@@ -223,16 +242,20 @@
 		<div>
 			<h2 id="{id}-name" class="ui-section__title">{connection.name}</h2>
 			<p>
-				{connection.synced
-					? `Synced ${formatWhen(connection.synced)}`
-					: 'Not synced yet'}{connection.next_sync
-					? `. Next at ${formatTime(connection.next_sync)}.`
-					: ''}
+				{#if here.length === 0}
+					Nothing brought in yet
+				{:else}
+					{connection.synced
+						? `Synced ${formatWhen(connection.synced)}`
+						: 'Not synced yet'}{connection.next_sync
+						? `. Next at ${formatTime(connection.next_sync)}.`
+						: ''}
+				{/if}
 			</p>
 		</div>
 		<div class="ui-form__actions">
 			<Button
-				variant={isOnly && !needsPerson ? 'primary' : 'secondary'}
+				variant={isOnly && here.length > 0 && !needsPerson ? 'primary' : 'secondary'}
 				disabled={busy || isStale}
 				onclick={sync}
 			>
@@ -358,7 +381,22 @@
 			{/each}
 		</ul>
 	{/if}
-	{#if left.length > 0}
-		<BringInForm {left} {connection} {free} {banks} busy={busy || isStale} onbring={bring} />
+	{#if left.length > 0 && isBringInOpen}
+		<BringInForm
+			{left}
+			{connection}
+			{free}
+			{banks}
+			busy={busy || isStale}
+			bind:isFilledIn
+			onbring={bring}
+			oncancel={bringsMore ? bringNoMore : undefined}
+		/>
+	{:else if left.length > 0}
+		<div>
+			<Button data-more disabled={busy || isStale} onclick={bringMore}>
+				Bring in {left.length} more {left.length === 1 ? 'account' : 'accounts'}
+			</Button>
+		</div>
 	{/if}
 </section>

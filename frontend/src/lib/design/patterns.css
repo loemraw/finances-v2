@@ -1580,6 +1580,7 @@
 		flex-direction: column;
 		gap: var(--space-3);
 		margin-bottom: var(--space-5);
+		scroll-margin-top: var(--space-5);
 	}
 
 	:is(.ui-table, .ui-panel, .ui-table-footer) + .ui-section {

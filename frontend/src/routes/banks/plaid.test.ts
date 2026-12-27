@@ -103,7 +103,7 @@ describe('connecting with Plaid', () => {
 		expect(screen.queryByRole('link', { name: CONTINUE })).toBeNull();
 		expect(choices(section(CHASE))).toEqual([LEAVE, LEAVE, LEAVE]);
 		expect(amountsIn(textOf(placeOf(picker('Plaid Card'))))).toEqual(['-410.75']);
-		expect(section(CHASE)).toHaveTextContent('Not synced yet');
+		expect(section(CHASE)).toHaveTextContent('Nothing brought in yet');
 		expect(section(CHASE).contains(document.activeElement), 'the focus is there').toBe(true);
 		expect(document.body).not.toHaveTextContent('No banks connected yet');
 		if (others) for (const name of [TWO_BANKS, VANGUARD]) expect(isThere(name)).toBe(1);

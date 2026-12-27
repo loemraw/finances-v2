@@ -43,6 +43,7 @@ import {
 	show,
 	SINCE,
 	TWO_BANKS,
+	unfold,
 	VANGUARD,
 	WHICH
 } from './testing/helpers';
@@ -287,6 +288,7 @@ describe('waiting for the history', () => {
 		release();
 		await waitFor(() => linkTo(pathTo('Assets:Citi:Pocket money')));
 		await settle();
+		await unfold();
 		expect(field(SINCE, bringInForm('Citi'))).toBeEnabled();
 		expect(within(section('Citi')).getByRole('button', { name: 'Sync' })).toBeEnabled();
 	});
@@ -314,6 +316,7 @@ describe('waiting for the history', () => {
 			await waitFor(() => expect(section('Citi')).toHaveTextContent(said), { timeout: 5000 });
 			expect(section('Citi')).not.toHaveTextContent(NO_HISTORY_YET);
 			expect(alertsIn(document.body).map(textOf)).toEqual(isEnough ? [] : [NO_HISTORY.message]);
+			await unfold();
 			expect(picker('Plaid Savings')).toBeEnabled();
 		},
 		15_000

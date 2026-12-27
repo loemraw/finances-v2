@@ -35,15 +35,19 @@ import {
 	KIND,
 	LEAVE,
 	linkTo,
+	MORE,
 	openBanks,
+	openFolded,
 	OWED,
 	pathOf,
 	picker,
 	placeOf,
 	section,
+	show,
 	SINCE,
 	submit,
 	TWO_BANKS,
+	unfold,
 	VANGUARD,
 	WHICH
 } from './testing/helpers';
@@ -60,6 +64,95 @@ async function expectNothingSent(): Promise<void> {
 	await settle();
 	expect(backend.sent).toEqual([]);
 }
+
+describe('accounts that were left out on purpose', () => {
+	const more = (connection: string) =>
+		within(section(connection)).queryAllByRole('button', { name: MORE }).map(textOf);
+	const forms = () => screen.queryAllByRole('form', { name: 'Accounts to bring in' });
+
+	it('are behind a button, and again after a second thought', async () => {
+		addBanks();
+		await openFolded();
+		expect(forms()).toEqual([]);
+		expect(more(TWO_BANKS)).toEqual(['Bring in 2 more accounts']);
+
+		await press('Bring in 2 more accounts', section(TWO_BANKS));
+		await settle();
+		expect(forms()).toEqual([bringInForm(TWO_BANKS)]);
+		expect(bringInForm(TWO_BANKS)).toHaveFocus();
+		expect(more(TWO_BANKS)).toEqual([]);
+
+		await decide('Sapphire', ADD);
+		await press('Cancel', bringInForm(TWO_BANKS));
+		await settle();
+		expect(forms()).toEqual([]);
+		expect(within(section(TWO_BANKS)).getByRole('button', { name: MORE })).toHaveFocus();
+		await press('Bring in 2 more accounts', section(TWO_BANKS));
+		expect(choices(section(TWO_BANKS))).toEqual([LEAVE, LEAVE]);
+	});
+
+	it('are in view as long as nothing is in', async () => {
+		banks.addConnection([
+			banks.accountAt('Citi', 'Double Cash', '5.00'),
+			banks.accountAt('Citi', 'Savings', '6.00')
+		]);
+		await openFolded();
+		expect(more('Citi')).toEqual([]);
+		expect(within(bringInForm('Citi')).queryByRole('button', { name: 'Cancel' })).toBeNull();
+
+		await addAs('Double Cash', 'Checking');
+		await bringIn('Citi');
+		await waitFor(() => expect(more('Citi')).toEqual(['Bring in 1 more account']));
+		expect(forms()).toEqual([]);
+	});
+
+	it("stay in view when one of them couldn't come in", async () => {
+		const { listed } = addBanks();
+		listed.joint.problem = { message: 'Its balance is no number.', url: null };
+		await openFolded();
+		expect(forms()).toEqual([bringInForm(TWO_BANKS)]);
+		expect(alertsIn(bringInForm(TWO_BANKS)).map(textOf)).toEqual(['Its balance is no number.']);
+		expect(more(VANGUARD)).toEqual(['Bring in 2 more accounts']);
+	});
+
+	it('stay in view while one is filled in and another one comes in elsewhere', async () => {
+		const [cash, savings] = [
+			banks.accountAt('Citi', 'Double Cash', '5.00'),
+			banks.accountAt('Citi', 'Savings', '6.00')
+		];
+		const connection = banks.addConnection([cash, savings]);
+		await openFolded();
+		const place = await decide('Savings', ADD);
+		await type(field('Name', place), 'Holidays');
+		cash.account = backend.addAccount({ name: 'Double Cash', bank: 'Citi' });
+		banks.syncByItself(connection);
+		show(true); // looks again
+		await waitFor(() => expect(choices()).toEqual([ADD]));
+		await settle();
+		expect(field('Name', placeOf(picker('Savings')))).toHaveValue('Holidays');
+	});
+});
+
+describe('a bank of which nothing is in', () => {
+	const isMain = (name: string) =>
+		within(section(name)).getByRole('button', { name: 'Sync' }).dataset.variant === 'primary';
+
+	it('says so, and leads to bringing something in before syncing', async () => {
+		banks.nextSync = '2026-12-25T11:30:00Z';
+		banks.addConnection([banks.accountAt('Citi', 'Double Cash', '5.00')]);
+		await openFolded();
+		expect(section('Citi')).toHaveTextContent('Nothing brought in yet');
+		expect(section('Citi')).not.toHaveTextContent(/Not synced|Next at/);
+		expect(isMain('Citi')).toBe(false);
+
+		await addAs('Double Cash', 'Checking');
+		await bringIn('Citi');
+		await waitFor(() => expect(section('Citi')).toHaveTextContent(/Synced .* Next at/));
+		await settle();
+		expect(section('Citi')).not.toHaveTextContent('Nothing brought in yet');
+		expect(isMain('Citi')).toBe(true);
+	});
+});
 
 describe('accounts that are left out', () => {
 	it('stay left out until someone chooses something else', async () => {
@@ -144,7 +237,10 @@ describe('accounts that are left out', () => {
 			change: () => Object.assign(listed.joint, fixed)
 		};
 		await press('Sync', section(TWO_BANKS));
-		await waitFor(() => expect(chosen(picker('Joint'))).toBe(LEAVE));
+		await waitFor(() => expect(alertsIn(document.body)).toEqual([]));
+		await settle();
+		await unfold();
+		expect(chosen(picker('Joint'))).toBe(LEAVE);
 		expect(amountsIn(textOf(placeOf(picker('Joint'))))).toEqual(['77.05']);
 	});
 
@@ -289,6 +385,8 @@ describe('"Add it"', () => {
 		await waitFor(() => linkTo(pathTo('Assets:Chase:Sapphire')));
 		await settle();
 
+		expect(screen.queryByRole('combobox', { name: 'Joint' })).toBeNull();
+		await press('Bring in 1 more account', section(TWO_BANKS));
 		expect(chosen(picker('Joint'))).toBe(LEAVE);
 		expect(noField(KIND)).toBe(true);
 		expect(button()).toBeDisabled();
@@ -692,6 +790,7 @@ describe('bringing in', () => {
 		await press('Try again');
 		await waitFor(() => expect(statusText()).not.toMatch(/couldn't refresh/i));
 		linkTo(pathTo('Assets:Ally Bank:Joint'));
+		await unfold();
 		expect(chosen(picker('Sapphire'))).toBe(LEAVE);
 		expect(backend.sent).toHaveLength(1);
 	});

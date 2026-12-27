@@ -18,7 +18,7 @@ export interface Result {
 	failed?: boolean;
 }
 
-export type Said = Pick<Result, 'text' | 'links'>;
+export type Said = Pick<Result, 'text' | 'links' | 'failed'>;
 
 export interface Banks {
 	connections: Connection[];
@@ -115,12 +115,12 @@ export function describeBringingIn(before: Connection, now: Connection): Said | 
 		: { text: 'Nothing was brought in.' };
 }
 
-/** What only the person can do about a problem. */
-function describeNeed(problem: Problem | null | undefined): string {
+/** What's wrong, in short. The rest is said where it is. */
+function describeTrouble(problem: Problem | null | undefined): string {
 	if (problem?.needs_login) {
 		return 'needs you to log in again';
 	}
-	return problem?.needs_token ? 'needs a new setup token' : 'needs a look';
+	return problem?.needs_token ? 'needs a new setup token' : "couldn't be synced";
 }
 
 /** What syncing several connections did. A connection can have more than one bank. */
@@ -140,7 +140,7 @@ export function describeSyncs(before: Connection[], now: Connection[]): Said {
 		total += banks.length || 1;
 		if (connection.problem || connection.synced === known.synced) {
 			behind += banks.length || 1;
-			troubles.push({ text: `${connection.name} ${describeNeed(connection.problem)}.`, href });
+			troubles.push({ text: `${connection.name} ${describeTrouble(connection.problem)}.`, href });
 			continue;
 		}
 		added += connection.last_sync?.added ?? 0;
@@ -148,7 +148,7 @@ export function describeSyncs(before: Connection[], now: Connection[]): Said {
 			const problem = here.find((at) => at.bank === bank && at.problem)?.problem;
 			if (problem) {
 				behind += 1;
-				troubles.push({ text: `${bank} ${describeNeed(problem)}.`, href });
+				troubles.push({ text: `${bank} ${describeTrouble(problem)}.`, href });
 			}
 		}
 	}
@@ -159,7 +159,8 @@ export function describeSyncs(before: Connection[], now: Connection[]): Said {
 		text: [`${synced} synced.`, news, ...troubles.map(({ text }) => text)]
 			.filter(Boolean)
 			.join(' '),
-		links: [...found, ...troubles]
+		links: [...found, ...troubles],
+		failed: behind > 0
 	};
 }
 
