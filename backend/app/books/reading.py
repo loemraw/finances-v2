@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -35,11 +35,13 @@ from .journal import (
     Document,
     encode,
     new_id,
+    parts_of,
     posting_lines,
     single_transaction,
     transaction_id,
     with_id,
 )
+from .lost import find_lost
 from .records import Snapshot
 from .refusals import Known, ask_for_asset, example_asset, explain
 
@@ -95,6 +97,12 @@ def read_text(
     if given and entry_id and given != entry_id:
         raise DomainValidationError(OTHER_ID)
     above = text.replace("\r\n", "\n").partition(cleaned)[0]
+    refuse_lost(
+        cleaned,
+        _text_of(entry_id, documents),
+        known.accounts,
+        lines_above=above.count("\n"),
+    )
     reader = _Reader(
         above=above,
         text=cleaned,
@@ -108,12 +116,30 @@ def read_text(
         found = reader.ask(_ALONE)
         needs_others = found.has_lots or found.has_balance
     except UnreadableError:
-        # It's about a lot that was bought in another transaction, unless this fails as well.
-        reader.ask(_WITHOUT_LOTS)
+        # It's about a lot that was bought in another transaction, unless this fails as well. What
+        # `= 100 USD` adds depends on the others too.
+        if not any("=" in posting.amount for posting in parts_of(cleaned).postings):
+            reader.ask(_WITHOUT_LOTS)
         needs_others = True
     if needs_others:
         found = reader.ask([], with_others=True)
     return found.read(posting_lines(above + cleaned), example_asset(reader.lines, known.assets))
+
+
+def refuse_lost(
+    text: str, before: str | None, accounts: Collection[str], *, lines_above: int = 0
+) -> None:
+    """Raise if a line doesn't count any more that did in the text before."""
+    if found := find_lost(text, before, accounts):
+        message, line = found
+        raise UnreadableError(message, line and line + lines_above)
+
+
+def _text_of(entry_id: str | None, documents: Mapping[str, Document]) -> str | None:
+    for document in documents.values() if entry_id else ():
+        if entry_id and (index := document.find(entry_id)) is not None:
+            return document.blocks[index].text
+    return None
 
 
 class _Reader:

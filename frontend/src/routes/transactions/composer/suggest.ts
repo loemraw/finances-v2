@@ -16,6 +16,8 @@ export interface Place {
 	/** What's chosen, if there is something and it's all in this line. */
 	chosen: { from: number; to: number } | null;
 	wanted: Wanted | null;
+	/** "Add a split" made the line, and a split is hardly ever a move. */
+	isSplit: boolean;
 }
 
 interface Known {
@@ -32,6 +34,8 @@ interface Known {
 interface Choice extends Suggestion {
 	/** What it can be found by, besides its name and its text. */
 	also?: string;
+	/** It comes after all others, however well it fits. */
+	isLast?: boolean;
 }
 
 /** What fits where someone is typing. */
@@ -107,7 +111,7 @@ function suggestAsset(amount: Piece, place: Place, { words, used }: Known): Sugg
 
 function suggestAccount(piece: Piece, place: Place, known: Known): Suggestions | null {
 	const { names, present, onnew } = known;
-	const { wanted, isAsked, chosen, at } = place;
+	const { wanted, isSplit, isAsked, chosen, at } = place;
 	const inside = insideOf(piece);
 	const { from, to, text } = inside;
 	const gap = inside.from > piece.from ? undefined : '  ';
@@ -120,7 +124,14 @@ function suggestAccount(piece: Piece, place: Place, known: Known): Suggestions |
 			([id, { isClosed }]) =>
 				(isLooking && id === text) || (!isClosed && !(wanted && present.includes(id)))
 		)
-		.map(([id, { title, bank }]) => ({ name: title, text: id, detail: id, gap, also: bank ?? '' }));
+		.map(([id, { title, bank }]) => ({
+			name: title,
+			text: id,
+			detail: id,
+			gap,
+			also: bank ?? '',
+			isLast: isSplit
+		}));
 	const categories: Choice[] = names.categories.map((id) => ({
 		name: nameOf(id, names),
 		text: id,
@@ -130,7 +141,7 @@ function suggestAccount(piece: Piece, place: Place, known: Known): Suggestions |
 	const choices =
 		wanted === 'another account'
 			? own
-			: wanted === 'category'
+			: isSplit
 				? [...categories, ...own]
 				: [...own, ...categories];
 	if (isLooking) {
@@ -179,7 +190,11 @@ function offer(piece: Piece, place: Place, choices: Choice[], now: string): Sugg
 	const found = choices
 		.map((choice) => ({ choice, rank: rankOf(choice, query, words) }))
 		.filter(({ rank }) => rank !== null)
-		.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
+		.sort(
+			(a, b) =>
+				Number(a.choice.isLast ?? false) - Number(b.choice.isLast ?? false) ||
+				(a.rank ?? 0) - (b.rank ?? 0)
+		)
 		.map(({ choice }) => choice);
 	const isDone = found.length === 1 && found[0]?.text.trim() === now;
 	if (found.length === 0 || (isDone && !place.isAsked)) {

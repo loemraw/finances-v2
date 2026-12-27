@@ -127,7 +127,11 @@
 	}
 
 	async function cancel() {
-		keepText(transaction.id, null);
+		if (isMissing) {
+			tellGone(transaction.id);
+		} else {
+			keepText(transaction.id, null);
+		}
 		await onclose();
 		if (isMissing) {
 			// Its row stayed until now, to say so.
@@ -162,9 +166,13 @@
 	const UNDO_THAT = 'If it was deleted by mistake, undo that on the History page.';
 
 	function explainMissing() {
+		const sentence = `${title} isn't in your books any more`;
+		problem = `${sentence}${busy === 'saving' ? ", so this can't be saved" : ''}. ${UNDO_THAT}`;
 		isMissing = true;
+		isConfirming = false;
 		halves = null;
-		problem = `${title} isn't in your books any more, so this can't be saved. ${UNDO_THAT}`;
+		// The button that found out isn't there any more.
+		void focusLost(() => section?.querySelector<HTMLElement>('[data-close]'));
 	}
 
 	async function explain(err: unknown, done: string) {
@@ -487,7 +495,7 @@
 					</div>
 				</div>
 			{:else if isMissing}
-				<div><Button onclick={cancel}>Close</Button></div>
+				<div><Button data-close onclick={cancel}>Close</Button></div>
 			{:else if !(isOffering && chosen)}
 				<div class="ui-form__actions">
 					<Button type="submit" variant="primary" {disabled}>Save</Button>

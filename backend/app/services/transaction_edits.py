@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 
-from ..books import Books, Draft, Names, posted_accounts, table, without_lot
+from ..books import Books, Draft, Names, posted_accounts, refuse_lost, table, without_lot
 from ..money import plain
 from ..schemas import (
     EntryOut,
@@ -141,9 +141,11 @@ def replace_entry(
     books: Books, entry_id: str, *, expected: str, text: str, new_categories: Sequence[str]
 ) -> EntryOut:
     with books.plainly(text, entry_id), books.write("Edit a transaction") as draft:
-        draft.message = f"Edit {titled(draft.unchanged(entry_id, expected).text)}"
+        before = draft.unchanged(entry_id, expected).text
+        draft.message = f"Edit {titled(before)}"
         names = draft.names()
         draft.replace(entry_id, text, expected=expected)
+        refuse_lost(draft.entry(entry_id).text, before, names.accounts)
         if new_categories:
             _declare_categories(draft, names, entry_id, new_categories)
         # Read before the save counts, because nothing may fail after that.
