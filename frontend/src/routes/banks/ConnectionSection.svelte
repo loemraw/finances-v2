@@ -133,7 +133,8 @@
 		const before = connection;
 		return run(async () => {
 			const answer = api.POST('/api/connections/{connection_id}/accounts', { params: path, body });
-			const now = await afterSync(before, unwrap(answer));
+			const asked = body.accounts.map(({ id }) => id);
+			const now = await afterSync(before, unwrap(answer), asked);
 			await ondone(describeBringingIn(before, now), now);
 			bringsMore = false;
 		});

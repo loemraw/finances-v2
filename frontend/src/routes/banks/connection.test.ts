@@ -37,6 +37,7 @@ import {
 	LEAVE,
 	linkTo,
 	openBanks,
+	PATIENCE,
 	OWED,
 	pathOf,
 	picker,
@@ -143,15 +144,16 @@ describe('syncing', () => {
 		}
 	];
 
-	it.each(FAILURES)('says why it failed when $what, and works again', async (failure) => {
+	it.each(FAILURES)('says why it failed when $what, and works again', PATIENCE, async (failure) => {
 		addBanks();
 		await openBanks();
 		await decide('Joint', HERE);
 		failure.start();
 		await press('Sync', section(TWO_BANKS));
 
-		await waitFor(() =>
-			expect(alertsIn(section(TWO_BANKS)).map(textOf).join()).toContain(failure.reason)
+		await waitFor(
+			() => expect(alertsIn(section(TWO_BANKS)).map(textOf).join()).toContain(failure.reason),
+			PATIENCE
 		);
 		expect(alertsIn(document.body)).toHaveLength(1);
 		for (const { place } of accountPlaces()) expect(alertsIn(place)).toEqual([]);

@@ -40,6 +40,7 @@ import {
 	openFolded,
 	OWED,
 	pathOf,
+	PATIENCE,
 	picker,
 	placeOf,
 	section,
@@ -708,7 +709,7 @@ describe('bringing in', () => {
 		}
 	];
 
-	it.each(FAILURES)('keeps everything when $what, and can be sent again', async (failure) => {
+	it.each(FAILURES)('keeps everything when $what, to send again', PATIENCE, async (failure) => {
 		const { listed, books } = addBanks();
 		await openBanks();
 		await fillIn();

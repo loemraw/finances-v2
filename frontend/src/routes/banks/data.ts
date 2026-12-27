@@ -1,4 +1,4 @@
-import { api, isUnanswered, reasonFor, unwrap, type Schemas } from '$lib/api/client';
+import { api, ApiError, isUnanswered, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import { loadBook, loadProblem, type Fetch } from '$lib/books/book';
 import { searchAddress } from '$lib/navigation';
 import { loadAccounts, type Account, type Kind } from '../accounts/data';
@@ -47,33 +47,60 @@ export async function loadBanksPage(fetch?: Fetch): Promise<BanksPage> {
 }
 
 const THREE_SECONDS = 3000;
+const MOST_FAILURES = 3;
 
-/** The connection after a sync that was asked for, once nothing runs there. Null if none came. */
-async function lookFor(before: Connection): Promise<Connection | null> {
+/**
+ * Wait until nothing runs at a connection. `isFollowed` is whether something did. Null if the
+ * connection is gone or was never reached. Raises if something ran, and then the app is out of reach.
+ */
+async function follow(id: string): Promise<{ now: Connection; isFollowed: boolean } | null> {
+	let isFollowed = false;
+	let failures = 0;
 	for (;;) {
-		const { connections } = await unwrap(api.GET('/api/connections'));
-		const now = connections.find(({ id }) => id === before.id);
-		if (!now?.syncing) {
-			return now && now.last_sync?.at !== before.last_sync?.at ? now : null;
+		try {
+			const { connections } = await unwrap(api.GET('/api/connections'));
+			const now = connections.find((connection) => connection.id === id);
+			if (!now?.syncing) {
+				return now ? { now, isFollowed } : null;
+			}
+			isFollowed = true;
+			failures = 0;
+		} catch (err) {
+			failures += 1;
+			if (failures === MOST_FAILURES) {
+				if (isFollowed) {
+					throw err;
+				}
+				return null;
+			}
 		}
 		await new Promise((resolve) => setTimeout(resolve, THREE_SECONDS));
 	}
 }
 
 /**
- * What a connection is like after a sync. It can take minutes, and a proxy may give up on the answer
- * before, while the app goes on. Then it's looked up.
+ * What a connection is like after a sync, which was to bring in the accounts in `asked` if there are
+ * any. It can take minutes, and a proxy may give up on the answer before, while the app goes on. The
+ * browser may then ask again by itself, which is refused. So both are looked up.
  */
 export async function afterSync(
 	before: Connection,
-	answer: Promise<Schemas['SyncOut']>
+	answer: Promise<Schemas['SyncOut']>,
+	asked?: string[]
 ): Promise<Connection> {
 	try {
 		return (await answer).connection;
 	} catch (err) {
-		const now = isUnanswered(err) ? await lookFor(before).catch(() => null) : null;
-		if (now) {
-			return now;
+		const isRefused = err instanceof ApiError && err.status === 409;
+		const found = isRefused || isUnanswered(err) ? await follow(before.id) : null;
+		if (found) {
+			const { now, isFollowed } = found;
+			const isNew = now.last_sync?.at !== before.last_sync?.at;
+			const isIn = now.accounts.some((at) => at.account !== null && asked?.includes(at.id));
+			// With accounts, it may be refused for another reason, which has to be said.
+			if (isRefused ? isFollowed || isIn || (isNew && !asked) : isNew) {
+				return now;
+			}
 		}
 		throw err;
 	}

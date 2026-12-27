@@ -178,6 +178,9 @@ export const alertsIn = (scope: HTMLElement) =>
 		.queryAllByRole('alert')
 		.filter((alert) => textOf(alert) !== '');
 
+/** The page tries a few times before it says that the app can't be reached. */
+export const PATIENCE = { timeout: 15_000 };
+
 /** That a reason is shown in a form: as an alert, or at its field. */
 export async function expectReason(form: () => HTMLElement, reason: string): Promise<void> {
 	await waitFor(() => {
@@ -189,7 +192,7 @@ export async function expectReason(form: () => HTMLElement, reason: string): Pro
 			.flatMap((ids) => ids.split(' ').map((id) => document.getElementById(id)))
 			.map((element) => element?.textContent ?? '');
 		expect([...alerts, ...atFields].join('\n')).toContain(reason);
-	});
+	}, PATIENCE);
 }
 
 // Doing things

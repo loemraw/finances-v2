@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { api, ApiError, reasonFor, unwrap } from '$lib/api/client';
+	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
 	import { Button, focusLost, LoadProblem, Notice, PageHeader } from '$lib/ui';
@@ -182,15 +182,6 @@
 			: [...shown, changed];
 	}
 
-	/** Show the sync that was in the way of another one. False if there is none to be seen. */
-	async function showOther(before: Connection): Promise<boolean> {
-		await refresh(false);
-		const now = connections.find(({ id }) => id === before.id);
-		const said = now && describeSync(before, now);
-		results = said ? [...results, { at: before.id, ...said }] : results;
-		return now !== undefined && (now.syncing || now.last_sync?.at !== before.last_sync?.at);
-	}
-
 	/** Sync one after the other. One that fails doesn't stop the next. */
 	async function sync(chosen: Connection[]) {
 		let isChanged = false;
@@ -214,9 +205,7 @@
 				}
 				results = said === null ? results : [...results, { at: before.id, ...said }];
 			} catch (err) {
-				if (!(err instanceof ApiError && err.status === 409 && (await showOther(before)))) {
-					results = [...results, { at: before.id, text: reasonFor(err), failed: true }];
-				}
+				results = [...results, { at: before.id, text: reasonFor(err), failed: true }];
 			} finally {
 				syncing.delete(before.id);
 			}
