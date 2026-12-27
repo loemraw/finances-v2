@@ -428,6 +428,7 @@ def test_an_account_with_only_recent_transactions(banks: Banks) -> None:
     while try_savings(banks):
         assert time.monotonic() - started < 60
         time.sleep(1)
+    assert time.monotonic() - started > 19
     savings_is_whole(banks, "4799.00", without="Old gift")
 
 
