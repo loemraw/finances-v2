@@ -15,7 +15,7 @@ import {
 	transactions
 } from '../accounts/testing/harness';
 import { outsideBooks } from '../transactions/testing/fake-transactions';
-import { dayAfter, MOST_DAYS, worth, type Later } from './testing/fake-changes';
+import { dayAfter, MOST_DAYS, worth, type Later, type Since } from './testing/fake-changes';
 import {
 	addTwoDays,
 	asked,
@@ -247,11 +247,14 @@ describe('day by day', () => {
 	});
 });
 
-describe('what came in later', () => {
-	const add = (payee: string, date = '2026-12-20') =>
-		transactions.get(
-			transactions.add(`${date} * ${payee}\n    Expenses:Food  19.41 USD\n    ${CHECKING}`)
-		);
+describe('what changed since', () => {
+	/** A purchase, which isn't in the books anymore if it was deleted. */
+	function add(payee: string, since: Since['since'] = 'added'): Since {
+		const entry = `2026-12-20 * ${payee}\n    Expenses:Food  19.41 USD\n    ${CHECKING}`;
+		const it =
+			since === 'deleted' ? outsideBooks(entry) : transactions.get(transactions.add(entry));
+		return { ...it, since };
+	}
 	const later = (says: Partial<Later>): Later => ({
 		...{ said: '325640.12', says: '325581.69', effect: '-58.43', others: '0', transactions: [] },
 		...says
@@ -278,40 +281,73 @@ describe('what came in later', () => {
 				return closed === null || element.closest('summary') !== null;
 			});
 
-	it('says what the books said then, and opens to list what came in', async () => {
+	const PAYEES = ['Corner Market', 'Gas Station', 'Bakery'];
+
+	/** What the open list says about a payee, and nothing about another one or above it. */
+	function listedAs(payee: string): string {
+		const others = [...PAYEES.filter((one) => one !== payee), 'the books said'];
+		let found = [...document.body.querySelectorAll('*')]
+			.filter((element) => textOf(element).includes(payee))
+			.at(-1);
+		expect(found, payee).toBeDefined();
+		const isItsOwn = (element: Element | null | undefined) =>
+			element != null && !others.some((words) => textOf(element).includes(words));
+		while (isItsOwn(found?.parentElement)) found = found!.parentElement!;
+		return textOf(found!);
+	}
+
+	/** Which of the three it says, each at most once. */
+	const happened = (words: string) => [
+		...new Set((words.match(/\b(added|changed|deleted)\b/gi) ?? []).map((one) => one.toLowerCase()))
+	];
+
+	it('says what the books said then, and opens to list what changed', async () => {
 		addTwoDays();
-		const gone = outsideBooks(`2026-12-19 * Bakery\n    Expenses:Food  4.10 USD\n    ${CHECKING}`);
-		changes.cameIn(
+		const gone = add('Bakery', 'deleted');
+		changes.changedSince(
 			TWO_DAYS_AGO,
-			later({ transactions: [add('Corner Market'), add('Gas Station'), gone] })
+			later({ transactions: [add('Corner Market'), add('Gas Station', 'changed'), gone] })
 		);
 		await openChanges();
 
 		expect(asked('/api/changes/later')).toEqual({ day: TWO_DAYS_AGO });
 		expect(said()).toMatch(/On Dec 22, the books said \$325,640\.12/);
-		expect(said()).toMatch(/3 transactions/);
-		expectAmount(said(), '−$58.43');
+		expect(said()).toMatch(
+			/Since then, 3 transactions from before were added, changed or deleted, −\$58\.43/
+		);
+		expect(said(), 'a deleted one never came in').not.toMatch(/came in/i);
 		expect(isShown('Corner Market')).toBe(false);
 
 		await fireEvent.click(opener());
 		await settle();
-		for (const payee of ['Corner Market', 'Gas Station', 'Bakery']) {
-			expect(isShown(payee), payee).toBe(true);
-		}
+		for (const payee of PAYEES) expect(isShown(payee), payee).toBe(true);
+		expect(happened(listedAs('Corner Market'))).toEqual(['added']);
+		expect(happened(listedAs('Gas Station'))).toEqual(['changed']);
+		expect(happened(listedAs('Bakery'))).toEqual(['deleted']);
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
-	it('says it for one transaction, with a plus sign for more', async () => {
-		addTwoDays();
-		changes.cameIn(TWO_DAYS_AGO, later({ effect: '19.41', transactions: [add('Refund')] }));
-		await openChanges();
-		expect(said()).toMatch(/\b1 transaction\b/);
-		expectAmount(said(), '+$19.41');
-	});
+	it.each(['added', 'changed', 'deleted'] as const)(
+		'says it for one transaction that was %s, with a plus sign for more',
+		async (since) => {
+			addTwoDays();
+			const transactions = [add('Bakery', since)];
+			changes.changedSince(TWO_DAYS_AGO, later({ effect: '19.41', transactions }));
+			await openChanges();
+
+			// It may say which it was right away, or that it's one of the three.
+			const words = `(added, changed or deleted|${since})`;
+			const sentence = `Since then, 1 transaction from before was ${words}, \\+\\$19\\.41`;
+			expect(said()).toMatch(new RegExp(sentence));
+			await fireEvent.click(opener());
+			await settle();
+			expect(happened(listedAs('Bakery'))).toEqual([since]);
+		}
+	);
 
 	it('says what is not from transactions, such as a price, also when that is all', async () => {
 		addTwoDays();
-		changes.cameIn(TWO_DAYS_AGO, later({ effect: '0', others: '7.25' }));
+		changes.changedSince(TWO_DAYS_AGO, later({ effect: '0', others: '7.25' }));
 		await openChanges();
 		expect(said()).toMatch(/On Dec 22, the books said \$325,640\.12/);
 		expectAmount(said(), '+$7.25');
@@ -320,7 +356,10 @@ describe('what came in later', () => {
 
 	it('takes its figures from the server, and names both kinds', async () => {
 		addTwoDays();
-		changes.cameIn(TWO_DAYS_AGO, later({ others: '7.25', transactions: [add('Corner Market')] }));
+		changes.changedSince(
+			TWO_DAYS_AGO,
+			later({ others: '7.25', transactions: [add('Corner Market')] })
+		);
 		await openChanges();
 		for (const amount of ['−$58.43', '+$7.25']) expectAmount(said(), amount);
 		expect(said()).not.toMatch(/51\.18|19\.41/);
@@ -330,12 +369,12 @@ describe('what came in later', () => {
 		addTwoDays();
 		await openChanges();
 		expect(asked('/api/changes/later')).toEqual({ day: TWO_DAYS_AGO });
-		expect(said()).not.toMatch(/the books said|came in/i);
+		expect(said()).not.toMatch(/the books said|from before/i);
 	});
 
 	it('does not hold up the page', async () => {
 		addTwoDays();
-		changes.cameIn(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
+		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
 		const release = backend.hold('GET', /changes\/later/);
 		await openChanges();
 
@@ -359,7 +398,7 @@ describe('what came in later', () => {
 
 	it('is about the day that is shown, also when the answer for another one is late', async () => {
 		addTwoDays();
-		changes.cameIn(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
+		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
 		const release = backend.hold('GET', /changes\/later\?day=2026-12-22/);
 		await openChanges();
 		await chooseSince('A week ago');
@@ -371,7 +410,7 @@ describe('what came in later', () => {
 
 	it('goes away when another day is chosen', async () => {
 		addTwoDays();
-		changes.cameIn(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
+		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
 		await openChanges();
 		expect(said()).toContain('the books said');
 		await chooseSince('A week ago');
@@ -380,7 +419,7 @@ describe('what came in later', () => {
 
 	it('is only about the net worth', async () => {
 		addTwoDays();
-		changes.cameIn(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
+		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
 		await openChanges();
 		backend.reads.length = 0;
 		await choose(ofField(), 'Checking');

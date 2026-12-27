@@ -228,6 +228,29 @@ describe('where money came from and went', () => {
 		expect(said()).toMatch(/no price/i);
 	});
 
+	it.each([
+		['spent', 'out'],
+		['earned', 'in']
+	] as const)(
+		'does not say that nothing happened when all that was %s has no price',
+		async (_, way) => {
+			addAccounts();
+			backend.addAsset('JPY', 'Japanese Yen');
+			const unknown = worth(null, ['JPY']);
+			flow.between('2026-12-01', '2026-12-31', {
+				...{ in: worth('0'), out: worth('0'), left: unknown, nodes: [], links: [] },
+				[way]: unknown
+			});
+			await openFlow();
+
+			expect(said()).toMatch(/JPY|Japanese Yen/);
+			expect(said()).toMatch(/no price/i);
+			expect(said()).not.toMatch(/no money|nothing|came in or went out/i);
+			expect(document.body).not.toHaveTextContent(/null|undefined|NaN/);
+			expect(screen.queryByRole('alert')).toBeNull();
+		}
+	);
+
 	it('is no failure when nothing happened', async () => {
 		addAccounts();
 		await openFlow();
