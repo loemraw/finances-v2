@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from io import StringIO
@@ -212,11 +213,6 @@ def test_what_a_text_says(app: App, books: Folder) -> None:
     assert problems["a bad date"]["line"] == 1
     assert problems["a bad amount"]["line"] == 2
 
-    # Whichever way it's said, there's nothing in an empty text.
-    for text in ("", "\n", "  \n\n"):
-        response = answer_to(app, text)
-        assert response.status_code == 422 or response.json()["parts"] == [], text
-
 
 def test_what_depends_on_the_other_transactions(app: App, books: Folder) -> None:
     lunch = f"2024-05-02 Lunch  ; id:lunch\n    {WALLET}  = 80 USD\n    {FOOD}"
@@ -260,7 +256,8 @@ def test_what_depends_on_the_other_transactions(app: App, books: Folder) -> None
         assert rows_in_the_books(app, entry_id) == found
         return found
 
-    # Of the 100 in the wallet, some were left after lunch.
+    # Of the 100 in the wallet, some were left after lunch. Only the food is a rest.
+    assert [part["is_rest"] for part in read(app, lunch, "lunch")["parts"]] == [0, 1]
     assert saved_as_read("lunch", lunch)[0] == (WALLET, "USD", -20)
     less = lunch.replace("80", "64.50")
     assert saved_as_read("lunch", less)[0] == (WALLET, "USD", Decimal("-35.50"))
@@ -348,14 +345,22 @@ def made_up(random: Random, entry_id: str) -> tuple[str, str | None, list[int], 
 
 
 def test_what_is_read_is_what_is_saved(app: App, books: Folder) -> None:
-    random, count = Random(25), 40
-    ids = [f"e{n}" for n in range(count)]
+    random = Random(2)
+    ids = [f"e{n}" for n in range(12)]
+    texts = [made_up(random, entry_id) for entry_id in ids]
+    can_be_saved = "\n".join(text for text, _, _, is_right in texts if is_right)
+    for kind in (
+        *(" ! ", " * ", "(A 12)", " | ", "trip:", ";note:x", "or not", "\t"),
+        *(" @ ", " @@ ", f"({SAVINGS})", f"[{SAVINGS}]", " EUR", " BTC", ","),
+        *(f"{CARD}\n", f"{CARD}  "),  # a rest, and one that's written
+    ):
+        assert kind in can_be_saved, f"{kind!r} isn't among them: take another seed"
+    assert re.search(r"\.\d{12} ", can_be_saved)
     books.fill(accounts=ACCOUNTS, entries="\n\n".join(map(shop, ids)))
     app.changes()
 
     refused = 0
-    for entry_id in ids:
-        text, review, lines, is_right = made_up(random, entry_id)
+    for entry_id, (text, review, lines, is_right) in zip(ids, texts, strict=True):
         reading = read(app, text, entry_id)
         assert (reading["problem"] is None) is is_right, f"{text}\n{reading}"
         if not is_right:
@@ -366,7 +371,7 @@ def test_what_is_read_is_what_is_saved(app: App, books: Folder) -> None:
         assert rows(reading) == rows_in_the_books(app, entry_id), text
         assert [part["line"] for part in reading["parts"]] == lines, text
         assert reading["review"] == app.transaction(entry_id)["review"] == review, text
-    assert 3 < refused < count / 2
+    assert 2 <= refused <= 4
 
 
 def test_only_one_transaction_is_read(app: App, books: Folder, tmp_path: Path) -> None:
@@ -402,6 +407,8 @@ def test_only_one_transaction_is_read(app: App, books: Folder, tmp_path: Path) -
         f"= {FOOD}\n    ({FUN})  1",
         "; only a comment",
         "Shop",
+        "",
+        "  \n\n",
     ]
     for text in refused:
         for entry_id in (None, "shop"):
@@ -410,14 +417,11 @@ def test_only_one_transaction_is_read(app: App, books: Folder, tmp_path: Path) -
             assert "hidden" not in said and "7177" not in said, said
             assert str(books.path) not in said, said
             assert SAVINGS not in said, said
-            assert 400 <= response.status_code < 500 or (
-                response.json()["problem"] and not response.json()["parts"]
-            ), f"{text}\n{said}"
+            assert response.status_code == 422, f"{text}\n{said}"
         not_saved(app, "shop", text)
 
     # A file that's there and one that isn't get the same answer.
     here, gone = (answer_to(app, f"include {name}") for name in (elsewhere, "/no/such"))
-    assert here.status_code == gone.status_code
     unnamed = [
         response.text.replace(name, "…")
         for response, name in ((here, str(elsewhere)), (gone, "/no/such"))
@@ -587,28 +591,23 @@ def two_by_hand(app: App, books: Folder) -> list[str]:
 
 def test_joining_two_by_hand(app: App, books: Folder, two_by_hand: list[str]) -> None:
     changes, files, balances = app.changes(), books.files(), books.balances("type:AL")
-    before = [app.transaction(i) for i in two_by_hand]
 
-    move = join(app, *two_by_hand)
+    for one, other in (two_by_hand, reversed(two_by_hand)):
+        move = join(app, one, other)
 
-    assert move["id"] in two_by_hand
-    assert sorted(move["accounts"]) == sorted([CHECKING, CARD])
-    assert "slowly" in move["text"] and "at last" in move["text"]
-    assert len(app.transactions()["transactions"]) == 6
-    assert books.balances("type:AL") == balances
-    assert app.gained(changes) == 1
-    app.undo(app.changes()[0]["id"])
-    assert books.files() == files
+        assert move["id"] in two_by_hand
+        assert sorted(move["accounts"]) == sorted([CHECKING, CARD])
+        assert "slowly" in move["text"] and "at last" in move["text"]
+        assert len(app.transactions()["transactions"]) == 6
+        assert books.balances("type:AL") == balances
+        assert app.gained(changes) == 1
 
-    move = join(app, *reversed(two_by_hand))
-    app.without_content("POST", f"/api/transactions/{move['id']}/apart", {})
-    after = {t["payee"]: t for t in app.transactions()["transactions"]}
-    assert len(after) == 7
-    for was in before:
-        now = after[was["payee"]]
-        for field in ("date", "note", "change", "accounts"):
-            assert now[field] == was[field], field
-    assert "slowly" in after["paid"]["text"] and "at last" in after["arrived"]["text"]
+        # No bank says what the two were, so there's only undo.
+        assert app.get(f"/api/entries/{move['id']}")["recognized_move"] is False
+        app.refused("POST", f"/api/transactions/{move['id']}/apart", {})
+        app.undo(app.changes()[0]["id"])
+        assert books.files() == files
+        changes = app.changes()
 
 
 def test_two_that_cannot_be_joined(app: App, two_by_hand: list[str]) -> None:

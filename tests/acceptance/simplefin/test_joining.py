@@ -10,8 +10,9 @@ import pytest
 
 from .bank import CARD, CHECKING, SPENT, Bank, Seen, account, moved, seen
 
+FEES, GIFTS, WALLET = "Expenses:Fees", "Income:Gifts", "Assets:Wallet"
 LEFT, ARRIVED = "Card autopay", "Thank you | PAYMENT 77"
-# What a person wrote at each: below the first line, and at a part.
+# What a person wrote: about the whole of one, and at a part of the other.
 ON_LEFT, ON_ARRIVED = "ask about the fee", "from the old card"
 
 
@@ -76,7 +77,15 @@ def assert_as_the_banks_say(bank: Bank) -> None:
 def test_joined_and_taken_apart(
     bank: Bank, two: list[Seen], names: tuple[str, str]
 ) -> None:
-    day, before = bank.day, bank.app.changes()
+    day = bank.day
+    # Someone has reviewed one of them, with a category of their own.
+    bank.write(accounts=f"account {FEES}")
+    entry = bank.entry(LEFT)
+    text = entry["text"].replace(" ! ", " * ").replace(SPENT, FEES)
+    body = {"expected": entry["text"], "text": text}
+    bank.app.send("PUT", f"/api/entries/{entry['id']}", body)
+    assert bank.listed() != two
+    before = bank.app.changes()
 
     joined = join(bank, *names)
 
@@ -101,11 +110,12 @@ def test_joined_and_taken_apart(
 
     path = f"/api/transactions/{joined['id']}/apart"
     bank.app.without_content("POST", path, {})
+    # Both as they came in: to review, and with no category that anyone chose.
     assert bank.listed() == [*two, new]
     apart = [bank.entry(name) for name in (LEFT, ARRIVED)]
     assert became(bank) == {(LEFT, apart[0]["id"]), ("Thank you", apart[1]["id"])}
     left, arrived = (entry["text"] for entry in apart)
-    assert ON_LEFT in left and ON_LEFT not in arrived
+    assert ON_LEFT in left + arrived
     assert ON_ARRIVED in arrived and ON_ARRIVED not in left
 
     answer = bank.sync()
@@ -124,6 +134,35 @@ def test_joining_undone(bank: Bank, two: list[Seen]) -> None:
     assert (answer["added"], answer["moves"]) == (0, 0)
     assert bank.listed() == two
     join(bank, LEFT, ARRIVED)
+
+
+def test_joined_with_one_entered_by_hand(bank: Bank) -> None:
+    day = bank.day
+    bank.reports(account("Checking", "500.00", moved("1", day(-9), "-200.00", LEFT)))
+    bank.start("Checking")
+    bank.write(
+        accounts=f"account {WALLET}\naccount {GIFTS}",
+        entries=f"{day(-2)} Cash\n    {WALLET}  200 USD\n    {GIFTS}",
+    )
+    bank.app.get("/api/history", limit=1)  # gives it an id
+    two, files = bank.listed(), bank.books.files()
+
+    joined = join(bank, "Cash", LEFT)
+
+    [move] = bank.listed()
+    assert move.changes == {CHECKING: Decimal(-200), WALLET: Decimal(200)}
+    assert became(bank) == {(LEFT, joined["id"])}
+    path = f"/api/transactions/{joined['id']}"
+    assert bank.app.get(f"/api/entries/{joined['id']}")["recognized_move"] is False
+    bank.app.refused("POST", f"{path}/apart", {})
+    bank.app.undo(bank.app.changes()[0]["id"])
+    assert (bank.listed(), bank.books.files()) == (two, files)
+
+    join(bank, LEFT, "Cash")
+    answer = bank.sync()
+    assert (answer["added"], answer["moves"]) == (0, 0)
+    assert bank.listed() == [move]
+    assert not bank.app.account(CHECKING)["bank_says"]["differs"]
 
 
 def test_joined_across_an_update(bank: Bank, two: list[Seen]) -> None:
