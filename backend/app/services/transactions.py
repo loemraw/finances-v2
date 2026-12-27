@@ -16,7 +16,6 @@ from itertools import islice
 from ..books import (
     Books,
     Draft,
-    PastBooks,
     amounts_of,
     any_name,
     exact_name,
@@ -255,13 +254,14 @@ def read_transaction(answers: Sequence[str], entry_id: str, text: str) -> Transa
     return _transactions(found, _printed(costs), {entry_id: text})[0]
 
 
-def list_found(
-    books: Books | PastBooks, terms: Sequence[str], texts: Mapping[str, str]
-) -> dict[int, TransactionOut]:
-    """All that hledger finds, by the place in the books."""
-    found, costs = map(
-        _printed, books.outputs(*_print_commands(books.names().assets, terms).values())
-    )
+def list_commands(symbols: Iterable[str], terms: Sequence[str]) -> list[list[str]]:
+    """What to ask hledger to list all that it finds. `read_list` reads the answers."""
+    return list(_print_commands(symbols, terms).values())
+
+
+def read_list(answers: Sequence[str], texts: Mapping[str, str]) -> dict[int, TransactionOut]:
+    """Each transaction by its place in the books."""
+    found, costs = map(_printed, answers)
     places = [printed.place[1] for printed in found]
     return dict(zip(places, _transactions(found, costs, texts), strict=True))
 

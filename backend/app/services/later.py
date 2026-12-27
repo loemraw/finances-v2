@@ -21,7 +21,7 @@ from .changes import Holdings, net_worth_accounts, read_worth
 from .errors import DomainValidationError
 from .overview import by_name, needed_main_asset
 from .prices import value_of
-from .transactions import list_found
+from .transactions import list_commands, read_list
 
 # Enough to multiply and add up the largest amounts without rounding.
 _DIGITS = 100
@@ -134,8 +134,11 @@ def _what_they_did(
     narrowed = [f"tag:^id$={any_name(sorted(ids))}"] if len(ids) <= _MOST_TO_FIND else []
     # By the day of each part, which may have one of its own.
     days = ["-e", str(day + timedelta(days=1))]
-    exact = exactly(books.names().assets)
-    [moves] = books.outputs(["register", "-O", "csv", *exact, *days, f"acct:{own}", *narrowed])
+    symbols = books.names().assets
+    moves, *listed = books.outputs(
+        ["register", "-O", "csv", *exactly(symbols), *days, f"acct:{own}", *narrowed],
+        *list_commands(symbols, narrowed),
+    )
     changed: defaultdict[int, defaultdict[str, Decimal]]
     changed = defaultdict(lambda: defaultdict(Decimal))
     for row in table(moves):
@@ -143,6 +146,6 @@ def _what_they_did(
             changed[int(row["txnidx"])][asset] += quantity
     return {
         one.id: (one, changed[place])
-        for place, one in list_found(books, narrowed, texts).items()
+        for place, one in read_list(listed, texts).items()
         if one.id in ids and place in changed
     }
