@@ -127,6 +127,7 @@ class ProblemOut(BaseModel):
     message: str
     url: str | None
     needs_login: bool  # which the app can ask for, at Plaid
+    needs_token: bool  # another setup token from SimpleFIN
 
 
 class HoldingOut(BaseModel):
@@ -264,13 +265,38 @@ class BankAccountOut(BaseModel):
     last4: str | None
 
 
+class LastSyncOut(BaseModel):
+    """What the last sync that was tried did, whoever or whatever started it."""
+
+    at: datetime
+    added: int
+    moves: int
+    balances: int
+    left_out: int  # accounts in the books that couldn't be updated
+
+
 class ConnectionOut(BaseModel):
     id: str
     provider: Provider
     name: str
     synced: datetime | None
+    next_sync: datetime | None  # null if it doesn't sync by itself
+    syncing: bool
+    last_sync: LastSyncOut | None
     problem: ProblemOut | None
     accounts: list[BankAccountOut]
+
+
+class AlertOut(BaseModel):
+    """`login` if only the person can help, and `stale` if syncs have failed for days."""
+
+    kind: Literal["login", "stale"]
+    text: str
+    connection: str
+
+
+class AlertsOut(BaseModel):
+    alerts: list[AlertOut]
 
 
 class DisconnectedOut(BaseModel):

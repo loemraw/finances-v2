@@ -102,7 +102,7 @@ describe('a connection at Plaid', () => {
 		backend.failNext('POST', /\/sync$/, reason, status);
 		await press('Sync', section(CHASE));
 		await waitFor(() => expect(alertsAt(CHASE)).toContain(reason));
-		expect(section(CHASE)).toHaveTextContent('Synced Dec 24, 3:04 PM');
+		expect(section(CHASE)).toHaveTextContent('Synced today, 3:04 PM');
 		expect(statusText()).toBe('');
 		within(section(CHASE)).getByRole('button', { name: CHOOSE });
 	});

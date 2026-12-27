@@ -1838,6 +1838,12 @@
 		top: var(--space-2);
 	}
 
+	/* On every page, so it takes little more room than its link. */
+	.ui-notice.ui-alerts {
+		margin-bottom: var(--space-4);
+		padding-block: var(--space-1);
+	}
+
 	/* A bank or account can have a name of two letters. */
 	.ui-page-back a {
 		min-width: var(--layout-touch-min);
