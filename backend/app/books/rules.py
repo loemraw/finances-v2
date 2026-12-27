@@ -117,21 +117,22 @@ class _Found:
 
 
 def _find_rules(documents: Mapping[str, Document]) -> list[_Found]:
-    comma = {
-        block.key[1]
+    marks = {
+        block.key[1]: "," if block.has_decimal_comma else "."
         for document in documents.values()
         for block in document.blocks
-        if block.key and block.key[0] == "commodity" and block.has_decimal_comma
+        if block.key and block.key[0] == "commodity" and block.has_example
     }
     return [
-        _Found(file, block, _read_monthly(block.text, comma) or _read_other(block.text))
+        _Found(file, block, _read_monthly(block.text, marks) or _read_other(block.text))
         for file, document in documents.items()
         for block in document.blocks
         if block.text.startswith("~")
     ]
 
 
-def _read_monthly(text: str, with_comma: set[str]) -> MonthlyRule | None:
+def _read_monthly(text: str, decimal_marks: Mapping[str, str]) -> MonthlyRule | None:
+    """`decimal_marks` has the one of each asset with a `commodity` directive that shows it."""
     header, *lines = text.split("\n")
     postings = [line for line in lines if not line.lstrip().startswith(";")]
     dates = _MONTHLY_RE.match(header)
@@ -146,7 +147,7 @@ def _read_monthly(text: str, with_comma: set[str]) -> MonthlyRule | None:
     symbol = (target["symbol"] or target["left_symbol"]).strip('"')
     written = target["left_sign"] or "" if target["left_number"] else target["sign"]
     number = _read_number(
-        written + (target["left_number"] or target["number"]), has_comma=symbol in with_comma
+        written + (target["left_number"] or target["number"]), decimal_marks.get(symbol)
     )
     if number is None or (end is not None and end <= first):
         return None
@@ -159,13 +160,19 @@ def _read_monthly(text: str, with_comma: set[str]) -> MonthlyRule | None:
     )
 
 
-def _read_number(text: str, *, has_comma: bool) -> Decimal | None:
-    decimal, thousands = (",", ".") if has_comma else (".", ",")
-    whole, _, fraction = text.partition(decimal)
-    grouped = rf"-?\d{{1,3}}(?:{re.escape(thousands)}\d{{3}})+"
-    if not re.fullmatch(rf"-?\d*|{grouped}", whole) or not re.fullmatch(r"\d*", fraction):
+def _read_number(text: str, decimal_mark: str | None) -> Decimal | None:
+    """The number as hledger reads it. The asset's own mark matters only if there's just one."""
+    marks = re.findall(r"[.,]", text)
+    if len(set(marks)) > 1:
+        decimal_mark = marks[-1]  # 1,500.00
+    elif len(marks) > 1:
+        decimal_mark = None  # 1,500,000
+    elif marks and decimal_mark is None:
+        decimal_mark = marks[0]  # 1,500 is one and a half
+    whole, _, fraction = text.partition(decimal_mark) if decimal_mark else (text, "", "")
+    if not re.fullmatch(r"-?(?:\d+(?:[.,]\d+)*)?", whole) or not re.fullmatch(r"\d*", fraction):
         return None
-    return Decimal(f"{whole.replace(thousands, '')}.{fraction}0")
+    return Decimal(f"{re.sub('[.,]', '', whole)}.{fraction}0")
 
 
 def _read_other(text: str) -> OtherRule:
