@@ -1,0 +1,2245 @@
+{
+ "connect": {
+  "open": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:06Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:05.951876846Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-17"
+     },
+     "event_name": "HANDOFF",
+     "timestamp": "2026-12-27T01:01:33Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-18",
+      "view_name": "SUCCESS"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:32Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-18"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:01:32Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-18",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:31Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-19",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:25Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-20"
+     },
+     "event_name": "SUBMIT_CREDENTIALS",
+     "timestamp": "2026-12-27T01:01:23Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-20",
+      "view_name": "CREDENTIAL"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:19Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-21"
+     },
+     "event_name": "SELECT_INSTITUTION",
+     "timestamp": "2026-12-27T01:01:19Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "brand_name": "First Platypus Bank",
+      "request_id": "request-21"
+     },
+     "event_name": "SELECT_BRAND",
+     "timestamp": "2026-12-27T01:01:14Z"
+    },
+    {
+     "event_id": "event-11",
+     "event_metadata": {
+      "institution_search_query": "Platypus",
+      "request_id": "request-21"
+     },
+     "event_name": "SEARCH_INSTITUTION",
+     "timestamp": "2026-12-27T01:01:11Z"
+    },
+    {
+     "event_id": "event-12",
+     "event_metadata": {
+      "request_id": "request-21",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:09Z"
+    },
+    {
+     "event_id": "event-13",
+     "event_metadata": {
+      "request_id": "request-16"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:01:08Z"
+    },
+    {
+     "event_id": "event-14",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:01:06Z"
+    },
+    {
+     "event_id": "event-15",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:06Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:06Z"
+    }
+   ],
+   "finished_at": "2026-12-27T01:01:32.796709202Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_109508",
+       "name": "First Platypus Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:05.951876846Z"
+  },
+  "connected": {
+   "events": [
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-18",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:31Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-19",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:25Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-20"
+     },
+     "event_name": "SUBMIT_CREDENTIALS",
+     "timestamp": "2026-12-27T01:01:23Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-20",
+      "view_name": "CREDENTIAL"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:19Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-21"
+     },
+     "event_name": "SELECT_INSTITUTION",
+     "timestamp": "2026-12-27T01:01:19Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "brand_name": "First Platypus Bank",
+      "request_id": "request-21"
+     },
+     "event_name": "SELECT_BRAND",
+     "timestamp": "2026-12-27T01:01:14Z"
+    },
+    {
+     "event_id": "event-11",
+     "event_metadata": {
+      "institution_search_query": "Platypus",
+      "request_id": "request-21"
+     },
+     "event_name": "SEARCH_INSTITUTION",
+     "timestamp": "2026-12-27T01:01:11Z"
+    },
+    {
+     "event_id": "event-12",
+     "event_metadata": {
+      "request_id": "request-21",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:09Z"
+    },
+    {
+     "event_id": "event-13",
+     "event_metadata": {
+      "request_id": "request-16"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:01:08Z"
+    },
+    {
+     "event_id": "event-14",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:01:06Z"
+    },
+    {
+     "event_id": "event-15",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:06Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:06Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_109508",
+       "name": "First Platypus Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:05.951876846Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-19",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:25Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-20"
+     },
+     "event_name": "SUBMIT_CREDENTIALS",
+     "timestamp": "2026-12-27T01:01:23Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-20",
+      "view_name": "CREDENTIAL"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:19Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-21"
+     },
+     "event_name": "SELECT_INSTITUTION",
+     "timestamp": "2026-12-27T01:01:19Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "brand_name": "First Platypus Bank",
+      "request_id": "request-21"
+     },
+     "event_name": "SELECT_BRAND",
+     "timestamp": "2026-12-27T01:01:14Z"
+    },
+    {
+     "event_id": "event-11",
+     "event_metadata": {
+      "institution_search_query": "Platypus",
+      "request_id": "request-21"
+     },
+     "event_name": "SEARCH_INSTITUTION",
+     "timestamp": "2026-12-27T01:01:11Z"
+    },
+    {
+     "event_id": "event-12",
+     "event_metadata": {
+      "request_id": "request-21",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:09Z"
+    },
+    {
+     "event_id": "event-13",
+     "event_metadata": {
+      "request_id": "request-16"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:01:08Z"
+    },
+    {
+     "event_id": "event-14",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:01:06Z"
+    },
+    {
+     "event_id": "event-15",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:06Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-16",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:06Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:05.951876846Z"
+  }
+ },
+ "connect_oauth": {
+  "open": {
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:07:11.601884092Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-16"
+     },
+     "event_name": "HANDOFF",
+     "timestamp": "2026-12-27T01:07:46Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-17",
+      "view_name": "SUCCESS"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:46Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-17"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:07:45Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-17",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:07:44Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-17",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:44Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-18"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:07:29Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-18",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:24Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-19"
+     },
+     "event_name": "SELECT_INSTITUTION",
+     "timestamp": "2026-12-27T01:07:23Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "brand_name": "Platypus OAuth Bank",
+      "request_id": "request-19"
+     },
+     "event_name": "SELECT_BRAND",
+     "timestamp": "2026-12-27T01:07:20Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "institution_search_query": "Platypus OAuth",
+      "request_id": "request-19"
+     },
+     "event_name": "SEARCH_INSTITUTION",
+     "timestamp": "2026-12-27T01:07:17Z"
+    },
+    {
+     "event_id": "event-11",
+     "event_metadata": {
+      "request_id": "request-19",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:15Z"
+    },
+    {
+     "event_id": "event-12",
+     "event_metadata": {
+      "request_id": "request-20"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:07:14Z"
+    },
+    {
+     "event_id": "event-13",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:07:12Z"
+    },
+    {
+     "event_id": "event-14",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:12Z"
+    },
+    {
+     "event_id": "event-15",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:12Z"
+    }
+   ],
+   "finished_at": "2026-12-27T01:07:46.013029328Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_127287",
+       "name": "Platypus OAuth Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:07:11.601884092Z"
+  },
+  "connected": {
+   "events": [
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-17",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:07:44Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-17",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:44Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-18"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:07:29Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-18",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:24Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-19"
+     },
+     "event_name": "SELECT_INSTITUTION",
+     "timestamp": "2026-12-27T01:07:23Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "brand_name": "Platypus OAuth Bank",
+      "request_id": "request-19"
+     },
+     "event_name": "SELECT_BRAND",
+     "timestamp": "2026-12-27T01:07:20Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "institution_search_query": "Platypus OAuth",
+      "request_id": "request-19"
+     },
+     "event_name": "SEARCH_INSTITUTION",
+     "timestamp": "2026-12-27T01:07:17Z"
+    },
+    {
+     "event_id": "event-11",
+     "event_metadata": {
+      "request_id": "request-19",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:15Z"
+    },
+    {
+     "event_id": "event-12",
+     "event_metadata": {
+      "request_id": "request-20"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:07:14Z"
+    },
+    {
+     "event_id": "event-13",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:07:12Z"
+    },
+    {
+     "event_id": "event-14",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:12Z"
+    },
+    {
+     "event_id": "event-15",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:12Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_127287",
+       "name": "Platypus OAuth Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:07:11.601884092Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-18"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:07:29Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-18",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:24Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-19"
+     },
+     "event_name": "SELECT_INSTITUTION",
+     "timestamp": "2026-12-27T01:07:23Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "brand_name": "Platypus OAuth Bank",
+      "request_id": "request-19"
+     },
+     "event_name": "SELECT_BRAND",
+     "timestamp": "2026-12-27T01:07:20Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "institution_search_query": "Platypus OAuth",
+      "request_id": "request-19"
+     },
+     "event_name": "SEARCH_INSTITUTION",
+     "timestamp": "2026-12-27T01:07:17Z"
+    },
+    {
+     "event_id": "event-11",
+     "event_metadata": {
+      "request_id": "request-19",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:15Z"
+    },
+    {
+     "event_id": "event-12",
+     "event_metadata": {
+      "request_id": "request-20"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:07:14Z"
+    },
+    {
+     "event_id": "event-13",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:07:12Z"
+    },
+    {
+     "event_id": "event-14",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:12Z"
+    },
+    {
+     "event_id": "event-15",
+     "event_metadata": {
+      "request_id": "request-20",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:07:12Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:07:11.601884092Z"
+  }
+ },
+ "choose": {
+  "open": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:49Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:48.852320341Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-11"
+     },
+     "event_name": "HANDOFF",
+     "timestamp": "2026-12-27T01:02:05Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-12"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:02:04Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-12",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:02Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:00Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:55Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-10"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:01:52Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:49Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:01:49Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:49Z"
+    }
+   ],
+   "finished_at": "2026-12-27T01:02:04.991151213Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_109508",
+       "name": "First Platypus Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:48.852320341Z"
+  },
+  "connected": {
+   "events": [
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:00Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:55Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-10"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:01:52Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:49Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:01:49Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:49Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:48.852320341Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:55Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-10"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:01:52Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:49Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:01:49Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:01:49Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:01:48.852320341Z"
+  }
+ },
+ "choose_oauth": {
+  "open": {
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:08:18.518938025Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-11"
+     },
+     "event_name": "HANDOFF",
+     "timestamp": "2026-12-27T01:08:46Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "request_id": "request-12"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:08:45Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-12",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:43Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:41Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:08:26Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:24Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:08:22Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:19Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:08:19Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:19Z"
+    }
+   ],
+   "finished_at": "2026-12-27T01:08:45.539312543Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_127287",
+       "name": "Platypus OAuth Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:08:18.518938025Z"
+  },
+  "connected": {
+   "events": [
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:41Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:08:26Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:24Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:08:22Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:19Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:08:19Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:19Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:08:18.518938025Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:08:26Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:24Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:08:22Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:19Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:08:19Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:08:19Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:08:18.518938025Z"
+  }
+ },
+ "log_in": {
+  "open": {
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:02:40.799990156Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-11"
+     },
+     "event_name": "HANDOFF",
+     "timestamp": "2026-12-27T01:02:58Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "request_id": "request-12"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:02:57Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-12",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:53Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:52Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "SUBMIT_CREDENTIALS",
+     "timestamp": "2026-12-27T01:02:48Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14",
+      "view_name": "CREDENTIAL"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:45Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:02:44Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:41Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:02:42Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:41Z"
+    }
+   ],
+   "finished_at": "2026-12-27T01:02:58.011719624Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_109508",
+       "name": "First Platypus Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:02:40.799990156Z"
+  },
+  "connected": {
+   "events": [
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:52Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "SUBMIT_CREDENTIALS",
+     "timestamp": "2026-12-27T01:02:48Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14",
+      "view_name": "CREDENTIAL"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:45Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:02:44Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:41Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:02:42Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:41Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:02:40.799990156Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "SUBMIT_CREDENTIALS",
+     "timestamp": "2026-12-27T01:02:48Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-14",
+      "view_name": "CREDENTIAL"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:45Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:02:44Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:41Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:02:42Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:02:41Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:02:40.799990156Z"
+  }
+ },
+ "connect_give_up": {
+  "open": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-8",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:30Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:13:29.683530935Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "exit_status": "institution_not_found",
+      "request_id": "request-9"
+     },
+     "event_name": "EXIT",
+     "timestamp": "2026-12-27T01:13:38Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "EXIT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:35Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:33Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "request_id": "request-8"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:13:32Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "request_id": "request-8",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:13:30Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-8",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:30Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-8",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:30Z"
+    }
+   ],
+   "exit": {
+    "error": null,
+    "metadata": {
+     "institution": {},
+     "link_session_id": "VISIT",
+     "request_id": "request-9",
+     "status": "institution_not_found"
+    }
+   },
+   "finished_at": "2026-12-27T01:13:38.014229357Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:13:29.683530935Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "EXIT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:35Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-10",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:33Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "request_id": "request-8"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:13:32Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "request_id": "request-8",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:13:30Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-8",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:30Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-8",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:30Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:13:29.683530935Z"
+  }
+ },
+ "choose_give_up": {
+  "open": {
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:14:28.781338066Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "exit_status": "requires_account_selection",
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-8"
+     },
+     "event_name": "EXIT",
+     "timestamp": "2026-12-27T01:14:37Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-9",
+      "view_name": "EXIT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:34Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-10",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:33Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-11"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:14:31Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "request_id": "request-11",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:29Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "request_id": "request-11",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:14:29Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-11",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:29Z"
+    }
+   ],
+   "exit": {
+    "error": null,
+    "metadata": {
+     "institution": {
+      "institution_id": "ins_109508",
+      "name": "First Platypus Bank"
+     },
+     "link_session_id": "VISIT",
+     "request_id": "request-8",
+     "status": "requires_account_selection"
+    }
+   },
+   "finished_at": "2026-12-27T01:14:37.021521411Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:14:28.781338066Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-9",
+      "view_name": "EXIT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:34Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "institution_id": "ins_109508",
+      "institution_name": "First Platypus Bank",
+      "request_id": "request-10",
+      "view_name": "SELECT_ACCOUNT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:33Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-11"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:14:31Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "request_id": "request-11",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:29Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "request_id": "request-11",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:14:29Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-11",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:14:29Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:14:28.781338066Z"
+  }
+ },
+ "connect_close": {
+  "open": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:50Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:50Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:13:50.00259504Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-7",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:53Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-6"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:13:52Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:13:50Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:50Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:50Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:13:50.00259504Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-7",
+      "view_name": "SELECT_INSTITUTION"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:53Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "request_id": "request-6"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:13:52Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:13:50Z"
+    },
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:50Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "request_id": "request-6",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:13:50Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:13:50.00259504Z"
+  }
+ }
+}
