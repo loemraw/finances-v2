@@ -1,5 +1,20 @@
-import { describe, expect, it } from 'vitest';
-import { formatMoney, formatPrice, formatQuantity } from './format';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatMoney, formatPrice, formatQuantity, formatWhen } from './format';
+
+describe('formatWhen', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it.each([
+		[new Date(2027, 0, 1, 0, 5), 'tomorrow, 12:05 AM'],
+		[new Date(2026, 11, 31, 6, 31), 'today, 6:31 AM'],
+		[new Date(2026, 11, 30, 23, 59), 'yesterday, 11:59 PM'],
+		[new Date(2026, 11, 29, 15, 5), 'Dec 29, 3:05 PM'],
+		[new Date(2025, 11, 31, 15, 5), 'Dec 31, 2025, 3:05 PM']
+	])('writes %s as %s', (moment, expected) => {
+		vi.useFakeTimers({ now: new Date(2026, 11, 31, 22, 0), toFake: ['Date'] });
+		expect(formatWhen(moment.toISOString()).replaceAll('\u202f', ' ')).toBe(expected);
+	});
+});
 
 describe('formatMoney', () => {
 	it.each([

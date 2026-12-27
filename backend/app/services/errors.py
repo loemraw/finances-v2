@@ -32,6 +32,7 @@ class UpstreamProviderError(DomainError):
 class TooManyRequestsError(DomainError):
     """A provider allows no more requests for now."""
 
-    def __init__(self, message: str, *, works_again: datetime) -> None:
+    def __init__(self, message: str, *, works_again: datetime, was_asked: bool) -> None:
         super().__init__(message)
         self.works_again = works_again
+        self.was_asked = was_asked  # or the app knew before

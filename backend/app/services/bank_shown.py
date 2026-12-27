@@ -52,6 +52,7 @@ def remember(kept: Kept, answer: Answer, *, began: datetime | None = None) -> No
             is_signed=account.is_signed,
             kind=account.kind,
             last4=account.last4,
+            synced=before[key].synced if key in before else None,
             shared=shared[key],
         )
         for key, account in answer.accounts.items()
@@ -82,7 +83,15 @@ def remember(kept: Kept, answer: Answer, *, began: datetime | None = None) -> No
     kept.listed = datetime.now(UTC)
 
 
-def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
+def shown(
+    connection_id: str,
+    prefix: str,
+    kept: Kept,
+    tags_of: TagsOf,
+    *,
+    next_sync: datetime | None,
+    is_syncing: bool,
+) -> ConnectionOut:
     here = {tags["synced"]: name for name, tags in tags_of.items() if tags.get("synced")}
     known = identities(here.values(), tags_of)
     accounts = []
@@ -121,6 +130,9 @@ def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> Conne
         provider=kept.provider,
         name=kept.name,
         synced=kept.synced,
+        next_sync=next_sync,
+        syncing=is_syncing,
+        last_sync=kept.last_sync,
         problem=shown_problem(kept.problem),
         accounts=accounts,
     )

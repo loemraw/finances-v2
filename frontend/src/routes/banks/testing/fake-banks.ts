@@ -27,6 +27,8 @@ export interface Problem {
 	url: string | null;
 	/** Whether logging in again helps, which only Plaid says. */
 	needs_login?: boolean;
+	/** Whether only another token helps, which only SimpleFIN says. */
+	needs_token?: boolean;
 }
 
 export interface BankAccount {
@@ -55,8 +57,25 @@ export interface Connection {
 	provider: Provider;
 	name: string;
 	synced: string | null;
+	next_sync: string | null;
+	syncing: boolean;
+	last_sync: LastSync | null;
 	problem: Problem | null;
 	accounts: BankAccount[];
+}
+
+export interface LastSync {
+	at: string;
+	added: number;
+	moves: number;
+	balances: number;
+	left_out: number;
+}
+
+export interface Alert {
+	kind: 'login' | 'stale';
+	text: string;
+	connection: string;
 }
 
 /** An account at a bank, and the one it is in the books. */
@@ -89,6 +108,9 @@ export interface StoredConnection {
 	synced: string | null;
 	problem: Problem | null;
 	accounts: StoredBankAccount[];
+	/** A sync is running that nobody started on the page. */
+	isSyncing?: boolean;
+	lastSync?: LastSync;
 	/** What its next sync finds, if that's something else than in `FakeBanks`. */
 	next?: Found | undefined;
 }
@@ -118,10 +140,12 @@ export interface Found {
 /** Why SimpleFIN can't be asked just now. */
 const REFUSALS = {
 	'another sync is running': [409, 'A sync is running already.'],
-	'there were too many': [429, 'That was too often for today. Syncing works again at 5:12 PM.'],
+	'there were too many': [429, 'That was too often for today.'],
 	'SimpleFIN is silent': [502, "SimpleFIN didn't answer. Nothing was changed."]
 } as const;
 export type Obstacle = keyof typeof REFUSALS;
+/** When SimpleFIN answers again after too many requests: 5:12 PM on the next day in New York. */
+export const AGAIN = '2026-12-25T22:11:20Z';
 export const reasonOf = (obstacle: Obstacle): string => REFUSALS[obstacle][1];
 
 export const NOT_A_TOKEN = "That isn't a setup token from SimpleFIN.";
@@ -163,6 +187,10 @@ export class FakeBanks {
 	plaid = { ready: true, sandbox: false };
 	/** Every page at Plaid that was asked for and led to nothing yet. */
 	links: PlaidLink[] = [];
+	/** When every connection syncs by itself, if it does. */
+	nextSync: string | null = null;
+	/** What every page says about the banks. */
+	alerts: Alert[] = [];
 	/** What there is to say after disconnecting a bank at Plaid. */
 	note: string | null = null;
 
@@ -185,6 +213,7 @@ export class FakeBanks {
 					}
 				})
 			],
+			['GET', /^\/api\/alerts$/, () => ({ status: 200, body: { alerts: this.alerts } })],
 			['POST', /^\/api\/connections\/plaid\/links$/, (_, body) => this.openLink(body)],
 			['POST', /^\/api\/connections\/plaid\/links\/finish$/, () => this.finishLinks()],
 			['POST', /^\/api\/connections\/simplefin$/, (_, body) => this.connect(body)],
@@ -325,12 +354,33 @@ export class FakeBanks {
 	private expectNoObstacle(): void {
 		if (this.obstacle === null) return;
 		const [status, detail] = REFUSALS[this.obstacle];
-		throw new Refusal(status, detail);
+		throw new Refusal(status, detail, status === 429 ? { again: AGAIN } : {});
+	}
+
+	/** What the app keeps about a sync, whoever or whatever started it. */
+	private remember(
+		connection: StoredConnection,
+		counts: Omit<LastSync, 'at' | 'left_out'>,
+		works: boolean
+	): void {
+		const isBehind = (one: StoredBankAccount) => !works || one.problem || one.isUnreadable;
+		const left_out = connection.accounts.filter((one) => one.account && isBehind(one)).length;
+		connection.lastSync = { at: utc(Date.now()), ...counts, left_out };
+	}
+
+	/** Does what a sync does that comes by itself. The page isn't told. */
+	syncByItself(connection: StoredConnection): void {
+		this.found(connection);
+		connection.isSyncing = false;
 	}
 
 	private sync(id: string, body: Body): Answer {
 		only(body, []);
 		const connection = this.connection(id);
+		if (this.obstacle === 'SimpleFIN is silent') {
+			connection.problem ??= { message: reasonOf(this.obstacle), url: null };
+			this.remember(connection, { added: 0, moves: 0, balances: 0 }, false);
+		}
 		this.expectNoObstacle();
 		const { added, moves, balances } = connection.next ?? this.next;
 		if (added + moves + balances === 0) return this.found(connection);
@@ -343,9 +393,10 @@ export class FakeBanks {
 		if (connection.next) connection.next = undefined;
 		else this.next = { added: 0, moves: 0, balances: 0 };
 		if (ended) connection.problem = ended;
-		else connection.synced = utc(Date.now());
+		else Object.assign(connection, { synced: utc(Date.now()), problem: null });
 		change?.(connection);
 		this.leaveOutFailed(connection);
+		this.remember(connection, counts, !ended);
 		if (!ended && (isFirst || counts.added + counts.moves + counts.balances > 0)) {
 			for (const listed of connection.accounts) {
 				const { account, asset, problem, isUnreadable } = listed;
@@ -470,9 +521,11 @@ export class FakeBanks {
 
 	private out(connection: StoredConnection): Connection {
 		const { id, provider, synced, problem, accounts } = connection;
-		const full = (one: Problem | null) => one && { needs_login: false, ...one };
+		const full = (one: Problem | null) => one && { needs_login: false, needs_token: false, ...one };
 		return {
 			...{ id, provider, name: this.nameOf(connection), synced, problem: full(problem) },
+			...{ next_sync: this.nextSync, syncing: connection.isSyncing ?? false },
+			last_sync: connection.lastSync ?? null,
 			accounts: accounts.map((account) => ({
 				...{ id: account.id, name: account.name, bank: account.bank },
 				balance: account.isUnreadable

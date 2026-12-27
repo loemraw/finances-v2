@@ -35,3 +35,13 @@ def _anywhere(words: str) -> str:
     # There's no way to write a double quote inside of quotes, so any character may stand there.
     pattern = exact_name(words).removeprefix("^").removesuffix("$").replace('"', ".")
     return f'(desc:"{pattern}" or acct:"{pattern}")'
+
+
+def account_inside(pattern: str) -> str:
+    """Search text for what has an account like this besides what the search is about.
+
+    hledger needs double quotes inside `any:`, and the search takes the single ones away. An
+    apostrophe within a word is fine between those.
+    """
+    pattern = re.sub(r"(?<!\w)'|'(?!\w)|\"", ".", pattern)
+    return f"any:'\"acct:{pattern}\"'"

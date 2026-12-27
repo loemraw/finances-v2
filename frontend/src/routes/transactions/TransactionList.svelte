@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { api, reasonFor, unwrap } from '$lib/api/client';
+	import { formatMoney } from '$lib/format';
 	import { searchAddress } from '$lib/navigation';
 	import { Button, Notice, Table, Words } from '$lib/ui';
 	import {
@@ -33,7 +34,7 @@
 
 	const NOTHING: Outcome = { text: '', isSaved: false };
 
-	const { q } = untrack(() => initial);
+	const { q, figure } = untrack(() => initial);
 	let categories = $state.raw(untrack(() => initial.categories));
 	const names = $derived<Names>({ accounts, categories });
 	const groups = $derived(groupCategories(names));
@@ -71,7 +72,7 @@
 		const place = list.transactions.findIndex((transaction) => transaction.id === id);
 		try {
 			const [next, nextCategories] = await Promise.all([
-				loadRows(q, list.transactions.length),
+				loadRows(q, list.transactions.length, figure !== null),
 				outcome.isNewCategory ? loadCategories() : categories
 			]);
 			// Each load has every change from before it started, so an older one adds nothing.
@@ -152,7 +153,12 @@
 		marking = true;
 		markError = null;
 		try {
-			await unwrap(api.POST('/api/transactions/review', { body: { q, version } }));
+			await unwrap(
+				api.POST('/api/transactions/review', {
+					params: { query: { counted: figure !== null || undefined } },
+					body: { q, version }
+				})
+			);
 			await refreshAfter({ text: `Marked ${count} as reviewed`, isSaved: true, canUndo: true });
 			await tick();
 			// The button is gone, unless someone went on while it was saved.
@@ -181,7 +187,7 @@
 		olderError = null;
 		const from = list;
 		try {
-			const older = await loadList(q, { before: list.next });
+			const older = await loadList(q, { before: list.next, counted: figure !== null });
 			if (list === from) {
 				// What's to review stays as it was when these rows were loaded, for "Mark all".
 				const transactions = [...from.transactions, ...older.transactions];
@@ -220,6 +226,17 @@
 	onfocusin={({ target }) => (lastFocused = target instanceof HTMLElement ? target : null)}
 	bind:this={body}
 >
+	{#if figure && list.counted_total != null}
+		{@const count = list.counted_count}
+		<div class="ui-counted">
+			<p>
+				<strong class="ui-counted__total">{formatMoney(list.counted_total, figure.main)}</strong> in {count}
+				{count === 1 ? 'transaction' : 'transactions'}, for {figure.name}
+			</p>
+			<a class="ui-inline-link" href={searchAddress(q)}>Show without this</a>
+		</div>
+	{/if}
+
 	{#if list.to_review > 0}
 		<div class="ui-toolbar">
 			<a class="ui-inline-link" href="/transactions?q={TO_REVIEW}">{list.to_review} to review</a>
@@ -275,6 +292,7 @@
 						{transaction}
 						{names}
 						{groups}
+						main={figure?.main ?? null}
 						disabled={isStale || marking}
 						bind:rowsSaving
 						onsaved={refreshAfter}

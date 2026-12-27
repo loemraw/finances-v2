@@ -63,7 +63,7 @@
 		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
 			return;
 		}
-		const mediaQuery = window.matchMedia('(min-width: 768px)');
+		const mediaQuery = window.matchMedia('(min-width: 880px)');
 		const handleViewportChange = (event: MediaQueryListEvent) => {
 			if (event.matches) {
 				menuOpen = false;

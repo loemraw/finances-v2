@@ -530,16 +530,17 @@ def _wait(until: float) -> bool:
 def _problem(exc: PlaidError, bank: str) -> Problem | None:
     """What's wrong with the login or the bank. None if it's about something else."""
     if exc.code in _WANTS_LOGIN:
-        return Problem(message=f"{bank} wants you to log in again.", needs_login=True)
+        return Problem(message=f"{bank} wants you to log in again.", needs="login")
     if exc.code in _WANTS_SOMETHING:
         message = (
             f"{bank} wants you to sort something out on its own site first. Then log in again here."
         )
-        return Problem(message=message, needs_login=True)
+        return Problem(message=message, needs="login")
     if exc.code in _ENDED:
         return Problem(
             message="Plaid can't reach this bank for you any more. Disconnect it, and connect it "
-            "again."
+            "again.",
+            needs="reconnecting",
         )
     if exc.kind == "INSTITUTION_ERROR":
         return Problem(message=f"{bank} isn't answering Plaid right now. Sync again later.")
@@ -552,8 +553,9 @@ def _failure(exc: PlaidError) -> DomainError:
     """What went wrong if it's not about a login or a bank."""
     if exc.kind == "RATE_LIMIT_EXCEEDED":
         return TooManyRequestsError(
-            "Plaid asks to wait. Try again in a few minutes.",
+            "Plaid asks to wait.",
             works_again=datetime.now(UTC) + timedelta(minutes=1),
+            was_asked=True,
         )
     # Plaid says it differently if they don't even look like keys.
     is_malformed = exc.code == "INVALID_FIELD" and str(exc).startswith(("client_id ", "secret "))

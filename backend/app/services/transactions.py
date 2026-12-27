@@ -7,12 +7,23 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import islice
 
-from ..books import Books, exact_name, exactly, id_in_comment, table, without_lot
+from ..books import (
+    Books,
+    Draft,
+    amounts_of,
+    any_name,
+    exact_name,
+    exactly,
+    id_in_comment,
+    table,
+    without_lot,
+)
 from ..money import plain
 from ..schemas import (
     AmountOut,
@@ -25,7 +36,8 @@ from ..schemas import (
     TransactionsOut,
 )
 from .errors import NotFoundError
-from .overview import is_owned
+from .overview import is_owned, needed_main_asset
+from .prices import worth_then
 from .search import TO_REVIEW, search_terms
 
 _CATEGORIES = "^(Income|Expenses):"
@@ -34,36 +46,96 @@ _REVIEWS = {"!": Review.TO_REVIEW, "*": Review.REVIEWED}
 _GONE = "The transaction this list went on from is gone. Load it again."
 # Enough to add up the largest amounts without rounding.
 _DIGITS = 100
+# With more, listing all of them is quicker than looking for each.
+_MOST_TO_FIND = 200
 
 type _Row = dict[str, str]
 
 
-def read_transactions(books: Books, q: str, *, before: str | None, limit: int) -> TransactionsOut:
+def read_transactions(
+    books: Books, q: str, *, before: str | None, limit: int, counted: bool = False
+) -> TransactionsOut:
     """What a search finds, newest first. Of one day, the last one in the books comes first."""
+    if counted:
+        return books.at_once(lambda: _read(books, q, before=before, limit=limit, counted=True))
+    return _read(books, q, before=before, limit=limit, counted=False)
+
+
+def _read(
+    books: Books, q: str, *, before: str | None, limit: int, counted: bool
+) -> TransactionsOut:
     terms = search_terms(q)
     # Read before hledger is asked. If something changes in between, a text is older than what's
     # shown with it, so a save is refused. The other way around, it would go through unseen.
     days, texts = books.days(), books.texts()
     if before is not None and before not in days:
         raise NotFoundError(_GONE)
+    parts = find_counted(books, terms) if counted else None
     since = until = None
-    if not terms:
+    if not terms and parts is None:
         # It's known how far back the page goes, so hledger lists only that. A search has to look
         # at everything anyway, to count what's to review.
         until = days[before] if before is not None else None
         since = _day_of(limit, days.values(), until)
-    page = _Page(books, terms, before=before, since=since, until=until)
+    page = _Page(books, terms, parts, before=before, since=since, until=until)
     if since is not None and len(page.found) <= limit:
-        page = _Page(books, terms, before=before, since=None, until=until)
+        page = _Page(books, terms, None, before=before, since=None, until=until)
 
     shown = page.found[:limit]
+    listed = page.transactions(shown, texts)
+    total = None
+    if parts:
+        with localcontext(prec=_DIGITS):
+            total = plain(sum(parts.amounts.values(), Decimal(0)))
+        for printed, transaction in zip(shown, listed, strict=True):
+            transaction.counted = plain(parts.amounts[printed.place[1]])
     return TransactionsOut(
-        transactions=page.transactions(shown, texts),
+        transactions=listed,
         next=shown[-1].id or None if len(page.found) > limit else None,
         to_review=page.to_review,
         to_review_found=len(page.to_review_found),
         to_review_version=version_of(page.to_review_found, texts),
+        counted_total=total,
+        counted_count=len(parts.amounts) if parts else None,
     )
+
+
+@dataclass(frozen=True)
+class Counted:
+    """The parts that a search finds, and the transactions that they're in."""
+
+    # What the parts come to, by the place of their transaction in the books. What went somewhere is
+    # negative, as in the figures that such a search is about.
+    amounts: Mapping[int, Decimal]
+    found: list[Printed]
+    costs: list[Printed]
+
+
+def find_counted(books: Books | Draft, terms: Sequence[str]) -> Counted:
+    main = needed_main_asset(books.assets())
+    symbols = books.names().assets
+    said, *printed = books.outputs(
+        ["register", "-E", "-O", "csv", *exactly(symbols), *worth_then(main), *terms],
+        *_print_commands(symbols, terms).values(),
+    )
+    amounts: defaultdict[int, Decimal] = defaultdict(Decimal)
+    missing = {}  # what each is called, by its place
+    with localcontext(prec=_DIGITS):
+        for row in table(said):
+            place = int(row["txnidx"])
+            amounts[place] -= amounts_of(row["amount"]).get(main, Decimal(0))
+            missing[place] = row["description"]
+    found, costs = map(_printed, printed)
+    # A part can have a day of its own. `register` goes by that, and `print` by the transaction's.
+    for one in found:
+        missing.pop(one.place[1], None)
+    if missing:
+        names = sorted(set(missing.values()))
+        them = [f"desc:{any_name(names)}"] if len(names) <= _MOST_TO_FIND else []
+        more = books.outputs(*_print_commands(symbols, them).values())
+        for known, others in zip((found, costs), map(_printed, more), strict=True):
+            known += [one for one in others if one.place[1] in missing]
+    return Counted(amounts, [one for one in found if one.place[1] in amounts], costs)
 
 
 def _day_of(count: int, days: Iterable[str | None], until: str | None) -> str | None:
@@ -102,7 +174,11 @@ def find_command(symbols: Iterable[str], terms: Sequence[str]) -> list[str]:
 
 def to_review_in(output: str) -> list[Printed]:
     """What's to review of what `find_command` found."""
-    return [printed for printed in _printed(output) if printed.review == Review.TO_REVIEW]
+    return to_review_among(_printed(output))
+
+
+def to_review_among(found: Iterable[Printed]) -> list[Printed]:
+    return [printed for printed in found if printed.review == Review.TO_REVIEW]
 
 
 def version_of(found: Iterable[Printed], texts: Mapping[str, str]) -> str:
@@ -118,6 +194,7 @@ class _Page:
         self,
         books: Books,
         terms: Sequence[str],
+        counted: Counted | None,
         *,
         before: str | None,
         since: str | None,
@@ -127,23 +204,23 @@ class _Page:
         if since or until:
             end = date.fromisoformat(until) + timedelta(days=1) if until else ""
             period = [f"date:{since or ''}..{end}"]
-        commands = {
-            **_print_commands(books.names().assets, [*terms, *period]),
-            "to review": find_command([], [TO_REVIEW]),
-        }
+        commands = {"to review": find_command([], [TO_REVIEW])}
+        if not counted:
+            commands |= _print_commands(books.names().assets, [*terms, *period])
         if before is not None:
             commands["before"] = find_command([], [_with_id(before)])
-        self._said = dict(zip(commands, books.outputs(*commands.values()), strict=True))
+        said = dict(zip(commands, books.outputs(*commands.values()), strict=True))
 
-        to_review = to_review_in(self._said["to review"])
+        to_review = to_review_in(said["to review"])
         self.to_review = len(to_review)
-        self.found = _printed(self._said["amounts"])
+        self.found = counted.found if counted else _printed(said["amounts"])
+        self._costs = counted.costs if counted else _printed(said["costs"])
         # Without a search, `found` may only go back to some day.
-        self.to_review_found = to_review_in(self._said["amounts"]) if terms else to_review
+        self.to_review_found = to_review_among(self.found) if terms else to_review
         self.found.sort(key=lambda printed: printed.place, reverse=True)
         if before is not None:
             # Where the page before ended, whether the search still finds that one or not.
-            places = [p.place for p in _printed(self._said["before"]) if p.id == before]
+            places = [p.place for p in _printed(said["before"]) if p.id == before]
             if not places:
                 raise NotFoundError(_GONE)
             self.found = [printed for printed in self.found if printed.place < places[0]]
@@ -151,7 +228,7 @@ class _Page:
     def transactions(
         self, shown: Sequence[Printed], texts: Mapping[str, str]
     ) -> list[TransactionOut]:
-        return _transactions(shown, self._said["costs"], texts)
+        return _transactions(shown, self._costs, texts)
 
 
 def _with_id(entry_id: str) -> str:
@@ -174,13 +251,25 @@ def read_transaction(answers: Sequence[str], entry_id: str, text: str) -> Transa
     found = [printed for printed in _printed(amounts) if printed.id == entry_id]
     if not found:
         raise NotFoundError("There's no such transaction.")
-    return _transactions(found, costs, {entry_id: text})[0]
+    return _transactions(found, _printed(costs), {entry_id: text})[0]
+
+
+def list_commands(symbols: Iterable[str], terms: Sequence[str]) -> list[list[str]]:
+    """What to ask hledger to list all that it finds. `read_list` reads the answers."""
+    return list(_print_commands(symbols, terms).values())
+
+
+def read_list(answers: Sequence[str], texts: Mapping[str, str]) -> dict[int, TransactionOut]:
+    """Each transaction by its place in the books."""
+    found, costs = map(_printed, answers)
+    places = [printed.place[1] for printed in found]
+    return dict(zip(places, _transactions(found, costs, texts), strict=True))
 
 
 def _transactions(
-    shown: Sequence[Printed], costs: str, texts: Mapping[str, str]
+    shown: Sequence[Printed], costs: Iterable[Printed], texts: Mapping[str, str]
 ) -> list[TransactionOut]:
-    costs_of = {printed.place: printed.rows for printed in _printed(costs)}
+    costs_of = {printed.place: printed.rows for printed in costs}
     today = str(date.today())
     found = []
     for printed in shown:

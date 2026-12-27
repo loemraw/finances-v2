@@ -8,7 +8,11 @@ import { destinations, expectLeadsTo, linksAbove, prepare, statusText } from './
 async function renderLayout(): Promise<void> {
 	const { default: Layout } = await import('../+layout.svelte');
 	render(Layout, {
-		props: { children: createRawSnippet(() => ({ render: () => '<p>Body</p>' })) }
+		props: {
+			params: {},
+			data: { alerts: [] },
+			children: createRawSnippet(() => ({ render: () => '<p>Body</p>' }))
+		}
 	});
 }
 
