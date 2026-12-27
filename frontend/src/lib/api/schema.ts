@@ -1083,10 +1083,15 @@ export interface components {
             /** Symbol */
             symbol: string;
         };
-        /** MoneyOut */
+        /**
+         * MoneyOut
+         * @description `split` has the payees of transactions of one account whose other parts went both ways.
+         */
         MoneyOut: {
             /** Reasons */
             reasons: components["schemas"]["ReasonOut"][];
+            /** Split */
+            split: string[];
             /** Total */
             total: string;
         };

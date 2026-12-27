@@ -93,6 +93,7 @@ def _read_changes(books: Books, since: date, until: date, account: str | None) -
                 "money": MoneyOut(
                     total=plain(change.money),
                     reasons=[found.reason(change, reason) for reason in change.reasons],
+                    split=change.split,
                 ),
                 "prices": PricesOut(
                     total=plain(change.prices),
@@ -194,21 +195,27 @@ class _Change:
     money: Decimal
     prices: Decimal
     not_explained: str | None
+    split: list[str]
 
     @property
     def largest(self) -> LargestOut | None:
-        """The largest reason why it went up, or down. Others may have gone the other way."""
-        reasons = [
-            (-abs(r.effect), 0, r.account, r.effect, kind_of(r.account)) for r in self.reasons
-        ]
-        prices = [
-            (-abs(effect), 1, asset, effect, "no_price" if asset in self.unpriced else "price")
-            for asset, effect in self.effects
-        ]
-        found = [one for one in [*reasons, *prices] if one[3] * self.amount > 0]
-        if not found:
+        """The largest reason why it went up, or down, from money or prices, whichever did more.
+
+        Something in the other one can be larger, such as a paycheck of which only a part came here.
+        """
+        ways = [total for total in (self.money, self.prices) if total * self.amount > 0]
+        if not ways:
             return None
-        _, _, name, effect, kind = min(found, key=lambda one: one[:3])
+        found: list[tuple[str, Decimal, str]]
+        if max(ways, key=abs) == self.money:
+            found = [(r.account, r.effect, kind_of(r.account)) for r in self.reasons]
+        else:
+            found = [
+                (asset, effect, "no_price" if asset in self.unpriced else "price")
+                for asset, effect in self.effects
+            ]
+        # They're sorted by size.
+        name, effect, kind = next(one for one in found if one[1] * self.amount > 0)
         return LargestOut.model_validate({"kind": kind, "name": name, "effect": plain(effect)})
 
 
@@ -481,6 +488,28 @@ class _Changes:
             money=_sum(reason.effect for reason in by_size),
             prices=_sum(effect for _, effect in prices),
             not_explained=plain(rest) if rest else None,
+            split=self._payees_split(elsewhere),
+        )
+
+    def _payees_split(self, elsewhere: Sequence[_Posting]) -> list[str]:
+        """Those of transactions whose other parts went both ways, if it's about one account.
+
+        A paycheck of which a part goes to the 401k is one. It has more in it than what came here.
+        """
+        if self._account is None:
+            return []
+        parts: defaultdict[tuple[str, str], _Amounts]
+        parts = defaultdict(lambda: defaultdict(Decimal))
+        for posting in elsewhere:
+            effect = -posting.amounts.get(self._main, Decimal(0))
+            parts[posting.transaction, posting.payee][posting.account] += effect
+        return sorted(
+            {
+                payee
+                for (_, payee), by_account in parts.items()
+                if payee and min(by_account.values()) < 0 < max(by_account.values())
+            },
+            key=lambda payee: (payee.casefold(), payee),
         )
 
     def reason(self, change: _Change, reason: _Reason) -> ReasonOut:

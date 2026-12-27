@@ -565,8 +565,11 @@ class ReasonOut(BaseModel):
 
 
 class MoneyOut(BaseModel):
+    """`split` has the payees of transactions of one account whose other parts went both ways."""
+
     total: str
     reasons: list[ReasonOut]
+    split: list[str]
 
 
 class PriceReasonOut(BaseModel):

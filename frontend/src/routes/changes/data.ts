@@ -181,31 +181,21 @@ export function isMostlyPrices({ money, prices }: Change): boolean {
 }
 
 /**
- * What to say about payees with reasons of both signs, such as a paycheck of which only a part went
- * to this account. All its other parts are among the reasons.
+ * What to say about payees whose transactions are only partly about this account, such as a paycheck
+ * of which some goes here. All the other parts are among the reasons.
  */
-export function splitWords(reasons: Reason[]): string | null {
-	// The largest part is alone on its side, so its sign is the one of all of them together.
-	const largest = [...reasons].sort(
-		(a, b) => Math.abs(Number(b.effect)) - Math.abs(Number(a.effect))
-	);
-	const signs = new Map<string, boolean[]>();
-	for (const { payees, effect } of largest) {
-		for (const payee of payees) {
-			signs.set(payee, [...(signs.get(payee) ?? []), effect.startsWith('-')]);
-		}
-	}
-	const split = [...signs].filter(([, isOut]) => new Set(isOut).size > 1);
-	if (split.length === 0) {
+export function splitWords({ total, reasons, split }: Change['money']): string | null {
+	const [payee] = split;
+	if (payee === undefined) {
 		return null;
 	}
 	const isOne = split.length === 1;
-	const ways = new Set(split.map(([, isOut]) => (isOut[0] ? 'went out' : 'came in')));
-	const names = formatList(split.map(([payee]) => payee));
+	// With anyone else among the reasons, the total doesn't tell which way it went.
+	const isAll = isOne && reasons.every(({ payees }) => payees.every((name) => name === payee));
+	const way = !isAll ? 'came in or went out' : total.startsWith('-') ? 'went out' : 'came in';
 	return (
-		`${names} ${isOne ? 'was' : 'were'} split between several places. All of ` +
-		`${isOne ? 'its' : 'their'} parts are listed, and together they're what ` +
-		`${[...ways].sort().join(' or ')} here.`
+		`${formatList(split)} ${isOne ? 'was' : 'were'} split between several places. All of ` +
+		`${isOne ? 'its' : 'their'} parts are listed, and together they're what ${way} here.`
 	);
 }
 

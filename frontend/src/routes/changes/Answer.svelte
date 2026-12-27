@@ -35,7 +35,7 @@
 	const isPricesFirst = $derived(change !== null && isMostlyPrices(change));
 	const hasMoney = $derived(change !== null && isVisible(change.money.total, main));
 	const hasPrices = $derived(change !== null && isVisible(change.prices.total, main));
-	const split = $derived(of === null || !change ? null : splitWords(change.money.reasons));
+	const split = $derived(change && splitWords(change.money));
 	/** What the books said about the first day back then, if that's something else. */
 	let later = $state.raw<Later | null>(null);
 	const name = $derived(of === null ? 'Net worth' : placeName(of, accounts));
