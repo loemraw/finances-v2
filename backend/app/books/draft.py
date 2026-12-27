@@ -281,9 +281,12 @@ class Draft:
     def amount(self, number: Decimal, symbol: str) -> str:
         """An amount as hledger reads it: some assets are declared with a decimal comma."""
         text = f"{number:f}"
+        has_comma = False
         for block in self._documents[ACCOUNTS].blocks if ACCOUNTS in self._documents else ():
-            if block.key == ("commodity", symbol) and block.has_decimal_comma:
-                text = text.replace(".", ",")
+            if block.key == ("commodity", symbol) and block.has_example:
+                has_comma = block.has_decimal_comma  # the last one counts
+        if has_comma:
+            text = text.replace(".", ",")
         return f"{text} {asset_name(symbol)}"
 
     def read(self, file: str) -> str:
@@ -378,9 +381,9 @@ class Draft:
         if not any(block.key == key for block in document.blocks):
             # Declared somewhere else, or nowhere. Saying it twice is fine with hledger.
             self._append(ACCOUNTS, directive, blank_line=False)
-        # Whatever a second line about it says holds as well, so all of them change.
-        first, *others = [i for i, block in enumerate(document.blocks) if block.key == key]
-        document.replace(first, with_tags(document.blocks[first].text, tags))
+        # What only an earlier line about it says holds as well, so all of them change.
+        *others, last = [i for i, block in enumerate(document.blocks) if block.key == key]
+        document.replace(last, with_tags(document.blocks[last].text, tags))
         for index in others:
             text = with_tags(document.blocks[index].text, dict.fromkeys(tags))
             document.replace(index, text)

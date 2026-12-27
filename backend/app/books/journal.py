@@ -361,12 +361,13 @@ class Block:
 def declared(documents: Mapping[str, Document], kind: str) -> dict[str, dict[str, str]]:
     """What the `account` or `commodity` directives in accounts.journal declare, with tags.
 
+    Of two about the same thing, what the later one says counts, and what only the other one says.
     A name can be missing: `commodity ""` lets hledger accept amounts that don't say of what.
     """
     found: dict[str, dict[str, str]] = {}
     for block in documents[ACCOUNTS].blocks if ACCOUNTS in documents else ():
         if block.key and block.key[0] == kind and block.key[1]:
-            found[block.key[1]] = tags(block.text) | found.get(block.key[1], {})
+            found[block.key[1]] = found.get(block.key[1], {}) | tags(block.text)
     return found
 
 
