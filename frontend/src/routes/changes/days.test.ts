@@ -5,9 +5,10 @@ import {
 	backend,
 	changes,
 	choose,
+	countAmount,
 	expectAmount,
 	field,
-	hrefOf,
+	follow,
 	open,
 	rowOf,
 	settle,
@@ -35,6 +36,7 @@ import {
 	TODAY,
 	TWO_DAYS_AGO
 } from './testing/helpers';
+import { listed } from '../transactions/testing/helpers';
 
 const LINE = 'Net worth from Nov 24 to Dec 24';
 
@@ -55,13 +57,6 @@ function addMonth(): void {
 		largest: { kind: 'spending', name: 'Expenses:Food:Groceries', effect: '-96.4' }
 	});
 	changes.on(TODAY, { end: worth('325986.19') });
-}
-
-/** Follows a link, as with the mouse. */
-async function follow(link: HTMLElement): Promise<void> {
-	expect(link).toHaveAttribute('href');
-	await open(hrefOf(link)!);
-	await settle();
 }
 
 describe('the net worth over time', () => {
@@ -192,6 +187,31 @@ describe('day by day', () => {
 		expect(words('Dec 15')).not.toMatch(/Equity:|Assets:/);
 	});
 
+	it.each([
+		{ says: 'Mystery token', name: 'Mystery token' },
+		{ says: 'MYST', name: undefined }
+	])('never calls something without a price a price: $says', async ({ name, says }) => {
+		addMonth();
+		backend.addAsset('MYST', name);
+		const largest = { kind: 'no_price', name: 'MYST', effect: '-500' } as const;
+		changes.on('2026-12-15', { change: '-500', money: '0', prices: '-500', largest });
+		await openChanges();
+		expect(words('Dec 15').replaceAll(' ,', ',')).toMatch(
+			new RegExp(`${says}, no price\\s+−\\$500\\.00`)
+		);
+		expect(words('Dec 15')).not.toMatch(/(token|MYST) price/);
+	});
+
+	it('names no reason for a day that came to nothing, though money and prices moved', async () => {
+		addMonth();
+		const nothing = { change: '0', money: '100.5', prices: '-100.5', largest: null };
+		changes.on('2026-12-15', nothing);
+		await openChanges();
+		for (const amount of ['+$100.50', '−$100.50']) expectAmount(words('Dec 15'), amount);
+		expect(countAmount(words('Dec 15'), '+$100.50')).toBe(1);
+		expect(words('Dec 15')).not.toMatch(/[a-z]{4,}/i);
+	});
+
 	it('takes every figure of a day from the server, and says what is not explained', async () => {
 		addMonth();
 		changes.on('2026-12-15', { change: '9.99', money: '3', prices: '4', not_explained: '-0.55' });
@@ -247,7 +267,7 @@ describe('day by day', () => {
 	});
 });
 
-describe('what changed since', () => {
+describe('what changed afterwards', () => {
 	/** A purchase, which isn't in the books anymore if it was deleted. */
 	function add(payee: string, since: Since['since'] = 'added'): Since {
 		const entry = `2026-12-20 * ${payee}\n    Expenses:Food  19.41 USD\n    ${CHECKING}`;
@@ -326,6 +346,118 @@ describe('what changed since', () => {
 		expect(happened(listedAs('Bakery'))).toEqual(['deleted']);
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
+
+	/** The line at the top that leads to it. */
+	const lead = () => {
+		const name = /^The books said \$325,640\.12 for Dec 22 at the time/;
+		const [found, ...others] = [
+			...screen.queryAllByRole('link', { name }),
+			...screen.queryAllByRole('button', { name })
+		];
+		expect(others).toEqual([]);
+		return found;
+	};
+	const hasLead = () => /at the time/i.test(textOf(document.body));
+
+	it('is called "Changed afterwards", as "Since" is what someone chooses', async () => {
+		addTwoDays();
+		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
+		await openChanges();
+		expect(screen.getByRole('region', { name: 'Changed afterwards' })).toHaveTextContent(
+			'the books said $325,640.12'
+		);
+		expect(screen.getByRole('heading', { name: 'Changed afterwards' })).toBeVisible();
+		await fireEvent.click(opener());
+		await settle();
+		const names = [...document.querySelectorAll('[aria-label]')].map((one) => one.ariaLabel);
+		expect([textOf(document.body), ...names].join()).not.toMatch(/what changed since/i);
+	});
+
+	it.each([
+		{ what: 'transactions', says: () => ({ transactions: [add('Corner Market')] }) },
+		{ what: 'something else', says: () => ({ effect: '0', others: '-58.43' }) }
+	])('is what a line next to the figures leads to, also for $what', async ({ says }) => {
+		addTwoDays();
+		changes.changedSince(TWO_DAYS_AGO, later(says()));
+		await openChanges();
+
+		const link = lead();
+		expect(link, 'the line').toBeDefined();
+		const isBefore = (element: Element) =>
+			Boolean(link!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING);
+		expect(isBefore(drawing(LINE)), 'it is above the line that is drawn').toBe(true);
+		const answer = screen.getAllByText(/since Dec 22/).filter((one) => !isBefore(one));
+		expect(answer.length, 'it is below the figure').toBeGreaterThan(0);
+
+		await follow(link!);
+		const section = screen.getByRole('region', { name: 'Changed afterwards' });
+		const { hash } = new URL(link!.getAttribute('href') ?? '', 'http://localhost');
+		const target = hash ? document.getElementById(hash.slice(1)) : document.activeElement;
+		expect(section.contains(target), 'it leads to "Changed afterwards"').toBe(true);
+	});
+
+	it.each([
+		{ what: 'the books say the same', arrange: () => () => {} },
+		{
+			what: 'that could not be found out',
+			arrange: () => backend.failAll('GET', /changes\/later/, 'The disk is full')
+		},
+		{
+			what: 'it is not known yet',
+			arrange: () => backend.hold('GET', /changes\/later/)
+		}
+	])('has no line at the top when $what', async ({ arrange }) => {
+		addTwoDays();
+		const release = arrange();
+		await openChanges();
+		expect(hasLead()).toBe(false);
+		expectAmount(said(), '+$346.07');
+		release();
+	});
+
+	it('has no line at the top for another day or for one account', async () => {
+		addTwoDays();
+		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
+		await openChanges();
+		expect(hasLead()).toBe(true);
+		const release = backend.hold('GET', /changes\/later\?day=2026-12-17/);
+		await chooseSince('A week ago');
+		expect(hasLead(), 'before the answer for that day').toBe(false);
+		release();
+		await settle();
+		expect(hasLead()).toBe(false);
+		await chooseSince('2 days ago');
+		expect(hasLead()).toBe(true);
+		await choose(ofField(), 'Checking');
+		await settle();
+		expect(hasLead()).toBe(false);
+	});
+
+	it.each(['Corner Market', 'Gas Station'])(
+		'links each transaction that is still there to itself: %s',
+		async (payee) => {
+			addTwoDays();
+			const gone = add('Bakery', 'deleted');
+			changes.changedSince(
+				TWO_DAYS_AGO,
+				later({ transactions: [add('Corner Market'), add('Gas Station', 'changed'), gone] })
+			);
+			await openChanges();
+			await fireEvent.click(opener());
+			await settle();
+
+			const section = screen.getByRole('region', { name: 'Changed afterwards' });
+			const linkOf = (name: string) =>
+				within(section).queryAllByRole('link', { name: new RegExp(name) });
+			expect(isShown('Bakery')).toBe(true);
+			expect(linkOf('Bakery'), 'a deleted one leads nowhere').toEqual([]);
+			expect(linkOf(payee)).toHaveLength(1);
+
+			await follow(linkOf(payee)[0]!);
+			await screen.findByRole('table', { name: 'Transactions' });
+			expect(listed()).toEqual([`${payee}, Dec 20`]);
+		}
+	);
 
 	it.each(['added', 'changed', 'deleted'] as const)(
 		'says it for one transaction that was %s, with a plus sign for more',

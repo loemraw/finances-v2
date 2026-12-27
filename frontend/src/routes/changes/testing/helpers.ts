@@ -7,6 +7,7 @@ import {
 	changes,
 	choose,
 	close,
+	countAmount,
 	field,
 	hrefOf,
 	open,
@@ -125,6 +126,13 @@ export function addGroceries(): { wholeFoods: string; traderJoes: string; before
 }
 
 // Finding things
+
+/** That the new figure was read once by itself, in few words, and not what else is on the page. */
+export function expectSaidOnce(heard: string[], figure: string): void {
+	const saying = heard.filter((words) => countAmount(words, figure) > 0);
+	expect(saying, `"${figure}" in what was read: ${JSON.stringify(heard)}`).toHaveLength(1);
+	expect(saying[0]!.length, `"${saying[0]}" is short`).toBeLessThanOrEqual(120);
+}
 
 export type TableName = 'Money' | 'Prices' | 'Day by day';
 export const table = (name: TableName) => screen.getByRole('table', { name });

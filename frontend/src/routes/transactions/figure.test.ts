@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	address,
@@ -9,6 +9,8 @@ import {
 	expectAmount,
 	findAlert,
 	flow,
+	follow,
+	goBack,
 	open,
 	pick,
 	rowOf,
@@ -28,7 +30,7 @@ import {
 	TODAY,
 	TWO_DAYS_AGO
 } from '../changes/testing/helpers';
-import { MONTH, openFlow, queryOf } from '../flow/testing/helpers';
+import { diagram, MONTH, openFlow, queryOf, table as tableOfFlow } from '../flow/testing/helpers';
 import { listed, picker, search, searched, wordsAt } from './testing/helpers';
 
 /** Which part of a transaction counted, as its row says it. One that counted in full doesn't. */
@@ -253,6 +255,80 @@ describe('a list that was opened from a figure', () => {
 		expect(document.body).toHaveTextContent('Nothing found');
 		expect(document.body).not.toHaveTextContent(/null|undefined/);
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+});
+
+describe('Back from a list that was opened from a figure', () => {
+	/** A month of Cash flow and two days of What changed, with a transaction behind each figure. */
+	function addAll(): void {
+		addTwoDays();
+		addGroceries();
+		flow.between('2026-12-01', '2026-12-31', MONTH);
+		const it = transactions.add(
+			`2026-12-03 * Someone\n    ${CHECKING}  -20 USD\n    Expenses:Food:Groceries`
+		);
+		for (const id of ['Expenses:Food:Groceries', 'Expenses:Home:Mortgage:Interest']) {
+			transactions.behind(queryOf(id), { [it]: '-20' }, '-20');
+		}
+	}
+	const inTable = (table: () => HTMLElement, name: string) => () =>
+		within(table()).getByRole('link', { name });
+	const changesTable = () => tableOfChanges('Money');
+
+	it.each([
+		['a reason in "What changed"', openChanges, inTable(changesTable, 'Food: Groceries')],
+		['a row of "Cash flow"', openFlow, inTable(tableOfFlow, 'Groceries')],
+		['a part of a row of "Cash flow"', openFlow, inTable(tableOfFlow, 'Interest')],
+		['the diagram', openFlow, inTable(() => diagram(), 'Groceries, −$602.15')]
+	])('leads to the link one came from: %s', async (_, openPage, find) => {
+		addAll();
+		await openPage(true);
+		await follow(find());
+		await screen.findByRole('table', { name: 'Transactions' });
+		await goBack();
+
+		await waitFor(() => expect(find()).toHaveFocus());
+		// A page that is opened anew starts at the top.
+		const page = address();
+		await open('/transactions', true);
+		await open(page, true);
+		await settle();
+		expect(find()).not.toHaveFocus();
+	});
+
+	it('leads there also when one went on to another list', async () => {
+		addAll();
+		await openChanges(true);
+		const find = inTable(changesTable, 'Food: Groceries');
+		await follow(find());
+		await follow(await screen.findByRole('link', { name: 'Show without this' }));
+		await goBack();
+		await screen.findByRole('link', { name: 'Show without this' });
+		await goBack();
+		await waitFor(() => expect(find()).toHaveFocus());
+	});
+
+	it('does not lose the focus when that link is in a list that is closed again', async () => {
+		addAll();
+		const it = transactions.get(
+			transactions.add(`2026-12-20 * Late One\n    Expenses:Food  5 USD\n    ${CHECKING}`)
+		);
+		changes.changedSince(TWO_DAYS_AGO, {
+			...{ said: '325640.12', says: '325635.12', effect: '-5', others: '0' },
+			transactions: [{ ...it, since: 'added' }]
+		});
+		await openChanges(true);
+		const find = () =>
+			within(screen.getByRole('region', { name: 'Changed afterwards' })).getByRole('link', {
+				name: /Late One/
+			});
+		const section = screen.getByRole('region', { name: 'Changed afterwards' });
+		await fireEvent.click(section.querySelector('summary, button[aria-expanded]')!);
+		await follow(find());
+		await screen.findByRole('table', { name: 'Transactions' });
+		await goBack();
+		await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+		expect(textOf(document.activeElement!)).toMatch(/Late One|\+\$346\.07/);
 	});
 });
 
