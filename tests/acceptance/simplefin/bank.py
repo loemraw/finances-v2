@@ -199,7 +199,8 @@ class Bank(SimpleFIN):
         return answer
 
     def sync_fails(self) -> None:
-        """SimpleFIN doesn't answer, or not in a way that makes sense. Nothing changes."""
+        """SimpleFIN doesn't answer, or not in a way that makes sense. Nothing changes,
+        except for what Banks says about the last sync and what went wrong."""
         self.app.get("/api/history", limit=1)
         before = self.books.files(), self.books.head()
         connection = self.connection()
@@ -207,7 +208,18 @@ class Bank(SimpleFIN):
         response = self.app.client.post(path, json={})
         assert response.status_code == 502, f"{response.status_code} {response.text}"
         assert response.json()["detail"]
-        assert self.connection() == connection
+        after = self.connection()
+        failed = after.pop("last_sync")
+        last = connection.pop("last_sync")
+        problem = after.pop("problem")
+        connection.pop("problem")
+        assert after == connection
+        assert last is None or failed["at"] > last["at"]
+        ours = [a for a in connection["accounts"] if a["account"]]
+        nothing = {"added": 0, "moves": 0, "balances": 0, "left_out": len(ours)}
+        assert failed == {"at": failed["at"], **nothing}
+        assert problem["message"] and problem["url"] is None
+        assert problem["needs_login"] is False and problem["needs_token"] is False
         assert (self.books.files(), self.books.head()) == before
 
     def problems(self) -> dict[str, dict[str, Any] | None]:
