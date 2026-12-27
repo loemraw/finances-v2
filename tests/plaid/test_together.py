@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -16,6 +17,7 @@ from .banks import (
     MORTGAGE,
     OTHER_CHECKING,
     PLATYPUS,
+    QUIET,
     SPENT,
     TARTAN,
     Banks,
@@ -80,8 +82,12 @@ def test_a_payment_into_another_account(banks: Banks, name: str) -> None:
     assert banks.books.balance(into) == held  # which is still what the bank says
 
 
+@pytest.mark.parametrize("banks", [{QUIET: "3"}], indirect=True, ids=[""])
 def test_an_account_with_another_id(banks: Banks) -> None:
-    """Plaid couldn't match it after a login. It continues, with nothing twice."""
+    """Plaid couldn't match it after a login. It continues, with nothing twice.
+
+    To the app, it's one that came later, so it waits until nothing new has come for a while.
+    """
     day = banks.day
     ids = banks.plaid.ids(day(-30), day(0), 0)
     banks.plaid.tell("transactions", leave_out=[ids["Late Kiosk"]])
@@ -111,6 +117,7 @@ def test_an_account_with_another_id(banks: Banks) -> None:
     choice = {"id": two[None]["id"], "account": CHECKING}
     body = {"since": day(-30), "accounts": [choice]}
     banks.plaid.tell("transactions")
+    banks.plaid.tell("behind", heard=datetime.now(UTC).isoformat())
     answer = banks.app.send("POST", path, body)
 
     assert (answer["added"], answer["moves"]) == (1, 0)

@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,37 +19,22 @@ from .banks import (
     PLATYPUS,
     SAVINGS,
     STILL_COMING,
+    WAIT,
     Banks,
     account,
     in_order,
+    is_out,
     left,
     new,
+    opening,
 )
 
-OPENING = "Equity:Opening balances"
 HOLDINGS = "/investments/holdings/get"
-WAIT = "PLAID_HISTORY_WAIT_SECONDS"
-QUIET = "PLAID_HISTORY_QUIET_SECONDS"
-LONG_AGO = -60
 
 
 def day_before(banks: Banks) -> str:
     """The one before the first that most of these bring in."""
     return banks.day(-31)
-
-
-def opening(banks: Banks, account_id: str) -> tuple[str, Decimal]:
-    entries = banks.books.entries(f"acct:^{OPENING}$", "date:2000-")
-    [found] = [
-        (entry["tdate"], posting)
-        for entry in entries
-        for posting in entry["tpostings"]
-        if posting["paccount"] == account_id
-    ]
-    [amount] = found[1]["pamount"]
-    quantity = amount["aquantity"]
-    exact = Decimal(quantity["decimalMantissa"]).scaleb(-quantity["decimalPlaces"])
-    return found[0], exact
 
 
 def test_every_kind_of_account(banks: Banks) -> None:
@@ -131,16 +114,6 @@ def test_every_kind_of_account(banks: Banks) -> None:
     banks.plaid.works()
     assert banks.sync_at(PLATYPUS)["added"] == 1
     assert banks.sync_at(PLATYPUS)["added"] == 0
-
-
-def is_out(banks: Banks, *names: str) -> None:
-    """Nothing about these accounts is in the books or in their history."""
-    left_out = {a["name"]: a for a in banks.at(PLATYPUS)["accounts"]}
-    written = "\n".join([*banks.books.files().values(), banks.books.saved_changes()])
-    for name in names:
-        assert left_out[name]["account"] is None
-        assert left_out[name]["id"] not in written
-        assert f"{PLATYPUS}:{name}" not in written
 
 
 @pytest.mark.parametrize("banks", [{WAIT: "1"}], indirect=True, ids=[""])
@@ -333,113 +306,3 @@ def test_another_problem_isnt_waited_for(banks: Banks) -> None:
     banks.bring_in(PLATYPUS, new("Checking", "Card"))
     assert banks.books.balance(CHECKING) == {"USD": Decimal("1000.10")}
     assert banks.at(PLATYPUS)["problem"] is None
-
-
-def share_savings_later(banks: Banks) -> dict[str, str]:
-    """Someone chooses it at the bank just now, which lists it at once, without its history.
-
-    Nothing can be chosen in the sandbox without a browser, so it's hidden at first. The answer has
-    the ids of its transactions by their text.
-    """
-    connection = banks.at(PLATYPUS)
-    [savings] = [a["id"] for a in connection["accounts"] if a["name"] == "Savings"]
-    banks.plaid.tell("hide", accounts=[savings])
-    banks.bring_in(PLATYPUS, new("Checking"))
-    names = {a["name"] for a in banks.sync_at(PLATYPUS)["connection"]["accounts"]}
-    assert "Checking" in names and "Savings" not in names
-
-    sent = banks.plaid.transactions(banks.day(LONG_AGO), banks.day(0), 0)
-    ids = {t["name"]: t["transaction_id"] for t in sent if t["account_id"] == savings}
-    assert set(ids) == {"Old gift", "From checking", "Thanks"}
-
-    banks.open_page(connection["id"])
-    banks.plaid.tell("transactions", leave_out=list(ids.values()))
-    banks.plaid.tell("hide", accounts=[])
-    # Plaid's page says that it worked, and asks for a phone number. Many close it there.
-    banks.plaid.person("finish", until="connected")
-    answer = banks.finish()
-    assert [c["id"] for c in answer["connections"]] == [connection["id"]]
-    assert (answer["gave_up"], answer["waiting"]) == (False, False)
-    assert len(banks.connections()) == 2
-    return ids
-
-
-def has_heard(banks: Banks, *, but_not: Sequence[str] = ()) -> None:
-    """Plaid got something from the bank just now, and lacks these."""
-    banks.plaid.tell("transactions", leave_out=but_not)
-    banks.plaid.tell("behind", heard=datetime.now(UTC).isoformat())
-
-
-def try_savings(banks: Banks) -> dict[str, Any] | None:
-    """Brings it in, and answers with its problem."""
-    answer = banks.bring_in(PLATYPUS, new("Savings"), since=LONG_AGO)
-    accounts = {a["name"]: a for a in answer["connection"]["accounts"]}
-    problem: dict[str, Any] | None = accounts["Savings"]["problem"]
-    return problem
-
-
-def savings_is_whole(banks: Banks, first: str, *, without: str = "") -> None:
-    """With each of what Plaid has, and nothing twice after another sync."""
-    assert banks.sync_at(PLATYPUS)["added"] == 0
-    listed = [entry.changes for entry in banks.listed()]
-    its = sorted(changes[SAVINGS] for changes in listed if SAVINGS in changes)
-    sent = banks.expected({"Savings": SAVINGS}, 0, since=LONG_AGO)
-    assert its == sorted(e.changes[SAVINGS] for e in sent if e.text != without)
-    assert banks.books.balance(SAVINGS) == {"USD": Decimal("5000.01")}
-    assert banks.says(SAVINGS) == (Decimal("5000.01"), False)
-    assert opening(banks, SAVINGS) == (banks.day(LONG_AGO - 1), Decimal(first))
-    # The other half of one of them came in long before.
-    [moved] = [changes for changes in listed if {SAVINGS, CHECKING} <= set(changes)]
-    assert moved == {SAVINGS: Decimal(200), CHECKING: Decimal(-200)}
-    assert banks.books.balance(CHECKING) == {"USD": Decimal("1000.10")}
-
-
-@pytest.mark.parametrize("banks", [{WAIT: "1"}], indirect=True, ids=[""])
-def test_an_account_that_is_shared_later(banks: Banks) -> None:
-    """Plaid has nothing of it at first, then the last 30 days, and says neither time."""
-    ids = share_savings_later(banks)
-    before = banks.books.files()
-
-    def stays_out() -> None:
-        problem = try_savings(banks)
-        assert problem and problem["message"] == STILL_COMING
-        is_out(banks, "Savings")
-        assert banks.books.files() == before
-
-    stays_out()
-    has_heard(banks, but_not=[ids["Old gift"]])
-    stays_out()
-    has_heard(banks)
-    assert try_savings(banks) is None
-    savings_is_whole(banks, "4699.00")
-
-
-@pytest.mark.parametrize("banks", [{WAIT: "1", QUIET: "20"}], indirect=True, ids=[""])
-def test_an_account_with_only_recent_transactions(banks: Banks) -> None:
-    """There's never anything older, so it's enough that nothing new has come for a while."""
-    ids = share_savings_later(banks)
-    has_heard(banks, but_not=[ids["Old gift"]])
-    started = time.monotonic()
-    problem = try_savings(banks)
-    assert problem and problem["message"] == STILL_COMING
-    is_out(banks, "Savings")
-    banks.stack.restart()
-    # The time goes on meanwhile. Neither that nor another try starts it again.
-    while try_savings(banks):
-        assert time.monotonic() - started < 60
-        time.sleep(1)
-    assert time.monotonic() - started > 19
-    savings_is_whole(banks, "4799.00", without="Old gift")
-
-
-@pytest.mark.parametrize("banks", [{WAIT: "1"}], indirect=True, ids=[""])
-def test_an_account_from_today_on(banks: Banks) -> None:
-    """It needs no history, so it isn't waited for. What comes of it later is in the balance."""
-    share_savings_later(banks)
-    answer = banks.bring_in(PLATYPUS, new("Savings"), since=0)
-    assert all(a["problem"] is None for a in answer["connection"]["accounts"])
-    has_heard(banks)
-    assert banks.sync_at(PLATYPUS)["added"] == 0
-    assert not [e for e in banks.listed() if SAVINGS in e.changes]
-    assert banks.books.balance(SAVINGS) == {"USD": Decimal("5000.01")}
-    assert opening(banks, SAVINGS) == (banks.day(-1), Decimal("5000.01"))

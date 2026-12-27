@@ -466,7 +466,7 @@
     "item_add_results": [],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:07:11.601884092Z"
+   "started_at": "2026-12-27T01:30:03.519153736Z"
   },
   "done": {
    "events": [
@@ -478,7 +478,7 @@
       "request_id": "request-16"
      },
      "event_name": "HANDOFF",
-     "timestamp": "2026-12-27T01:07:46Z"
+     "timestamp": "2026-12-27T01:30:37Z"
     },
     {
      "event_id": "event-2",
@@ -489,7 +489,7 @@
       "view_name": "SUCCESS"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:46Z"
+     "timestamp": "2026-12-27T01:30:36Z"
     },
     {
      "event_id": "event-3",
@@ -499,7 +499,7 @@
       "request_id": "request-17"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:07:45Z"
+     "timestamp": "2026-12-27T01:30:36Z"
     },
     {
      "event_id": "event-4",
@@ -508,7 +508,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:07:44Z"
+     "timestamp": "2026-12-27T01:30:36Z"
     },
     {
      "event_id": "event-5",
@@ -519,7 +519,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:44Z"
+     "timestamp": "2026-12-27T01:30:35Z"
     },
     {
      "event_id": "event-6",
@@ -529,7 +529,7 @@
       "request_id": "request-18"
      },
      "event_name": "OPEN_OAUTH",
-     "timestamp": "2026-12-27T01:07:29Z"
+     "timestamp": "2026-12-27T01:30:21Z"
     },
     {
      "event_id": "event-7",
@@ -540,7 +540,7 @@
       "view_name": "OAUTH"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:24Z"
+     "timestamp": "2026-12-27T01:30:17Z"
     },
     {
      "event_id": "event-8",
@@ -550,7 +550,7 @@
       "request_id": "request-19"
      },
      "event_name": "SELECT_INSTITUTION",
-     "timestamp": "2026-12-27T01:07:23Z"
+     "timestamp": "2026-12-27T01:30:15Z"
     },
     {
      "event_id": "event-9",
@@ -559,7 +559,7 @@
       "request_id": "request-19"
      },
      "event_name": "SELECT_BRAND",
-     "timestamp": "2026-12-27T01:07:20Z"
+     "timestamp": "2026-12-27T01:30:12Z"
     },
     {
      "event_id": "event-10",
@@ -568,7 +568,7 @@
       "request_id": "request-19"
      },
      "event_name": "SEARCH_INSTITUTION",
-     "timestamp": "2026-12-27T01:07:17Z"
+     "timestamp": "2026-12-27T01:30:09Z"
     },
     {
      "event_id": "event-11",
@@ -577,7 +577,7 @@
       "view_name": "SELECT_INSTITUTION"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:15Z"
+     "timestamp": "2026-12-27T01:30:07Z"
     },
     {
      "event_id": "event-12",
@@ -585,7 +585,7 @@
       "request_id": "request-20"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:07:14Z"
+     "timestamp": "2026-12-27T01:30:06Z"
     },
     {
      "event_id": "event-13",
@@ -594,7 +594,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:04Z"
     },
     {
      "event_id": "event-14",
@@ -603,7 +603,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:04Z"
     },
     {
      "event_id": "event-15",
@@ -612,10 +612,10 @@
       "view_name": "CONSENT"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:03Z"
     }
    ],
-   "finished_at": "2026-12-27T01:07:46.013029328Z",
+   "finished_at": "2026-12-27T01:30:36.644874587Z",
    "link_session_id": "VISIT",
    "results": {
     "bank_income_results": [],
@@ -635,20 +635,11 @@
     ],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:07:11.601884092Z"
+   "started_at": "2026-12-27T01:30:03.519153736Z"
   },
   "connected": {
    "events": [
     {
-     "event_id": "event-4",
-     "event_metadata": {
-      "request_id": "request-17",
-      "view_name": "SUBMIT_PHONE"
-     },
-     "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:07:44Z"
-    },
-    {
      "event_id": "event-5",
      "event_metadata": {
       "institution_id": "ins_127287",
@@ -657,7 +648,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:44Z"
+     "timestamp": "2026-12-27T01:30:35Z"
     },
     {
      "event_id": "event-6",
@@ -667,7 +658,7 @@
       "request_id": "request-18"
      },
      "event_name": "OPEN_OAUTH",
-     "timestamp": "2026-12-27T01:07:29Z"
+     "timestamp": "2026-12-27T01:30:21Z"
     },
     {
      "event_id": "event-7",
@@ -678,7 +669,7 @@
       "view_name": "OAUTH"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:24Z"
+     "timestamp": "2026-12-27T01:30:17Z"
     },
     {
      "event_id": "event-8",
@@ -688,7 +679,7 @@
       "request_id": "request-19"
      },
      "event_name": "SELECT_INSTITUTION",
-     "timestamp": "2026-12-27T01:07:23Z"
+     "timestamp": "2026-12-27T01:30:15Z"
     },
     {
      "event_id": "event-9",
@@ -697,7 +688,7 @@
       "request_id": "request-19"
      },
      "event_name": "SELECT_BRAND",
-     "timestamp": "2026-12-27T01:07:20Z"
+     "timestamp": "2026-12-27T01:30:12Z"
     },
     {
      "event_id": "event-10",
@@ -706,7 +697,7 @@
       "request_id": "request-19"
      },
      "event_name": "SEARCH_INSTITUTION",
-     "timestamp": "2026-12-27T01:07:17Z"
+     "timestamp": "2026-12-27T01:30:09Z"
     },
     {
      "event_id": "event-11",
@@ -715,7 +706,7 @@
       "view_name": "SELECT_INSTITUTION"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:15Z"
+     "timestamp": "2026-12-27T01:30:07Z"
     },
     {
      "event_id": "event-12",
@@ -723,7 +714,7 @@
       "request_id": "request-20"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:07:14Z"
+     "timestamp": "2026-12-27T01:30:06Z"
     },
     {
      "event_id": "event-13",
@@ -732,7 +723,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:04Z"
     },
     {
      "event_id": "event-14",
@@ -741,7 +732,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:04Z"
     },
     {
      "event_id": "event-15",
@@ -750,7 +741,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:03Z"
     }
    ],
    "link_session_id": "VISIT",
@@ -772,7 +763,7 @@
     ],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:07:11.601884092Z"
+   "started_at": "2026-12-27T01:30:03.519153736Z"
   },
   "at_bank": {
    "events": [
@@ -784,7 +775,7 @@
       "request_id": "request-18"
      },
      "event_name": "OPEN_OAUTH",
-     "timestamp": "2026-12-27T01:07:29Z"
+     "timestamp": "2026-12-27T01:30:21Z"
     },
     {
      "event_id": "event-7",
@@ -795,7 +786,7 @@
       "view_name": "OAUTH"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:24Z"
+     "timestamp": "2026-12-27T01:30:17Z"
     },
     {
      "event_id": "event-8",
@@ -805,7 +796,7 @@
       "request_id": "request-19"
      },
      "event_name": "SELECT_INSTITUTION",
-     "timestamp": "2026-12-27T01:07:23Z"
+     "timestamp": "2026-12-27T01:30:15Z"
     },
     {
      "event_id": "event-9",
@@ -814,7 +805,7 @@
       "request_id": "request-19"
      },
      "event_name": "SELECT_BRAND",
-     "timestamp": "2026-12-27T01:07:20Z"
+     "timestamp": "2026-12-27T01:30:12Z"
     },
     {
      "event_id": "event-10",
@@ -823,7 +814,7 @@
       "request_id": "request-19"
      },
      "event_name": "SEARCH_INSTITUTION",
-     "timestamp": "2026-12-27T01:07:17Z"
+     "timestamp": "2026-12-27T01:30:09Z"
     },
     {
      "event_id": "event-11",
@@ -832,7 +823,7 @@
       "view_name": "SELECT_INSTITUTION"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:15Z"
+     "timestamp": "2026-12-27T01:30:07Z"
     },
     {
      "event_id": "event-12",
@@ -840,7 +831,7 @@
       "request_id": "request-20"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:07:14Z"
+     "timestamp": "2026-12-27T01:30:06Z"
     },
     {
      "event_id": "event-13",
@@ -849,7 +840,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:04Z"
     },
     {
      "event_id": "event-14",
@@ -858,7 +849,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:04Z"
     },
     {
      "event_id": "event-15",
@@ -867,7 +858,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:07:12Z"
+     "timestamp": "2026-12-27T01:30:03Z"
     }
    ],
    "link_session_id": "VISIT",
@@ -880,7 +871,7 @@
     "item_add_results": [],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:07:11.601884092Z"
+   "started_at": "2026-12-27T01:30:03.519153736Z"
   }
  },
  "choose": {
@@ -1163,7 +1154,7 @@
     "item_add_results": [],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:08:18.518938025Z"
+   "started_at": "2026-12-27T01:31:09.296228233Z"
   },
   "done": {
    "events": [
@@ -1175,7 +1166,7 @@
       "request_id": "request-11"
      },
      "event_name": "HANDOFF",
-     "timestamp": "2026-12-27T01:08:46Z"
+     "timestamp": "2026-12-27T01:31:36Z"
     },
     {
      "event_id": "event-2",
@@ -1183,7 +1174,7 @@
       "request_id": "request-12"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:08:45Z"
+     "timestamp": "2026-12-27T01:31:34Z"
     },
     {
      "event_id": "event-3",
@@ -1192,7 +1183,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:43Z"
+     "timestamp": "2026-12-27T01:31:34Z"
     },
     {
      "event_id": "event-4",
@@ -1203,7 +1194,7 @@
       "view_name": "CONNECTED"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:41Z"
+     "timestamp": "2026-12-27T01:31:32Z"
     },
     {
      "event_id": "event-5",
@@ -1213,7 +1204,7 @@
       "request_id": "request-14"
      },
      "event_name": "OPEN_OAUTH",
-     "timestamp": "2026-12-27T01:08:26Z"
+     "timestamp": "2026-12-27T01:31:16Z"
     },
     {
      "event_id": "event-6",
@@ -1224,7 +1215,7 @@
       "view_name": "OAUTH"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:24Z"
+     "timestamp": "2026-12-27T01:31:15Z"
     },
     {
      "event_id": "event-7",
@@ -1232,7 +1223,7 @@
       "request_id": "request-15"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:08:22Z"
+     "timestamp": "2026-12-27T01:31:13Z"
     },
     {
      "event_id": "event-8",
@@ -1241,7 +1232,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:09Z"
     },
     {
      "event_id": "event-9",
@@ -1250,7 +1241,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:10Z"
     },
     {
      "event_id": "event-10",
@@ -1259,10 +1250,10 @@
       "view_name": "CONSENT"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:09Z"
     }
    ],
-   "finished_at": "2026-12-27T01:08:45.539312543Z",
+   "finished_at": "2026-12-27T01:31:35.226930086Z",
    "link_session_id": "VISIT",
    "results": {
     "bank_income_results": [],
@@ -1282,7 +1273,7 @@
     ],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:08:18.518938025Z"
+   "started_at": "2026-12-27T01:31:09.296228233Z"
   },
   "connected": {
    "events": [
@@ -1295,7 +1286,7 @@
       "view_name": "CONNECTED"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:41Z"
+     "timestamp": "2026-12-27T01:31:32Z"
     },
     {
      "event_id": "event-5",
@@ -1305,7 +1296,7 @@
       "request_id": "request-14"
      },
      "event_name": "OPEN_OAUTH",
-     "timestamp": "2026-12-27T01:08:26Z"
+     "timestamp": "2026-12-27T01:31:16Z"
     },
     {
      "event_id": "event-6",
@@ -1316,7 +1307,7 @@
       "view_name": "OAUTH"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:24Z"
+     "timestamp": "2026-12-27T01:31:15Z"
     },
     {
      "event_id": "event-7",
@@ -1324,7 +1315,7 @@
       "request_id": "request-15"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:08:22Z"
+     "timestamp": "2026-12-27T01:31:13Z"
     },
     {
      "event_id": "event-8",
@@ -1333,7 +1324,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:09Z"
     },
     {
      "event_id": "event-9",
@@ -1342,7 +1333,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:10Z"
     },
     {
      "event_id": "event-10",
@@ -1351,7 +1342,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:09Z"
     }
    ],
    "link_session_id": "VISIT",
@@ -1364,7 +1355,7 @@
     "item_add_results": [],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:08:18.518938025Z"
+   "started_at": "2026-12-27T01:31:09.296228233Z"
   },
   "at_bank": {
    "events": [
@@ -1376,7 +1367,7 @@
       "request_id": "request-14"
      },
      "event_name": "OPEN_OAUTH",
-     "timestamp": "2026-12-27T01:08:26Z"
+     "timestamp": "2026-12-27T01:31:16Z"
     },
     {
      "event_id": "event-6",
@@ -1387,7 +1378,7 @@
       "view_name": "OAUTH"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:24Z"
+     "timestamp": "2026-12-27T01:31:15Z"
     },
     {
      "event_id": "event-7",
@@ -1395,7 +1386,7 @@
       "request_id": "request-15"
      },
      "event_name": "SKIP_SUBMIT_PHONE",
-     "timestamp": "2026-12-27T01:08:22Z"
+     "timestamp": "2026-12-27T01:31:13Z"
     },
     {
      "event_id": "event-8",
@@ -1404,7 +1395,7 @@
       "view_name": "SUBMIT_PHONE"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:09Z"
     },
     {
      "event_id": "event-9",
@@ -1413,7 +1404,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "OPEN",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:10Z"
     },
     {
      "event_id": "event-10",
@@ -1422,7 +1413,7 @@
       "view_name": "CONSENT"
      },
      "event_name": "TRANSITION_VIEW",
-     "timestamp": "2026-12-27T01:08:19Z"
+     "timestamp": "2026-12-27T01:31:09Z"
     }
    ],
    "link_session_id": "VISIT",
@@ -1435,7 +1426,7 @@
     "item_add_results": [],
     "payroll_income_results": []
    },
-   "started_at": "2026-12-27T01:08:18.518938025Z"
+   "started_at": "2026-12-27T01:31:09.296228233Z"
   }
  },
  "log_in": {
@@ -1723,6 +1714,293 @@
     "payroll_income_results": []
    },
    "started_at": "2026-12-27T01:02:40.799990156Z"
+  }
+ },
+ "log_in_oauth": {
+  "open": {
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:32:29.358475556Z"
+  },
+  "done": {
+   "events": [
+    {
+     "event_id": "event-1",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-11"
+     },
+     "event_name": "HANDOFF",
+     "timestamp": "2026-12-27T01:32:56Z"
+    },
+    {
+     "event_id": "event-2",
+     "event_metadata": {
+      "request_id": "request-12"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:32:55Z"
+    },
+    {
+     "event_id": "event-3",
+     "event_metadata": {
+      "request_id": "request-12",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:54Z"
+    },
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:52Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:32:36Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:36Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:32:33Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:30Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:32:30Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:30Z"
+    }
+   ],
+   "finished_at": "2026-12-27T01:32:55.931338886Z",
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [
+     {
+      "accounts": [],
+      "institution": {
+       "institution_id": "ins_127287",
+       "name": "Platypus OAuth Bank"
+      },
+      "public_token": "PUBLIC_TOKEN"
+     }
+    ],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:32:29.358475556Z"
+  },
+  "connected": {
+   "events": [
+    {
+     "event_id": "event-4",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-13",
+      "view_name": "CONNECTED"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:52Z"
+    },
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:32:36Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:36Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:32:33Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:30Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:32:30Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:30Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:32:29.358475556Z"
+  },
+  "at_bank": {
+   "events": [
+    {
+     "event_id": "event-5",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14"
+     },
+     "event_name": "OPEN_OAUTH",
+     "timestamp": "2026-12-27T01:32:36Z"
+    },
+    {
+     "event_id": "event-6",
+     "event_metadata": {
+      "institution_id": "ins_127287",
+      "institution_name": "Platypus OAuth Bank",
+      "request_id": "request-14",
+      "view_name": "OAUTH"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:36Z"
+    },
+    {
+     "event_id": "event-7",
+     "event_metadata": {
+      "request_id": "request-15"
+     },
+     "event_name": "SKIP_SUBMIT_PHONE",
+     "timestamp": "2026-12-27T01:32:33Z"
+    },
+    {
+     "event_id": "event-8",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "SUBMIT_PHONE"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:30Z"
+    },
+    {
+     "event_id": "event-9",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "OPEN",
+     "timestamp": "2026-12-27T01:32:30Z"
+    },
+    {
+     "event_id": "event-10",
+     "event_metadata": {
+      "request_id": "request-15",
+      "view_name": "CONSENT"
+     },
+     "event_name": "TRANSITION_VIEW",
+     "timestamp": "2026-12-27T01:32:30Z"
+    }
+   ],
+   "link_session_id": "VISIT",
+   "results": {
+    "bank_income_results": [],
+    "cra_item_add_results": [],
+    "cra_report_results": null,
+    "cra_update_results": [],
+    "document_income_results": null,
+    "item_add_results": [],
+    "payroll_income_results": []
+   },
+   "started_at": "2026-12-27T01:32:29.358475556Z"
   }
  },
  "connect_give_up": {
