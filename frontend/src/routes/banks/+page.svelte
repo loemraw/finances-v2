@@ -1,13 +1,16 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { api, ApiError, reasonFor, unwrap } from '$lib/api/client';
+	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { reload } from '$lib/moves';
 	import { Button, focusLost, LoadProblem, Notice, PageHeader } from '$lib/ui';
 	import ConnectionSection from './ConnectionSection.svelte';
 	import {
+		afterSync,
+		describeBringingIn,
 		describeSync,
+		describeSyncs,
 		describeVisit,
 		loadBanksPage,
 		type BanksPage,
@@ -17,6 +20,7 @@
 	} from './data';
 	import PlaidForm from './PlaidForm.svelte';
 	import TokenForm from './TokenForm.svelte';
+	import SaidText from './SaidText.svelte';
 	import type { PageProps } from './$types';
 
 	const EVERY_THREE_SECONDS = 3000;
@@ -53,9 +57,12 @@
 	const result = $derived(results.find(({ at }) => at === null));
 	const done = $derived((results.length === 1 && results[0]?.text) || 'That worked');
 	const idle = $derived(connections.filter(({ id }) => !busy.has(id)));
-	/** Something syncs that wasn't started here. */
-	const isWatching = $derived(idle.some(({ syncing }) => syncing));
+	/** Something goes on that the page wants to follow, whoever started it. */
+	const isWatching = $derived(busy.size > 0 || idle.some(({ syncing }) => syncing));
 	const hasPlaid = $derived(page.state === 'ready' && page.plaid.ready);
+	/** Without a bank yet, both ways to connect one are explained instead of being on top. */
+	const isChoosing = $derived(hasPlaid && connections.length === 0 && opened === null);
+	const hasAccounts = $derived(connections.some((c) => c.accounts.some((at) => at.account)));
 	const free = $derived.by(() => {
 		const listed = connections.flatMap((c) => c.accounts.filter((at) => at.listed));
 		const kept = new Set(listed.map((at) => at.account));
@@ -86,9 +93,9 @@
 		for (const now of idle) {
 			const known = before.find(({ id }) => id === now.id);
 			if (known && now.last_sync?.at !== known.last_sync?.at) {
-				const said = describeSync(known, now);
-				clear(now.id);
-				results = said ? [...results, { at: now.id, ...said }] : results;
+				const said = (known.waiting_for_history ? describeBringingIn : describeSync)(known, now);
+				const others = results.filter(({ at }) => at !== now.id);
+				results = said ? [...others, { at: now.id, ...said }] : others;
 			}
 		}
 	}
@@ -154,7 +161,10 @@
 		try {
 			const added = await unwrap(api.POST('/api/connections/simplefin', { body: { token } }));
 			opened = null;
-			await finish([{ at: null, text: `Connected ${added.name}.` }], (shown) => [...shown, added]);
+			await finish([{ at: added.id, text: describeVisit(undefined, added) }], (shown) => [
+				...shown,
+				added
+			]);
 		} finally {
 			isConnecting = false;
 		}
@@ -172,15 +182,6 @@
 			: [...shown, changed];
 	}
 
-	/** Show the sync that was in the way of another one. False if there is none to be seen. */
-	async function showOther(before: Connection): Promise<boolean> {
-		await refresh(false);
-		const now = connections.find(({ id }) => id === before.id);
-		const said = now && describeSync(before, now);
-		results = said ? [...results, { at: before.id, ...said }] : results;
-		return now !== undefined && (now.syncing || now.last_sync?.at !== before.last_sync?.at);
-	}
-
 	/** Sync one after the other. One that fails doesn't stop the next. */
 	async function sync(chosen: Connection[]) {
 		let isChanged = false;
@@ -192,20 +193,19 @@
 			const params = { path: { connection_id: before.id } };
 			syncing.add(before.id);
 			try {
-				const synced = await unwrap(api.POST('/api/connections/{connection_id}/sync', { params }));
-				const said = describeSync(before, synced.connection);
+				const answer = api.POST('/api/connections/{connection_id}/sync', { params });
+				const now = await afterSync(before, unwrap(answer));
+				const said = describeSync(before, now);
 				isChanged = true;
 				if (isGone) {
 					continue; // the others are synced all the same
 				}
 				if (page.state === 'ready') {
-					page = { ...page, connections: put(page.connections, synced.connection) };
+					page = { ...page, connections: put(page.connections, now) };
 				}
 				results = said === null ? results : [...results, { at: before.id, ...said }];
 			} catch (err) {
-				if (!(err instanceof ApiError && err.status === 409 && (await showOther(before)))) {
-					results = [...results, { at: before.id, text: reasonFor(err), failed: true }];
-				}
+				results = [...results, { at: before.id, text: reasonFor(err), failed: true }];
 			} finally {
 				syncing.delete(before.id);
 			}
@@ -217,6 +217,9 @@
 				({ at, text, failed }) =>
 					!failed || connections.find(({ id }) => id === at)?.problem?.message !== text
 			);
+			if (chosen.length > 1) {
+				results = [...results, { at: null, ...describeSyncs(chosen, connections) }];
+			}
 		}
 		for (const { id } of chosen) {
 			busy.delete(id);
@@ -326,10 +329,11 @@
 	}}
 />
 
-{#snippet plaidForm(title: string, connection: string | null)}
+{#snippet plaidForm(title: string, about: string | null, connection: string | null)}
 	{#if page.state === 'ready'}
 		<PlaidForm
 			{title}
+			{about}
 			{connection}
 			keys={page.plaid}
 			{waiting}
@@ -346,11 +350,14 @@
 	<PageHeader title="Banks">
 		{#snippet actions()}
 			{#if connections.length > 1}
-				<Button data-sync-all disabled={idle.length === 0 || isStale} onclick={() => sync(idle)}
-					>Sync all</Button
+				<Button
+					variant={hasAccounts ? 'primary' : 'secondary'}
+					data-sync-all
+					disabled={idle.length === 0 || isStale}
+					onclick={() => sync(idle)}>Sync all</Button
 				>
 			{/if}
-			{#if page.state === 'ready'}
+			{#if page.state === 'ready' && !isChoosing}
 				<Button
 					data-connect="plaid"
 					aria-expanded={opened === 'plaid' ? 'true' : undefined}
@@ -390,7 +397,7 @@
 			</div>
 		{:else if result}
 			<div class="ui-section" tabindex="-1" data-result>
-				<Notice tone="status">{result.text}</Notice>
+				<Notice tone={result.failed ? 'error' : 'status'}><SaidText said={result} /></Notice>
 			</div>
 		{/if}
 
@@ -403,7 +410,28 @@
 		{#if connections.length === 0}
 			<div class="ui-section">
 				<p>No banks connected yet</p>
-				{#if opened === null}
+				{#if isChoosing}
+					<div class="ui-compare">
+						<div class="ui-panel ui-stack">
+							<h2 class="ui-panel__title">Plaid</h2>
+							<p>You log in to each of your banks on Plaid's page.</p>
+							<div>
+								<Button data-connect="plaid" onclick={() => open('plaid')}
+									>Connect with Plaid</Button
+								>
+							</div>
+						</div>
+						<div class="ui-panel ui-stack">
+							<h2 class="ui-panel__title">SimpleFIN</h2>
+							<p>Add your banks at SimpleFIN. It gives you a token to paste here.</p>
+							<div>
+								<Button data-connect="simplefin" onclick={() => open('simplefin')}
+									>Connect SimpleFIN</Button
+								>
+							</div>
+						</div>
+					</div>
+				{:else if opened === null}
 					<TokenForm
 						title="Connect SimpleFIN"
 						action="Connect"
@@ -415,7 +443,7 @@
 		{/if}
 		{#if opened === 'plaid'}
 			<div class="ui-section">
-				{@render plaidForm('Connect with Plaid', null)}
+				{@render plaidForm('Connect with Plaid', null, null)}
 			</div>
 		{:else if opened === 'simplefin'}
 			<div class="ui-section">
@@ -431,8 +459,8 @@
 		{/if}
 
 		{#each connections as connection (connection.id)}
-			{#snippet itsPlaidForm(title: string)}
-				{@render plaidForm(title, connection.id)}
+			{#snippet itsPlaidForm(title: string, about: string | null)}
+				{@render plaidForm(title, about, connection.id)}
 			{/snippet}
 			<ConnectionSection
 				{connection}
@@ -441,6 +469,7 @@
 				banks={page.banks}
 				result={results.find(({ at }) => at === connection.id) ?? null}
 				isSyncing={syncing.has(connection.id) || connection.syncing}
+				isOnly={connections.length === 1}
 				plaidForm={opened === connection.id ? itsPlaidForm : null}
 				bind:busy={
 					() => busy.has(connection.id) || connection.syncing,

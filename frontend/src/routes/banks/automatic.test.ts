@@ -135,6 +135,31 @@ describe('a sync', () => {
 		expect(alertTexts()).toEqual([reasonOf('SimpleFIN is silent')]);
 	});
 
+	it.each([
+		{ what: 'and shows what it did', runs: true },
+		{ what: 'unless nothing runs', runs: false }
+	])(
+		'has not failed when a proxy gives up on the answer, $what',
+		async ({ runs }) => {
+			const { twoBanks } = addBanks();
+			await openBanks();
+			backend.failNext('POST', /\/sync$/, undefined, 504);
+			twoBanks.isSyncing = runs;
+			await press('Sync', section(TWO_BANKS));
+			await settle();
+			if (runs) {
+				expect(alertTexts()).toEqual([]);
+				expect(button('Syncing…')).toBeDisabled();
+				banks.next = { added: 5, moves: 0, balances: 0 };
+				banks.syncByItself(twoBanks);
+				await waitFor(() => expect(statusText()).toBe('5 new transactions'), { timeout: 5000 });
+			}
+			expect(alertTexts().join()).toMatch(runs ? /^$/ : /reach the app/);
+			await waitFor(() => expect(button('Sync')).toBeEnabled());
+		},
+		10_000
+	);
+
 	it('says when it works again, in the time zone of whoever looks', async () => {
 		addBanks();
 		await openBanks();
@@ -155,6 +180,10 @@ describe('a sync', () => {
 		expect(isMain(button('Use a new token'))).toBe(true);
 		expect(isMain(button('Sync'))).toBe(false);
 		expect(isMain(button('Use a new token', VANGUARD))).toBe(false);
+		expect(isMain(screen.getByRole('button', { name: 'Sync all' }))).toBe(true);
+
+		banks.connections = banks.connections.filter((one) => one !== twoBanks);
+		await openBanks();
 		expect(isMain(button('Sync', VANGUARD))).toBe(true);
 	});
 });

@@ -33,7 +33,7 @@
 		error={draft.errors.kind}
 	/>
 {/if}
-<div class="ui-form__row">
+<div class="ui-form__row ui-form__row--bank">
 	{#if draft.banks.length === 0}
 		<TextField
 			label="Bank"

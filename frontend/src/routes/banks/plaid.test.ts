@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
 	backend,
@@ -81,6 +81,9 @@ describe('connecting with Plaid', () => {
 		expect(link.rel).toMatch(/noreferrer|noopener/);
 		expect(textOf(form())).toMatch(/password/i);
 		expect(textOf(form())).toMatch(/\b10 connections\b/);
+		expect(textOf(form())).toContain("This opens a new tab. Come back here when you're done.");
+		expect(statusText()).not.toContain(WAITING);
+		await fireEvent.click(link);
 		await waitFor(() => expect(statusText()).toContain(WAITING));
 	});
 
@@ -100,7 +103,7 @@ describe('connecting with Plaid', () => {
 		expect(screen.queryByRole('link', { name: CONTINUE })).toBeNull();
 		expect(choices(section(CHASE))).toEqual([LEAVE, LEAVE, LEAVE]);
 		expect(amountsIn(textOf(placeOf(picker('Plaid Card'))))).toEqual(['-410.75']);
-		expect(section(CHASE)).toHaveTextContent('Not synced yet');
+		expect(section(CHASE)).toHaveTextContent('Nothing brought in yet');
 		expect(section(CHASE).contains(document.activeElement), 'the focus is there').toBe(true);
 		expect(document.body).not.toHaveTextContent('No banks connected yet');
 		if (others) for (const name of [TWO_BANKS, VANGUARD]) expect(isThere(name)).toBe(1);

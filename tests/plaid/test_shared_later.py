@@ -116,6 +116,7 @@ def test_an_account_that_is_shared_later(banks: Banks) -> None:
     stays_out()
     has_heard(banks)
     assert try_savings(banks) is None
+    assert banks.at(PLATYPUS)["problem"] is None
     savings_is_whole(banks, "4699.00")
 
 
@@ -257,6 +258,7 @@ def test_already_here_while_it_waits(banks: Banks) -> None:
     accounts = {a["id"]: a for a in answer["connection"]["accounts"]}
     assert accounts["another"]["account"] is None
     assert accounts["another"]["problem"]["message"] == STILL_COMING
+    assert answer["connection"]["problem"] is None  # the card is in
     assert banks.books.balance(CARD) == {"USD": Decimal("-300.25")}
     assert of_savings(banks) == before
 

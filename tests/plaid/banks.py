@@ -247,6 +247,31 @@ class Banks(Bank):
         answer: dict[str, Any] = self.app.send("POST", path, {}, status=200)
         return answer
 
+    def sync_refused(self, bank: str, status: int) -> str:
+        """What's wrong with Plaid itself or on the way there. Nothing changes, except for
+        what Banks says about the last sync and what went wrong. A login that was
+        needed before still is."""
+        before = self.connections()
+        [connection] = [c for c in before if c["name"] == bank]
+        path = f"/api/connections/{connection['id']}/sync"
+        says = self.app.refused("POST", path, {}, status=status)
+        now = self.at(bank)
+        ours = [a for a in connection["accounts"] if a["account"]]
+        nothing = {"added": 0, "moves": 0, "balances": 0, "left_out": len(ours)}
+        last, failed = connection["last_sync"], now["last_sync"]
+        assert failed == {"at": failed["at"], **nothing}
+        assert last is None or failed["at"] > last["at"]
+        problem = now["problem"]
+        if (connection["problem"] or {}).get("needs_login"):
+            assert problem == connection["problem"]
+        else:
+            assert problem["message"]
+            no_step = {"url": None, "needs_login": False, "needs_token": False}
+            assert problem == {"message": problem["message"], **no_step}
+        connection |= {"last_sync": failed, "problem": problem}
+        assert self.connections() == before
+        return says
+
     def disconnect(self, bank: str) -> str | None:
         """What there is to know about it, if there's anything."""
         path = f"/api/connections/{self.at(bank)['id']}"

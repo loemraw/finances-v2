@@ -91,6 +91,7 @@ def shown(
     *,
     next_sync: datetime | None,
     is_syncing: bool,
+    is_waiting: bool,
 ) -> ConnectionOut:
     here = {tags["synced"]: name for name, tags in tags_of.items() if tags.get("synced")}
     known = identities(here.values(), tags_of)
@@ -132,6 +133,7 @@ def shown(
         synced=kept.synced,
         next_sync=next_sync,
         syncing=is_syncing,
+        waiting_for_history=is_waiting,
         last_sync=kept.last_sync,
         problem=shown_problem(kept.problem),
         accounts=accounts,
