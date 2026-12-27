@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	address,
@@ -9,17 +9,19 @@ import {
 	findAlert,
 	flow,
 	hrefOf,
+	listen,
 	open,
 	optionsOf,
 	outline,
 	pick,
 	press,
+	room,
 	settle,
 	textOf
 } from '../accounts/testing/harness';
 import { linksTo } from '../budgets/testing/helpers';
 import { worth } from '../changes/testing/fake-changes';
-import { expectDrawable, pickDay, said } from '../changes/testing/helpers';
+import { expectDrawable, expectSaidOnce, pickDay, said } from '../changes/testing/helpers';
 import {
 	addAccounts,
 	addMonth,
@@ -215,6 +217,57 @@ describe('where money came from and went', () => {
 		expectDrawable();
 	});
 
+	it.each([1000, 760])(
+		'shortens a name that has no room, but never leaves out an amount, %s wide',
+		async (width) => {
+			room.width = width;
+			addAccounts();
+			const long = (what: string) => `${what} with a name that nobody has the room for`;
+			const [job, fund, treats] = [long('Work'), long('Brokerage'), long('Treats')];
+			flow.between('2026-12-01', '2026-12-31', {
+				...{ in: worth('1000'), out: worth('-512.4'), left: worth('487.6') },
+				nodes: [
+					node(0, 'Income:Work', job, '1000'),
+					node(1, 'in', 'Money in', '1000', plain),
+					node(2, 'Expenses:Food', 'Food', '212.4'),
+					node(2, 'Assets:Fund', fund, '300'),
+					node(2, 'left', 'Left over', '487.6', plain),
+					node(3, 'Expenses:Food:Treats', treats, '212.4')
+				],
+				links: [
+					{ source: 'Income:Work', target: 'in', value: '1000' },
+					{ source: 'in', target: 'Expenses:Food', value: '212.4' },
+					{ source: 'in', target: 'Assets:Fund', value: '300' },
+					{ source: 'in', target: 'left', value: '487.6' },
+					{ source: 'Expenses:Food', target: 'Expenses:Food:Treats', value: '212.4' }
+				]
+			});
+			await openFlow();
+
+			for (const [name, amount] of [
+				[job, '$1,000.00'],
+				[fund, '−$300.00'],
+				[treats, '−$212.40']
+			] as const) {
+				const link = within(diagram()).getByRole('link', { name: `${name}, ${amount}` });
+				const drawn = link.cloneNode(true) as HTMLElement;
+				for (const title of drawn.querySelectorAll('title')) title.remove();
+				const [, start = ''] = /^(.*\S)\s*…/.exec(textOf(drawn)) ?? [];
+				expect(start.length, `"${textOf(drawn)}" is the start of the name`).toBeGreaterThan(2);
+				expect(name.startsWith(start), `"${start}" starts "${name}"`).toBe(true);
+				expect(textOf(drawn)).toMatch(/… ?\S+$/);
+				expectAmount(textOf(drawn), amount);
+
+				await fireEvent.pointerEnter(link);
+				expect(textOf(diagram()) + said(), 'all of it when pointing at it').toContain(name);
+				await fireEvent.pointerLeave(link);
+			}
+			for (const amount of ['$1,000.00', '−$212.40', '$487.60']) {
+				expectAmount(textOf(diagram()), amount);
+			}
+		}
+	);
+
 	it('names what has no price', async () => {
 		addMonth();
 		backend.addAsset('JPY', 'Japanese Yen');
@@ -346,6 +399,110 @@ describe('choosing a period', () => {
 		expect(amountsAt('Food')).toEqual(['−$33.50']);
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(document.querySelector('[aria-invalid="true"]')).toBeNull();
+	});
+
+	const FROM = ['From', '2026-11-10'] as const;
+	const TO = ['To', '2026-12-05'] as const;
+
+	it.each([
+		{ first: FROM, then: TO },
+		{ first: TO, then: FROM }
+	])('keeps $first.0 while the server is slow, and $then.0 counts too', async ({ first, then }) => {
+		addMonth();
+		flow.between('2026-11-10', '2026-12-05', groceriesFor('33.5'));
+		await openFlow();
+		await choosePeriod('Other days…');
+		const release = backend.hold('GET', /\/api\/flow\?/);
+		const expectKept = (...fields: (typeof FROM | typeof TO)[]) => {
+			for (const [name, day] of fields) expect(field(name), name).toHaveValue(day);
+		};
+
+		await pickDay(field(first[0]), first[1]);
+		expectKept(first);
+		await pickDay(field(then[0]), then[1]);
+		expectKept(first, then);
+		release();
+		await settle();
+		expectKept(first, then);
+		expect(askedFlow()).toEqual({ from: '2026-11-10', to: '2026-12-05' });
+		expect(amountsAt('Food')).toEqual(['−$33.50']);
+		expect(period()).toHaveDisplayValue('Other days…');
+	});
+
+	it('keeps a From that is after To, until To is chosen as well', async () => {
+		addMonth();
+		flow.between('2026-11-01', '2026-11-10', groceriesFor('44.5'));
+		flow.between('2026-12-05', '2026-12-20', groceriesFor('33.5'));
+		await openFlow();
+		await choosePeriod('Other days…');
+		await pickDay(field('From'), '2026-11-01');
+		await pickDay(field('To'), '2026-11-10');
+		await pickDay(field('From'), '2026-12-05');
+		expect(field('From')).toHaveValue('2026-12-05');
+
+		await pickDay(field('To'), '2026-12-20');
+		expect(askedFlow()).toEqual({ from: '2026-12-05', to: '2026-12-20' });
+		expect(amountsAt('Food')).toEqual(['−$33.50']);
+		expect(document.querySelector('[aria-invalid="true"]')).toBeNull();
+	});
+
+	it('forgets the days once another kind of period is chosen meanwhile', async () => {
+		addMonth();
+		await openFlow();
+		await choosePeriod('Other days…');
+		const release = backend.hold('GET', /\/api\/flow\?.*from=2026-11-10/);
+		await pickDay(field('From'), '2026-11-10');
+		await choosePeriod('Month');
+		release();
+		await settle();
+		expect(period()).toHaveDisplayValue('Month');
+		expect(rows('Salary')).toHaveLength(1);
+		await choosePeriod('Other days…');
+		expect(field('From')).toHaveValue('2026-12-01');
+	});
+
+	it.each([
+		{ what: 'a quarter', act: () => choosePeriod('Quarter') },
+		{ what: 'a day', act: () => pickDay(field('From'), '2026-11-10') }
+	])('has a screen reader say the new figure once after choosing $what', async ({ what, act }) => {
+		addMonth();
+		flow.between('2026-10-01', '2026-12-31', groceriesFor('33.5'));
+		flow.between('2026-11-10', '2026-12-31', groceriesFor('33.5'));
+		await openFlow();
+		if (what === 'a day') await choosePeriod('Other days…');
+		const heard = listen();
+		await act();
+		expect(amountsAt('Food')).toEqual(['−$33.50']);
+		expectSaidOnce(heard, '−$33.50');
+	});
+
+	it.each(['Month', 'Other days…'])('gives no two things the same name: %s', async (kind) => {
+		addMonth();
+		await openFlow();
+		await choosePeriod('Year');
+		flow.between('2026-01-01', '2026-12-31', MONTH);
+		await choosePeriod(kind);
+
+		const names: string[] = [];
+		const roles = ['navigation', 'region', 'group', 'img', 'figure', 'table', 'heading'];
+		for (const role of [...roles, 'combobox', 'button', 'link']) {
+			screen.queryAllByRole(role, {
+				name: (name, element) => {
+					// A heading may be what something else is named after.
+					const isItsOwn =
+						!element.id || !document.querySelector(`[aria-labelledby~="${element.id}"]`);
+					if (isItsOwn) names.push(name);
+					return false;
+				}
+			});
+		}
+		for (const day of ['From', 'To'])
+			if (kind !== 'Month') names.push(textOf(field(day).labels![0]!));
+		expect(names).toContain('Period');
+		expect(names).toContain('Earlier or later');
+		expect(names).toContain('Previous');
+		expect(names).not.toContain('');
+		expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
 	});
 
 	it('keeps what was chosen in the address, for Back and for a link', async () => {

@@ -39,7 +39,8 @@ export interface Change {
 	start: Total;
 	end: Total;
 	change: Total;
-	money: { total: string; reasons: Reason[] };
+	/** `split` has the payees of transactions whose other parts went both ways, for one account. */
+	money: { total: string; reasons: Reason[]; split?: string[] };
 	prices: { total: string; reasons: PriceReason[] };
 	not_explained: string | null;
 }
@@ -51,7 +52,7 @@ export interface Day {
 	money: string;
 	prices: string;
 	not_explained: string | null;
-	largest: { kind: Reason['kind'] | 'price'; name: string; effect: string } | null;
+	largest: { kind: Reason['kind'] | 'price' | 'no_price'; name: string; effect: string } | null;
 }
 
 /** A transaction, and what happened to it since the day that was asked about. */
@@ -151,7 +152,8 @@ export class FakeChanges {
 		const account = this.accountIn(query);
 		if (from >= to) throw new Refusal(422, `${from} isn't before ${to}`);
 		const says = this.periods.get(`${from} ${to} ${account}`) ?? QUIET;
-		return { status: 200, body: { from, to, account, ...says } };
+		const money = { split: [], ...says.money };
+		return { status: 200, body: { from, to, account, ...says, money } };
 	}
 
 	private list(query: URLSearchParams): Answer {

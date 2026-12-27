@@ -184,18 +184,14 @@ export function isMostlyPrices({ money, prices }: Change): boolean {
  * What to say about payees whose transactions are only partly about this account, such as a paycheck
  * of which some goes here. All the other parts are among the reasons.
  */
-export function splitWords({ total, reasons, split }: Change['money']): string | null {
-	const [payee] = split;
-	if (payee === undefined) {
+export function splitWords({ split }: Change['money']): string | null {
+	if (split.length === 0) {
 		return null;
 	}
-	const isOne = split.length === 1;
-	// With anyone else among the reasons, the total doesn't tell which way it went.
-	const isAll = isOne && reasons.every(({ payees }) => payees.every((name) => name === payee));
-	const way = !isAll ? 'came in or went out' : total.startsWith('-') ? 'went out' : 'came in';
+	const [was, its, it] = split.length === 1 ? ['was', 'its', 'it'] : ['were', 'their', 'they'];
 	return (
-		`${formatList(split)} ${isOne ? 'was' : 'were'} split between several places. All of ` +
-		`${isOne ? 'its' : 'their'} parts are listed, and together they're what ${way} here.`
+		`${formatList(split)} ${was} split between several places. All of ${its} parts are listed, ` +
+		`and together they add up to what ${it} changed here.`
 	);
 }
 

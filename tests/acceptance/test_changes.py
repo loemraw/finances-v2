@@ -387,6 +387,11 @@ def test_what_does_not_add_up_is_said(app: App, books: Folder) -> None:
 2024-11-05 With nothing on the other side
     ({CHECKING})  50 USD
 
+2024-11-06 The same, and a snack
+    ({CHECKING})  50 USD
+    {FOOD}  4 USD
+    {CARD}
+
 2024-11-07 Balances only once it's rounded
     {BROKERAGE}  1.234 VTI @ 285.37 USD
     {CHECKING}  -352.15 USD
@@ -417,18 +422,38 @@ def test_what_does_not_add_up_is_said(app: App, books: Folder) -> None:
         single = ask(app, day_after(day["date"], -1), day["date"])
         assert day["not_explained"] == single["not_explained"], day
     assert number(days[7]["not_explained"]) == 50
+    # Nothing that's known made it go up. The snack did the opposite.
+    assert [number(day["change"]) for day in days[6:8]] == [46, 50]
+    assert [day["largest"] for day in days[6:8]] == [None, None]
 
 
-def largest(change: dict[str, Any]) -> tuple[Decimal, set[tuple[str, str]]]:
-    """What the largest reasons did, whether more or less, and which ones they are."""
-    money, prices = change["money"]["reasons"], change["prices"]["reasons"]
-    effects = {
-        (reason["kind"], reason["account"]): reason["effect"] for reason in money
-    }
-    effects |= {("price", reason["asset"]): reason["effect"] for reason in prices}
-    sizes = {name: abs(number(effect)) for name, effect in effects.items()}
-    most = max(sizes.values(), default=Decimal(0))
-    return most, {name for name, size in sizes.items() if size == most}
+def largest(change: dict[str, Any]) -> list[dict[str, Any]]:
+    """What a day can say it mostly was. More than one if they're equally large."""
+    money = [
+        {"kind": reason["kind"], "name": reason["account"], "effect": reason["effect"]}
+        for reason in change["money"]["reasons"]
+    ]
+    prices = [
+        {
+            "kind": "no_price" if reason["to_price"] is None else "price",
+            "name": reason["asset"],
+            "effect": reason["effect"],
+        }
+        for reason in change["prices"]["reasons"]
+    ]
+    whole = number(change["change"]["value"])
+
+    def most(effects: list[Decimal]) -> Decimal | None:
+        """The largest one that goes the same way as the change."""
+        return max((e for e in effects if e * whole > 0), key=abs, default=None)
+
+    totals = [number(change[part]["total"]) for part in ("money", "prices")]
+    found = []
+    for total, reasons in zip(totals, (money, prices), strict=True):
+        if total == most(totals):
+            effect = most([number(reason["effect"]) for reason in reasons])
+            found += [r for r in reasons if number(r["effect"]) == effect]
+    return found
 
 
 @pytest.mark.parametrize("account", [None, BROKERAGE])
@@ -456,13 +481,142 @@ def test_the_days_add_up_to_the_period(
         assert number(day["change"]) == number(alone["change"]["value"])
         assert number(day["money"]) == number(alone["money"]["total"])
         assert number(day["prices"]) == number(alone["prices"]["total"])
-        most, names = largest(alone)
-        if most:
-            found = day["largest"]
-            assert abs(number(found["effect"])) == most, day
-            assert (found["kind"], found["name"]) in names, day
-        else:
-            assert day["largest"] is None, day
+        assert day["largest"] in (largest(alone) or [None]), day
+
+
+def test_the_largest_reason_goes_the_same_way(app: App, books: Folder) -> None:
+    books.fill(
+        accounts=ACCOUNTS,
+        prices="""\
+P 2024-11-01 VTI 300 USD
+P 2024-11-01 VXUS 60 USD
+P 2024-11-05 VTI 275 USD
+P 2024-11-05 VXUS 55 USD
+P 2024-11-06 VTI 285 USD
+P 2024-11-08 VTI 245 USD
+P 2024-11-10 VTI 265 USD
+""",
+        entries=f"""\
+2024-11-01 Opening balances
+    {CHECKING}  2,000 USD
+    {RETIREMENT}  10 VTI
+    {RETIREMENT}  40 VXUS
+    {OPENING}
+
+2024-11-05 Acme
+    {CHECKING}  3,500 USD
+    {RETIREMENT}  400 USD
+    {TAXES}  1,100 USD
+    {SALARY}
+
+2024-11-06 Took some out
+    {CHECKING}  100 USD
+    {RETIREMENT}
+
+2024-11-07 From a flea market
+    {WALLET}  1 Painting @@ 500 USD
+    {CHECKING}
+
+2024-11-08 Acme
+    {CHECKING}  300 USD
+    {SALARY}
+
+2024-11-08 A dividend
+    {CHECKING}  200 USD
+    {DIVIDENDS}
+
+2024-11-10 Hotel
+    {TRAVEL}  150 USD
+    {CARD}
+
+2024-11-10 Groceries
+    {GROCERIES}  90 USD
+    {CARD}
+""",
+    )
+
+    def days(**params: str) -> dict[str, tuple[Decimal, Any]]:
+        found = app.get("/api/changes/days", to="2024-11-10", days=6, **params)["days"]
+        return {
+            day["date"][-2:]: (
+                number(day["change"]),
+                day["largest"]
+                and (
+                    day["largest"]["kind"],
+                    day["largest"]["name"],
+                    number(day["largest"]["effect"]),
+                ),
+            )
+            for day in found
+        }
+
+    assert days() == {
+        "05": (3450, ("income", SALARY, 5000)),
+        "06": (100, ("price", "VTI", 100)),
+        "07": (-500, ("no_price", "Painting", -500)),
+        "08": (100, ("income", SALARY, 300)),  # although the price did -400
+        "09": (0, None),
+        "10": (-40, ("spending", TRAVEL, -150)),  # although the price did 200
+    }
+    retirement = days(account=RETIREMENT)
+    # Prices did -450 and the paycheck 400. Its largest parts are 5000 and -3500.
+    assert retirement["05"] == (-50, ("price", "VTI", -250))
+    assert retirement["06"] == (0, None)  # 100 from prices, and 100 taken out
+    assert retirement["07"] == (0, None)
+
+
+def test_transactions_split_between_several_places(app: App, books: Folder) -> None:
+    books.fill(
+        accounts=ACCOUNTS,
+        entries=f"""\
+2024-11-04 Acme | October
+    {CHECKING}  3,500 USD
+    {RETIREMENT}  400 USD
+    {TAXES}  1,100 USD
+    {SALARY}
+
+2024-11-05 Mortgage
+    {INTEREST}  900 USD
+    {LOAN}  600 USD
+    {CHECKING}
+
+2024-11-06 Costco
+    {GROCERIES}  80 USD
+    {TRAVEL}  40 USD
+    {CARD}
+
+2024-11-07 Costco
+    {CARD}  30 USD
+    {GROCERIES}
+
+2024-11-08 Paid the card
+    {CARD}  90 USD
+    {CHECKING}
+
+2024-11-18 Acme | November
+    {CHECKING}  3,900 USD
+    {TAXES}  1,100 USD
+    {SALARY}
+
+2024-11-19 Acme
+    {CHECKING}  25 USD
+    {SALARY}
+""",
+    )
+
+    def split(account: str | None, start: str = "2024-11-01") -> list[str]:
+        change = explained(app, start, "2024-11-30", account)
+        return list(change["money"]["split"])
+
+    assert split(None) == []
+    assert split(RETIREMENT) == ["Acme"]
+    # The mortgage payment went to two places, but both are where money went.
+    assert split(CHECKING) == ["Acme"]
+    assert split(CHECKING, "2024-11-18") == []
+    # For the loan, it's 1,500 from checking, of which 900 went to the interest.
+    assert split(LOAN) == ["Mortgage"]
+    # A purchase and a refund at the same shop.
+    assert split(CARD) == []
 
 
 def test_the_end_is_what_accounts_says(app: App, books: Folder) -> None:
