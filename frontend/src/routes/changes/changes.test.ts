@@ -499,12 +499,11 @@ describe('choosing what to ask', () => {
 		async function openWith(
 			parts: Part[],
 			split: string[],
-			account: string | null = CHECKING,
-			total = '2400'
+			account: string | null = CHECKING
 		): Promise<void> {
 			addTwoDays();
 			const reasons = parts.map(([kind, name, effect, who]) => because(kind, name, effect, [who]));
-			const says = { ...from('100', '2400', '2500'), money: { total, reasons, split } };
+			const says = { ...from('100', '2400', '2500'), money: { total: '2400', reasons, split } };
 			changes.between(TWO_DAYS_AGO, TODAY, says, account);
 			await openChanges();
 			if (account !== null) {
@@ -523,8 +522,8 @@ describe('choosing what to ask', () => {
 				],
 				['Acme payroll']
 			);
-			expect(said()).toMatch(
-				/Acme payroll was split between several places\. All of its parts are listed, and together they['’]re what came in or went out here\./
+			expect(said()).toContain(
+				'Acme payroll was split between several places. All of its parts are listed, and together they add up to what it changed here.'
 			);
 			expect(said()).not.toContain('Corner Market');
 			for (const amount of ['+$3,000.00', '−$600.00']) {
@@ -542,25 +541,8 @@ describe('choosing what to ask', () => {
 				],
 				['Acme payroll', 'Night School']
 			);
-			expect(said()).toContain('split between several places');
-			for (const payee of ['Acme payroll', 'Night School']) expect(said()).toContain(payee);
-		});
-
-		it.each([
-			['what came in here', '2400', '3000', '-600'],
-			['what went out here', '-800', '100', '-900']
-		])('says which way it went when it is all there is: %s', async (way, total, more, less) => {
-			await openWith(
-				[
-					['income', SALARY, more, 'Acme payroll'],
-					['account', VANGUARD, less, 'Acme payroll']
-				],
-				['Acme payroll'],
-				CHECKING,
-				total
-			);
-			expect(said()).toMatch(
-				new RegExp(`Acme payroll was split between several places\\. .* they['’]re ${way}\\.`)
+			expect(said()).toContain(
+				'Acme payroll and Night School were split between several places. All of their parts are listed, and together they add up to what they changed here.'
 			);
 		});
 
