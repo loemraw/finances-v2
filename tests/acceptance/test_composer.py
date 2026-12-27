@@ -324,7 +324,7 @@ def made_up(random: Random, entry_id: str) -> tuple[str, str | None, list[int], 
     code = random.choice(("", " (A 12)", " ()"))
     payee = random.choice(("Café", "A & B's #5", "3 ! Brothers *", "50% off", "Ünal"))
     note = random.choice(("", " | for the week", " | a | b"))
-    tags = random.choice(("", ", trip:Lisbon 2024", f", {FOOD}  5 USD"))
+    tags = random.choice(("", ", trip:Lisbon 2024", f", not {FOOD}"))
     day = f"2024-{random.randint(1, 12):02}-{random.randint(1, 28):02}"
     lines = [f"{day}{mark}{code} {payee}{note}  ; id:{entry_id}{tags}"]
     at: list[int] = []
