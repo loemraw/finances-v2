@@ -23,7 +23,7 @@
 			return `Got its first price, ${price(to)}`;
 		}
 		if (from === null || to === null) {
-			return "It has no price, so it isn't counted";
+			return 'It has no price, so only the money paid or received for it counts';
 		}
 		return from === to
 			? `${price(to)}, bought or sold for something else`

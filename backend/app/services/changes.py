@@ -8,7 +8,7 @@ what was paid, and everything else at the price of its day. So both together are
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
@@ -190,17 +190,25 @@ class _Change:
     amount: Decimal
     reasons: list[_Reason]
     effects: list[tuple[str, Decimal]]  # what prices did, by asset
+    unpriced: Set[str]  # those of them where it's only what was paid or received
     money: Decimal
     prices: Decimal
     not_explained: str | None
 
     @property
     def largest(self) -> LargestOut | None:
-        found = [(-abs(r.effect), 0, r.account, r.effect, kind_of(r.account)) for r in self.reasons]
-        prices = [(-abs(effect), 1, asset, effect, "price") for asset, effect in self.effects]
-        if not found and not prices:
+        """The largest reason why it went up, or down. Others may have gone the other way."""
+        reasons = [
+            (-abs(r.effect), 0, r.account, r.effect, kind_of(r.account)) for r in self.reasons
+        ]
+        prices = [
+            (-abs(effect), 1, asset, effect, "no_price" if asset in self.unpriced else "price")
+            for asset, effect in self.effects
+        ]
+        found = [one for one in [*reasons, *prices] if one[3] * self.amount > 0]
+        if not found:
             return None
-        _, _, name, effect, kind = min([*found, *prices], key=lambda one: one[:3])
+        _, _, name, effect, kind = min(found, key=lambda one: one[:3])
         return LargestOut.model_validate({"kind": kind, "name": name, "effect": plain(effect)})
 
 
@@ -451,7 +459,12 @@ class _Changes:
         missing = {*start.total.missing, *end.total.missing}
         # What came and went in between, such as cash from a trip, isn't there at either end.
         moved = {asset for posting in elsewhere for asset in posting.amounts}
-        missing |= {a for a in moved if value_of(a, Decimal(1), self._main, end.prices) is None}
+        unpriced = {
+            asset
+            for asset in moved | effects.keys()
+            if value_of(asset, Decimal(1), self._main, end.prices) is None
+        }
+        missing |= moved & unpriced
         return _Change(
             since=since,
             until=until,
@@ -464,6 +477,7 @@ class _Changes:
             amount=amount,
             reasons=by_size,
             effects=prices,
+            unpriced=unpriced,
             money=_sum(reason.effect for reason in by_size),
             prices=_sum(effect for _, effect in prices),
             not_explained=plain(rest) if rest else None,

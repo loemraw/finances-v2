@@ -935,7 +935,7 @@ export interface components {
             /** Effect */
             effect: string;
             /** Kind */
-            kind: components["schemas"]["ReasonKind"] | "price";
+            kind: components["schemas"]["ReasonKind"] | ("price" | "no_price");
             /** Name */
             name: string;
         };

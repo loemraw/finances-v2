@@ -22,9 +22,10 @@
 	const isShown = (day: string) => day === until && addDays(since, 1) === until;
 
 	function nameOf({ kind, name }: NonNullable<Day['largest']>): string {
-		return kind === 'price'
-			? `${assetName(name, assets)} price`
-			: reasonName({ kind, account: name }, accounts);
+		if (kind === 'price' || kind === 'no_price') {
+			return `${assetName(name, assets)}${kind === 'price' ? ' price' : ', no price'}`;
+		}
+		return reasonName({ kind, account: name }, accounts);
 	}
 </script>
 

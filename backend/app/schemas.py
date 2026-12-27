@@ -566,7 +566,7 @@ class ChangesOut(BaseModel):
 
 
 class LargestOut(BaseModel):
-    kind: ReasonKind | Literal["price"]
+    kind: ReasonKind | Literal["price", "no_price"]
     name: str
     effect: str
 
