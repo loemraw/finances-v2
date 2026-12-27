@@ -424,11 +424,13 @@
 			{/if}
 			{#if problem}
 				<Notice tone="error">
-					<Reason reason={problem} />
-					{#if isBehind}<p>Saving again keeps what you typed.</p>{/if}
-					{#if missing && text === refused}
-						<div><Button onclick={addMissing}>Add it as a new category</Button></div>
-					{/if}
+					<div class="ui-stack ui-stack--sm">
+						<Reason reason={problem} />
+						{#if isBehind}<p>Saving again keeps what you typed.</p>{/if}
+						{#if missing && text === refused}
+							<div><Button onclick={addMissing}>Add it as a new category</Button></div>
+						{/if}
+					</div>
 				</Notice>
 			{/if}
 			{#if isConfirming}

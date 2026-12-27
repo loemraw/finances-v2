@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { reasonFor } from '$lib/api/client';
 	import { Button, Reason, TextEditor, type Label, type TypingPlace } from '$lib/ui';
-	import { lastWords, loadWords, nameOf, readUnsaved, type Names, type Reading } from '../data';
+	import { lastWords, loadWords, readUnsaved, type Names, type Reading } from '../data';
 	import { actionsFor, type Action } from './actions';
 	import { labelsFor } from './labels';
 	import { hideId } from './hidden';
@@ -302,7 +302,7 @@
 			</div>
 		{:else if missing && isPaused && !isChoosing && !quiet}
 			<div class="ui-editor__problem" data-ui="editor-problem">
-				<p>There's no category {nameOf(missing, names)} in your books yet.</p>
+				<p>Your books have no category called {missing} yet.</p>
 				<div><Button onclick={addMissing}>Add it as a new category</Button></div>
 			</div>
 		{/if}
