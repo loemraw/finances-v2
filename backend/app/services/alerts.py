@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime, timedelta
 
 from ..schemas import AlertOut
@@ -29,11 +29,12 @@ def alerts_about(
 ) -> Iterator[AlertOut]:
     """What's wrong with the banks of a connection that have accounts in the books."""
     names = [name for name, tags in tags_of.items() if tags.get("synced", "").startswith(prefix)]
-    banks: defaultdict[str, list[KeptAccount]] = defaultdict(list)
+    banks: defaultdict[str, dict[str, KeptAccount]] = defaultdict(dict)
     for account in identities(names, tags_of).values():
-        said = kept.accounts.get(tags_of[account.id]["synced"].removeprefix(prefix))
+        key = tags_of[account.id]["synced"].removeprefix(prefix)
+        said = kept.accounts.get(key)
         if said and not account.closed:
-            banks[said.bank].append(said)
+            banks[said.bank][key] = said
     general = kept.problem.needs if kept.problem else None
     if general in _ASKS_FOR_ALL:
         named = list(banks) or [kept.name]
@@ -42,14 +43,15 @@ def alerts_about(
         text = _ASKS_FOR_ALL[general].format(banks=" and ".join(named))
         yield AlertOut(kind="login", text=text, connection=connection_id)
         return
-    for bank, accounts in (banks or {kept.name: []}).items():
+    for bank, here in (banks or {kept.name: {}}).items():
+        accounts = list(here.values())
         problems = [kept.problem, *(account.problem for account in accounts)]
         if needs := next((one.needs for one in problems if one and one.needs), None):
             text = _ASKS[needs].format(bank=bank)
             yield AlertOut(kind="login", text=text, connection=connection_id)
         elif syncs_soon:
             continue  # that will tell
-        elif text := _stale(bank, kept, accounts) or _quiet(bank, accounts):
+        elif text := _stale(bank, kept, accounts) or _quiet(bank, kept, here):
             yield AlertOut(kind="stale", text=text, connection=connection_id)
 
 
@@ -66,18 +68,29 @@ def _stale(bank: str, kept: Kept, accounts: list[KeptAccount]) -> str:
     return f"{bank} hasn't synced for {since.days} days."
 
 
-def _quiet(bank: str, accounts: list[KeptAccount]) -> str:
-    """Empty unless it had sent nothing for too long when a sync last asked it.
+def _quiet(bank: str, kept: Kept, here: Mapping[str, KeptAccount]) -> str:
+    """Empty unless one of its logins had sent nothing for too long when a sync last asked.
 
-    That's not about now, because the app may have been off since. One account alone can be quiet.
+    That's not about now, because the app may have been off since. One account alone can be quiet,
+    so all that the login has count, also those that aren't in the books.
     """
-    heard = max((date.fromisoformat(at.day) for at in accounts if at.day), default=None)
-    asked = max((account.synced for account in accounts if account.synced), default=None)
-    if heard is None or asked is None:
-        return ""
     now = datetime.now(UTC)
-    # The clock may have been ahead when it asked.
-    if min(asked, now).astimezone().date() - heard < _TOO_QUIET:
+    quiet: list[date] = []
+    for login in {_login_of(key) for key in here}:
+        days = [at.day for key, at in kept.accounts.items() if _login_of(key) == login and at.day]
+        asked = [at.synced for key, at in here.items() if _login_of(key) == login and at.synced]
+        if days and asked:
+            heard = date.fromisoformat(max(days))
+            # The clock may have been ahead when it asked.
+            if min(max(asked), now).astimezone().date() - heard >= _TOO_QUIET:
+                quiet.append(heard)
+    if not quiet:
         return ""
-    year = "" if heard.year == now.astimezone().year else f", {heard.year}"
-    return f"{bank} hasn't sent anything since {heard:%b} {heard.day}{year}."
+    since = min(quiet)
+    year = "" if since.year == now.astimezone().year else f", {since.year}"
+    return f"{bank} hasn't sent anything since {since:%b} {since.day}{year}."
+
+
+def _login_of(key: str) -> str:
+    """SimpleFIN names it before the account. At Plaid, a connection is one login."""
+    return key.rpartition(":")[0]
