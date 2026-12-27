@@ -47,7 +47,7 @@ describe('a double click', () => {
 		}
 	});
 
-	it('selects an amount with its minus and its commas', async () => {
+	async function openCheck(): Promise<string> {
 		const { rent } = addBooks();
 		transactions.edit(
 			rent,
@@ -55,10 +55,28 @@ describe('a double click', () => {
 		);
 		await openList();
 		await openText(RENT, rent);
-		for (const place of [0, 1, 4, 7]) {
+		return rent;
+	}
+
+	it('selects an amount with its commas, but without its minus', async () => {
+		await openCheck();
+		for (const place of [1, 2, 5, 8]) {
 			await clickIn(editor(), '-1,500.00', place, 2);
-			expect(selectedIn(editor()), `${place} letters into it`).toBe('-1,500.00');
+			expect(selectedIn(editor()), `${place} letters into it`).toBe('1,500.00');
 		}
+	});
+
+	it('is enough to type another amount that is still money out', async () => {
+		const id = await openCheck();
+		const before = transactions.textOf(id);
+		await clickIn(editor(), '-1,500.00', 3, 2);
+		await typeAt('1450');
+		expect(written()).toContain(`${CHECKING}  -1450 USD  ; by check`);
+		await save(id, before);
+		expect(transactions.get(id)).toMatchObject({
+			kind: 'spending',
+			change: [{ asset: 'USD', quantity: '-1450' }]
+		});
 	});
 
 	it('is enough to type another amount', async () => {

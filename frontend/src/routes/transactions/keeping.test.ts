@@ -309,6 +309,22 @@ describe('a text whose transaction is gone', () => {
 		return { id, typed };
 	};
 
+	const deleteInVain = async (id: string) => {
+		await askToDelete();
+		transactions.drop(id);
+		await press('Delete');
+		await findAlert(`${WHOLE_FOODS} isn't in your books any more`);
+		await settle();
+		expect(alerts(), 'said once').toHaveLength(1);
+		expect(alerts()[0], 'nobody was saving').not.toMatch(/can't be saved/);
+	};
+	const close = async () => {
+		await click(screen.getByRole('button', { name: 'Close' }));
+		await waitFor(() => expect(listed()).not.toContain(WHOLE_FOODS));
+		await settle();
+		expect(document.body, 'the focus is not lost').not.toHaveFocus();
+	};
+
 	it('stays where someone tries to save it, with nothing left but to close it', async () => {
 		await saveInVain();
 		expect(inDetails()).toEqual(['Close']);
@@ -316,13 +332,6 @@ describe('a text whose transaction is gone', () => {
 		await fireEvent.keyDown(editor(), { key: 'Enter', ctrlKey: true });
 		await settle();
 		expect(backend.sent, 'the keyboard saves nothing either').toHaveLength(1);
-
-		await click(screen.getByRole('button', { name: 'Close' }));
-		await waitFor(() => expect(listed()).not.toContain(WHOLE_FOODS));
-		await settle();
-		expect(alerts(), 'they have seen it').toEqual([]);
-		expect(asksBeforeClosing()).toBe(false);
-		expect(document.body, 'the focus is not lost').not.toHaveFocus();
 	});
 
 	it('is shown to someone who goes away without closing it', async () => {
@@ -332,18 +341,47 @@ describe('a text whose transaction is gone', () => {
 		await expectNotice(id, typed);
 	});
 
-	it('has nothing left but to close it when deleting finds out', async () => {
+	it.each([
+		{ what: 'saving', find: saveInVain },
+		{
+			what: 'deleting',
+			find: async () => {
+				const { id, typed } = await start();
+				await deleteInVain(id);
+				expect(inDetails()).toEqual(['Close']);
+				expect(written(), 'to copy it').toBe(typed);
+				return { id, typed };
+			}
+		}
+	])('is shown after "Close", when $what found out', async ({ find }) => {
+		const { id, typed } = await find();
+		await close();
+		await expectNotice(id, typed);
+		await click(dismiss()!);
+		expect(alerts()).toEqual([]);
+		expect(asksBeforeClosing()).toBe(false);
+	});
+
+	it.each([
+		{
+			what: 'saving',
+			find: async (id: string) => {
+				transactions.drop(id);
+				await press('Save');
+				await findAlert(CANNOT_SAVE);
+				await settle();
+			}
+		},
+		{ what: 'deleting', find: deleteInVain }
+	])('is nothing to mention after "Close" if nothing was typed: $what', async ({ find }) => {
 		const { wholeFoods: id } = addBooks();
 		await visit(LIST);
 		await openText(WHOLE_FOODS, id);
-		await askToDelete();
-		transactions.drop(id);
-		await press('Delete');
-
-		await findAlert(`${WHOLE_FOODS} isn't in your books any more`);
-		await settle();
-		expect(alerts()).toHaveLength(1);
+		await find(id);
 		expect(inDetails()).toEqual(['Close']);
+		await close();
+		expect(alerts()).toEqual([]);
+		expect(asksBeforeClosing()).toBe(false);
 	});
 
 	it('is not called gone when only the search does not find it', async () => {

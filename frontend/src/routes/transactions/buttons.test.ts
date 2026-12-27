@@ -10,6 +10,7 @@ import {
 	editor,
 	findSuggestion,
 	labels,
+	marked,
 	openList,
 	openText,
 	pressWith,
@@ -143,6 +144,72 @@ describe('the buttons that change a text', () => {
 			['Expenses:Rent', '900.5'],
 			[LOAN, '599.5']
 		]);
+	});
+
+	describe('and what is suggested for a split', () => {
+		const isOwn = (name: string) => /^(House|Checking|Savings)\b/.test(name);
+
+		/** Opens a purchase, in books where "house" fits an own account best, and a category too. */
+		async function openWithHouse(): Promise<void> {
+			const { wholeFoods } = addBooks();
+			backend.addAccount({ name: 'House', bank: null, kind: 'other' });
+			transactions.declare('Expenses:Shopping:Household');
+			await openList();
+			await openText(WHOLE_FOODS, wholeFoods);
+			await waitFor(() => expect(labels()).not.toEqual({}));
+		}
+
+		/** Adds a split, and has the list open. */
+		async function split(): Promise<void> {
+			await change('Add a split');
+			if (suggested().length === 0) {
+				const keys = { key: ' ', code: 'Space', keyCode: 32, ctrlKey: true };
+				await fireEvent.keyDown(editor(), keys);
+			}
+			await findSuggestion('Shopping: Household');
+		}
+
+		/** That there are both, and every category comes before every own account. */
+		function expectCategoriesFirst(): void {
+			const names = suggested().filter((name) => !name.startsWith('New category'));
+			const firstOwn = names.findIndex(isOwn);
+			expect(firstOwn, names.join(', ')).toBeGreaterThan(0);
+			expect(names.slice(firstOwn).every(isOwn), names.join(', ')).toBe(true);
+		}
+
+		it.each(['right away', 'after the list was closed'])(
+			'is a category first, also for what fits an own account better: %s',
+			async (when) => {
+				await openWithHouse();
+				await split();
+				expectCategoriesFirst();
+				if (when !== 'right away') {
+					await fireEvent.keyDown(editor(), { key: 'Escape' });
+					await waitFor(() => expect(suggested()).toEqual([]));
+				}
+
+				await typeAt('house');
+				await waitFor(() => expect(suggested()).not.toContain('Rent'));
+				await findSuggestion('Shopping: Household');
+				expect(suggested()).toContain('House');
+				expectCategoriesFirst();
+				expect(marked(), 'what Enter takes').toEqual([suggested()[0]]);
+			}
+		);
+
+		it.each(['before a split', 'after one'])('is as ever on other lines, %s', async (when) => {
+			await openWithHouse();
+			if (when === 'after one') {
+				await split();
+				await typeName('Expenses:Rent');
+				await typeAt('  20.00 USD');
+				await waitFor(() => expect(askedAbout().at(-1)).toBe(written()));
+			}
+			await rewrite('Expenses:Food:Groceries', '');
+			await typeAt('house');
+			await findSuggestion('Shopping: Household');
+			expect(suggested()[0], 'it fits best').toBe('House');
+		});
 	});
 
 	it('make a move of it, to another own account', async () => {

@@ -76,6 +76,9 @@ export const NO_DATE = 'This is not a valid date, please fix it.';
 /** What hledger says about a text that doesn't add up. */
 export const NO_MOVE = "This isn't a move that a sync made out of two transactions.";
 export const UNBALANCED = 'This transaction is unbalanced.';
+/** What is said about an account that doesn't count, because its line became part of the first one. */
+export const swallowed = (account: string, by: 'the payee' | 'a comment') =>
+	`${account} is part of ${by} now, so its amount doesn't count. Put it on a line of its own.`;
 /** What is said about an empty line, which ends a transaction. */
 export const EMPTY_LINE = "There's an empty line in between, and a transaction ends there.";
 /** And about a number that could be anything. */
@@ -174,6 +177,12 @@ function read({ id, text: whole }: Stored): Transaction {
 	if (!header) refuse(misread(first), 1);
 	if (Number(header[1]!.slice(5, 7)) > 12) refuse(NO_DATE, 1);
 	const [, date = '', mark, description = ''] = header;
+	const ACCOUNT = /(?:Assets|Liabilities|Income|Expenses):(?:[^\s;]| (?! ))+/;
+	const [inPayee] = ACCOUNT.exec(description) ?? [];
+	if (inPayee) refuse(swallowed(inPayee.trim(), 'the payee'), 1);
+	const comment = first.slice(header[0].length);
+	const [inComment] = new RegExp(`${ACCOUNT.source}(?= {2,}-?\\d)`).exec(comment) ?? [];
+	if (inComment) refuse(swallowed(inComment, 'a comment'), 1);
 	const [payee = '', ...note] = description.split('|').map((part) => part.trim());
 	if (empty) refuse(EMPTY_LINE, empty.line);
 	const postings = readPostings(lines.filter(({ text }) => isPosting(text)));
