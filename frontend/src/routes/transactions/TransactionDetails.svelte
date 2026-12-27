@@ -70,6 +70,8 @@
 	let isMissing = $state(false);
 	/** The text that the last save refused, so that it isn't said twice what's wrong with it. */
 	let refused = $state<string | null>(null);
+	/** What's wrong is in that text, and not that it couldn't be saved. */
+	let isRefusal = $state(false);
 	/** A category that was typed and isn't in the books. */
 	let missing = $state<string | null>(null);
 	let isConfirming = $state(false);
@@ -82,6 +84,8 @@
 	let isGone = false;
 
 	const title = $derived(titleOf(transaction));
+	/** What was wrong with another text says nothing about this one. */
+	const told = $derived(isRefusal && text !== refused ? null : problem);
 	const isOffering = $derived(halves?.text === text);
 	const facts = $derived([
 		...(transaction.note ? [{ term: 'Note', value: transaction.note }] : []),
@@ -150,6 +154,7 @@
 		}
 		busy = doing;
 		problem = null;
+		isRefusal = false;
 		const { text: expected } = entry;
 		await track(async () => {
 			try {
@@ -167,6 +172,7 @@
 
 	function explainMissing() {
 		const sentence = `${title} isn't in your books any more`;
+		isRefusal = false;
 		problem = `${sentence}${busy === 'saving' ? ", so this can't be saved" : ''}. ${UNDO_THAT}`;
 		isMissing = true;
 		isConfirming = false;
@@ -192,6 +198,7 @@
 				? { ...readFailure(err, [404, 409]), reason: reasonFor(err) }
 				: readFailure(err);
 		refused = text;
+		isRefusal = busy === 'saving' && err instanceof ApiError && err.status === 422;
 		tellFailure(isGone, { title, done }, failure, ({ what, reason }) => {
 			problem = failure.isUnclear ? `${what} ${reason}` : reason;
 		});
@@ -344,6 +351,7 @@
 	async function takeApart() {
 		busy = 'parting';
 		problem = null;
+		isRefusal = false;
 		await track(async () => {
 			try {
 				await unwrap(
@@ -464,10 +472,10 @@
 					onclose={keepBoth}
 				/>
 			{/if}
-			{#if problem}
+			{#if told}
 				<Notice tone="error">
 					<div class="ui-stack ui-stack--sm">
-						<Reason reason={problem} />
+						<Reason reason={told} />
 						{#if isBehind}<p>Saving again keeps what you typed.</p>{/if}
 						{#if missing && text === refused}
 							<div><Button onclick={addMissing}>Add it as a new category</Button></div>
