@@ -82,9 +82,25 @@ export function formatRecentDate(moment: string): string {
 		: formatDate(moment);
 }
 
+/** "December 2026", from "2026-12". */
+export function formatMonth(month: string): string {
+	return readDate(`${month}-01`).toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' });
+}
+
+/** "December", from "2026-12". */
+export function formatMonthName(month: string): string {
+	return readDate(`${month}-01`).toLocaleDateString(LOCALE, { month: 'long' });
+}
+
 /** "Dec 24, 2026, 3:05 PM", in the browser's time zone. */
 export function formatMoment(moment: string): string {
 	return new Date(moment).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** "Dec 24, 3:05 PM" this year and "Dec 24, 2025, 3:05 PM" otherwise. */
+export function formatRecentMoment(moment: string): string {
+	const time = new Date(moment).toLocaleTimeString(LOCALE, { timeStyle: 'short' });
+	return `${formatRecentDate(moment)}, ${time}`;
 }
 
 /** "A", "A and B", or "A, B, and C". */

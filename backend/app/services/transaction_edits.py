@@ -15,9 +15,10 @@ from ..schemas import (
     TransactionOut,
     TransactionUpdateIn,
 )
-from .accounts import _checked as checked
+from .accounts import checked
 from .errors import ConflictError, DomainValidationError
 from .overview import is_owned, main_asset
+from .register import read_entry
 from .search import TO_REVIEW, search_terms
 from .transactions import (
     categories_among,
@@ -144,8 +145,8 @@ def replace_entry(
         if new_categories:
             _declare_categories(draft, names, entry_id, new_categories)
         # Read before the save counts, because nothing may fail after that.
-        entry = draft.entry(entry_id)
-    return EntryOut(id=entry.id, text=entry.text, file=entry.file, line=entry.line)
+        entry = read_entry(draft, entry_id)
+    return entry
 
 
 def _declare_categories(

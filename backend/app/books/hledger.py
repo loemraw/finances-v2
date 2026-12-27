@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from collections import Counter
@@ -14,6 +15,7 @@ from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from ..services.errors import DomainValidationError, ServiceUnavailableError
@@ -88,8 +90,7 @@ class Hledger:
 
     def run(self, folder: Path, *args: str, also: str = "") -> str:
         """What hledger says about the books, and about the journal text in `also` with them."""
-        if any("\0" in arg for arg in args):
-            raise DomainValidationError("Text for hledger can't contain a null character.")
+        _refuse_null(args)
         # -n: the person's own hledger config must not change what a report says.
         files = ["-f", str(folder / MAIN), *(["-f", "-"] if also else [])]
         result = self._run("-n", *files, *args, also=also)
@@ -186,9 +187,15 @@ class Hledger:
         }
 
     def _run_all(self, folder: Path, *commands: Sequence[str], also: str = "") -> str:
-        """Several commands in one process, which reads the files only once."""
-        parts = [part for command in commands for part in ("--", *command)]
-        return self.run(folder, "run", *parts, also=also)
+        """Several commands in one process, which reads the files only once.
+
+        They're in a file, because hledger takes all that follows `run` for a search as well. It
+        would refuse the name of an asset like SPAXX** there, as that isn't a regular expression.
+        """
+        with NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as script:
+            script.writelines(f"{' '.join(map(_in_script, command))}\n" for command in commands)
+            script.flush()
+            return self.run(folder, "run", script.name, also=also)
 
     def _run(self, *args: str, also: str = "") -> subprocess.CompletedProcess[str]:
         kept = ("PATH", "HOME", "TMPDIR", "TZ")
@@ -208,6 +215,22 @@ class Hledger:
             raise ServiceUnavailableError(f"hledger couldn't be run: {exc.strerror}") from exc
         except subprocess.TimeoutExpired as exc:
             raise ServiceUnavailableError("hledger took too long and was stopped.") from exc
+
+
+def _refuse_null(args: Iterable[str]) -> None:
+    if any("\0" in arg for arg in args):
+        raise DomainValidationError("Text for hledger can't contain a null character.")
+
+
+def _in_script(arg: str) -> str:
+    """An argument as it has to be in a file of commands for hledger."""
+    _refuse_null([arg])
+    if "\n" in arg:
+        raise DomainValidationError("Text for hledger can't contain a line break.")
+    # hledger would leave out the rest of the command, with quotes around it as well.
+    if arg.startswith("#"):
+        raise DomainValidationError("Text for hledger can't start with #.")
+    return shlex.quote(arg)
 
 
 def _transactions(listed: list[dict[str, Any]], folder: Path) -> list[Transaction]:
@@ -264,6 +287,11 @@ def table(output: str) -> list[dict[str, str]]:
     return list(csv.DictReader(io.StringIO(output, newline="")))
 
 
+def rows(output: str) -> list[list[str]]:
+    """The same without its header, for a report in which columns share a name."""
+    return list(csv.reader(io.StringIO(output, newline="")))[1:]
+
+
 def amounts_of(text: str) -> dict[str, Decimal]:
     """The amounts in a field such as "1.50 USD, -3.00 VTI" of a CSV report made with `exactly`.
 
@@ -297,7 +325,22 @@ def exactly(symbols: Iterable[str], *, places: int = EXACT_PLACES) -> list[str]:
 
 def exact_name(name: str) -> str:
     """A pattern for a query that only this account or asset fits, capitals aside."""
-    return f"^{re.sub(r'([][\\^$.|?*+(){}])', r'\\\1', name)}$"
+    return f"^{_escaped(name)}$"
+
+
+def any_name(names: Iterable[str], above: Iterable[str] = ()) -> str:
+    """A pattern for a query that fits these accounts, and those in `above` with all under them.
+
+    It has no double quote, so it can stand between two. `any:` needs them around a term.
+    """
+    fitting = [*(f"{_escaped(name)}(:|$)" for name in above), *(f"{_escaped(n)}$" for n in names)]
+    # Without any names this fits nothing, because no account is called an empty name.
+    pattern = f"({'|'.join(fitting)})" if len(fitting) > 1 else (fitting or ["$"])[0]
+    return f"^{pattern}".replace('"', ".")
+
+
+def _escaped(name: str) -> str:
+    return re.sub(r"([][\\^$.|?*+(){}])", r"\\\1", name)
 
 
 def without_lot(name: str) -> str:
@@ -313,7 +356,7 @@ def exact_account(name: str) -> str:
 def query_terms(text: str) -> list[str]:
     """Search text from a person, as arguments for a report."""
     terms = []
-    for found in _QUERY_TERM_RE.finditer(text):
+    for found in _QUERY_TERM_RE.finditer(text.replace("\n", " ")):
         if found["open"]:
             raise DomainValidationError("That search has a quote that isn't closed.")
         words = found["double"] or found["single"] or ""

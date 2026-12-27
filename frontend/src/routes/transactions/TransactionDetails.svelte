@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
-	import { api, unwrap } from '$lib/api/client';
+	import { api, reasonFor, unwrap } from '$lib/api/client';
 	import {
 		Button,
 		CodeBlock,
@@ -63,7 +63,7 @@
 	/** The text that the last save refused, so that it isn't said twice what's wrong with it. */
 	let refused = $state<string | null>(null);
 	let isConfirming = $state(false);
-	let busy = $state<'saving' | 'deleting' | null>(null);
+	let busy = $state<'saving' | 'deleting' | 'parting' | null>(null);
 	let section: HTMLElement | undefined = $state();
 	let composer: Composer | undefined = $state();
 	let isGone = false;
@@ -222,6 +222,39 @@
 		});
 	}
 
+	/** What a sync took for a move goes back to what the banks sent. */
+	async function takeApart() {
+		if (busy) {
+			return;
+		}
+		busy = 'parting';
+		problem = null;
+		await track(async () => {
+			try {
+				await unwrap(
+					api.POST('/api/transactions/{entry_id}/apart', {
+						params: { path: { entry_id: transaction.id } }
+					})
+				);
+			} catch (err) {
+				const failure = { ...readFailure(err), reason: reasonFor(err) };
+				const attempt = { title, done: 'taken apart' };
+				tellFailure(isGone, attempt, failure, ({ what, reason }) => {
+					problem = failure.isUnclear ? `${what} ${reason}` : reason;
+				});
+				if (failure.isUnclear) {
+					void onsaved(outcomeOf(failure));
+				}
+				return;
+			}
+			await onsaved({ text: `${title} is two transactions now`, isSaved: true });
+			if (!isGone) {
+				await onclose();
+			}
+		});
+		busy = null;
+	}
+
 	async function ask(isAsking: boolean) {
 		isConfirming = isAsking;
 		if (!isAsking && !isBehind) {
@@ -253,12 +286,20 @@
 	});
 </script>
 
-<section class="ui-stack" aria-label="Details of {title}" bind:this={section}>
+<section class="ui-stack" aria-label="Details of {title}" tabindex="-1" bind:this={section}>
 	<KeyValueList items={facts} />
 
 	{#if loadError !== null}
-		<LoadProblem reason={loadError} onretry={load} />
+		<LoadProblem reason={loadError} onretry={load} findLoaded={() => section} />
 	{:else if entry !== null}
+		{#if entry.recognized_move}
+			<div class="ui-form__actions">
+				<Button disabled={disabled || busy !== null || text !== entry.text} onclick={takeApart}
+					>These are two transactions</Button
+				>
+				<SavingNote saving={busy === 'parting'} />
+			</div>
+		{/if}
 		<form
 			class="ui-stack"
 			novalidate
@@ -305,7 +346,9 @@
 						Delete {title}? You can undo it on the History page.
 					</p>
 					<div class="ui-form__actions">
-						<Button disabled={disabled || busy === 'saving'} onclick={remove}>Delete</Button>
+						<Button disabled={disabled || (busy !== null && busy !== 'deleting')} onclick={remove}
+							>Delete</Button
+						>
 						<Button disabled={busy !== null} onclick={() => ask(false)}>Keep it</Button>
 						<SavingNote saving={busy === 'deleting'} />
 					</div>

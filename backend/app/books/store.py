@@ -134,10 +134,17 @@ class Store:
 
     @contextmanager
     def scratch(self) -> Iterator[Path]:
-        """A folder for work in progress. A later write cleans up after a killed process."""
-        with tempfile.TemporaryDirectory(
-            dir=self._private, prefix=_SCRATCH_PREFIX, ignore_cleanup_errors=True
-        ) as name:
+        """A folder for work in progress. A later write cleans up after a killed process.
+
+        Start it while holding the write lock. It may outlast that, because it has a lock of its
+        own, which says that it's in use.
+        """
+        with (
+            tempfile.TemporaryDirectory(
+                dir=self._private, prefix=_SCRATCH_PREFIX, ignore_cleanup_errors=True
+            ) as name,
+            _locked(Path(name), fcntl.LOCK_EX),
+        ):
             yield Path(name)
 
     def apply(
@@ -211,7 +218,10 @@ class Store:
             self.head = self.git.head()
         shutil.rmtree(self.folder / UNFINISHED, ignore_errors=True)
         for path in self._private.glob(f"{_SCRATCH_PREFIX}*"):
-            shutil.rmtree(path, ignore_errors=True)
+            # One that's in use may go away at any moment.
+            with suppress(FileNotFoundError), _locked(path, fcntl.LOCK_EX, wait=False) as is_left:
+                if is_left:
+                    shutil.rmtree(path, ignore_errors=True)
 
     def _recover(self) -> None:
         """Finish a write whose process died. Needs the exclusive lock on the folder."""

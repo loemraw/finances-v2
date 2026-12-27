@@ -1,8 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fireEvent, screen } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
+import { addMonth, openBudget, openForm } from '../budgets/testing/helpers';
 import {
 	backend,
+	banks,
+	budget,
 	choose,
 	field,
 	findAlert,
@@ -123,10 +126,43 @@ describe('every button has a box', () => {
 		}
 	});
 
+	it('in the budget and the form for a target', async () => {
+		addMonth();
+		budget.addTarget('Expenses:Groceries', '-600', '2026-12');
+		await openBudget();
+		expectBoxes();
+		await openForm('Change target for Groceries', 'Target for Groceries');
+		expectBoxes();
+	});
+
 	it('in the history', async () => {
 		addEverything();
 		await open('/history');
 		await settle();
+		expectBoxes();
+	});
+
+	it('on the page of the banks, with each form open', async () => {
+		const problem = { message: 'Log in again.', url: 'https://bridge.example' };
+		banks.addConnection([banks.accountAt('Chase', 'Sapphire', '450.25')], { problem });
+		await open('/banks');
+		const forms = {
+			'Use a new token': 'Use this token',
+			Disconnect: 'Keep it',
+			'Connect SimpleFIN': 'Connect'
+		};
+		for (const [opener, button] of Object.entries(forms)) {
+			await press(opener);
+			await screen.findByRole('button', { name: button });
+			expectBoxes();
+		}
+	});
+
+	it("on an account's page when the bank disagrees", async () => {
+		const { account } = addEverything();
+		banks.addConnection([banks.accountAt('Vanguard', 'Brokerage', '7', { account })]);
+		await open(pathTo(account));
+		await screen.findByRole('button', { name: 'Record it' });
 		expectBoxes();
 	});
 

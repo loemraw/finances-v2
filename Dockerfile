@@ -28,6 +28,7 @@ COPY --from=hledger /src/.local/bin/hledger /usr/local/bin/hledger
 COPY --from=frontend-builder /src/frontend/build /app/web
 
 ENV BOOKS_DIR=/app/data/books
+ENV CONNECTIONS_DIR=/app/data/connections
 ENV WEB_DIR=/app/web
 EXPOSE 8000
 

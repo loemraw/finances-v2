@@ -6,6 +6,7 @@ from .hledger import (
     EXACT_PLACES,
     Names,
     amounts_of,
+    any_name,
     exact_account,
     exact_name,
     exactly,
@@ -13,6 +14,7 @@ from .hledger import (
     priced,
     quantity,
     query_terms,
+    rows,
     table,
     without_lot,
 )
@@ -20,6 +22,8 @@ from .journal import id_in_comment, posted_accounts
 from .names import asset_name
 from .reading import ReadText, UnreadableError
 from .records import Change, Entry
+from .rules import MonthlyRule, Months, OtherRule, Rule, month_number, month_text
+from .state import State
 
 __all__ = [
     "EXACT_PLACES",
@@ -27,20 +31,29 @@ __all__ = [
     "Change",
     "Draft",
     "Entry",
+    "MonthlyRule",
+    "Months",
     "Names",
+    "OtherRule",
     "ReadText",
+    "Rule",
+    "State",
     "UnreadableError",
     "amounts_of",
+    "any_name",
     "asset_name",
     "exact_account",
     "exact_name",
     "exactly",
     "id_in_comment",
+    "month_number",
+    "month_text",
     "parse_report",
     "posted_accounts",
     "priced",
     "quantity",
     "query_terms",
+    "rows",
     "table",
     "without_lot",
 ]

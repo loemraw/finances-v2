@@ -49,7 +49,7 @@ account {OLD_CHECKING}  ; kind:checking, bank:Wells Fargo, last4:0912, everyday:
 account {CARD}  ; kind:credit_card, bank:Chase, last4:1187, everyday:
 account {BROKERAGE}  ; kind:investments, bank:Fidelity, last4:3305
 account {RETIREMENT}  ; kind:investments, bank:Fidelity
-account {MORTGAGE}  ; kind:loan, bank:Wells Fargo, last4:6642
+account {MORTGAGE}  ; kind:loan, bank:Wells Fargo, last4:6642, budget:Expenses:Home:Mortgage
 account {HOUSE}  ; kind:other
 account {WALLET}  ; kind:investments
 account {WATCH}  ; kind:other
@@ -63,7 +63,7 @@ account Expenses:Food:Restaurants
 account Expenses:Fun:Subscriptions
 account Expenses:Fun:Travel
 account Expenses:Health:Pharmacy
-account Expenses:Home:Mortgage interest
+account Expenses:Home:Mortgage:Interest
 account Expenses:Home:Utilities
 account Expenses:Shopping:Clothing
 account Expenses:Shopping:Household
@@ -164,8 +164,32 @@ def _write_year(today: date) -> dict[str, str]:
         files[f"transactions/{day.year}.journal"].append(f"{text}\n")
     written = {file: "\n".join(texts) for file, texts in files.items()}
     written["prices.journal"] = "\n".join([*sorted(year.prices, key=lambda line: line[:12]), ""])
+    written["budget.journal"] = _targets(today)
     written["accounts.journal"] = _ACCOUNTS.format(closed=closed)
     return written
+
+
+def _targets(today: date) -> str:
+    """The monthly targets, as the app writes them. Clothing has one in this month only."""
+    start = today - timedelta(days=270)
+    following = today.replace(day=1) + timedelta(days=31)
+    targets = {
+        "Income:Salary": "-10380.00",
+        "Expenses:Food": "1250.00",
+        "Expenses:Fun": "250.00",
+        "Expenses:Home:Mortgage": "2420.00",
+        "Expenses:Transport": "320.00",
+        BROKERAGE: "300.00",
+    }
+    rules = [
+        f"~ monthly from {start:%Y-%m}\n    ({name})  {amount} USD\n"
+        for name, amount in targets.items()
+    ]
+    rules.append(
+        f"~ monthly from {today:%Y-%m} to {following:%Y-%m}  ; only-this-month:\n"
+        "    (Expenses:Shopping:Clothing)  150.00 USD\n"
+    )
+    return "\n".join(rules)
 
 
 def _open(year: _Year, day: date) -> None:
@@ -231,7 +255,7 @@ def _pay_bills(year: _Year, day: date) -> None:
             day,
             "Wells Fargo mortgage",
             (CHECKING, "-2420.00 USD"),
-            ("Expenses:Home:Mortgage interest", f"{interest} USD"),
+            ("Expenses:Home:Mortgage:Interest", f"{interest} USD"),
             (MORTGAGE, f"{principal} USD"),
         )
     if day.day == 5:

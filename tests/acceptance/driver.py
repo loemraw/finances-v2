@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -91,8 +93,10 @@ class Folder:
     def head(self) -> str:
         return _run("git", "-C", str(self.path), "rev-parse", "HEAD").strip()
 
-    def hledger(self, *args: str) -> str:
-        return _run(self.program, "-n", "-f", str(self.path / "main.journal"), *args)
+    def hledger(self, *args: str, time_zone: str | None = None) -> str:
+        """Ask hledger, as if in this time zone. Without one it's that of this machine."""
+        command = (self.program, "-n", "-f", str(self.path / "main.journal"), *args)
+        return _run(*command, time_zone=time_zone)
 
     def check(self) -> None:
         self.hledger("check", "commodities", "accounts")
@@ -118,6 +122,10 @@ class Folder:
         )
         return _amounts(json.loads(report)[1])
 
+    def added_up(self, *args: str) -> Amounts:
+        """The total of a balance report with these options and this query."""
+        return _amounts(json.loads(self.hledger("balance", "-O", "json", *args))[1])
+
     def balance(self, account: str) -> Amounts:
         return self.balances().get(account, {})
 
@@ -125,7 +133,7 @@ class Folder:
         """(date, asset, price, in what)"""
         found = set()
         for line in self.hledger("prices").splitlines():
-            _, day, asset, price, unit = line.split()
+            _, day, asset, price, unit = shlex.split(line)
             found.add((day, asset, Decimal(price.replace(",", "")), unit))
         return found
 
@@ -250,17 +258,18 @@ class App:
         return count
 
     def undo(self, change_id: str) -> None:
-        self._without_content("POST", f"/api/history/{change_id}/undo", {})
+        self.without_content("POST", f"/api/history/{change_id}/undo", {})
 
     def delete(self, entry_id: str, *, expected: str) -> None:
         body = {"expected": expected}
-        self._without_content("DELETE", f"/api/entries/{entry_id}", body)
+        self.without_content("DELETE", f"/api/entries/{entry_id}", body)
 
     def review_all(self, q: str, version: str) -> None:
         body = {"q": q, "version": version}
-        self._without_content("POST", "/api/transactions/review", body)
+        self.without_content("POST", "/api/transactions/review", body)
 
-    def _without_content(self, method: str, path: str, body: Any) -> None:
+    def without_content(self, method: str, path: str, body: Any) -> None:
+        """A write that must work and has nothing to say."""
         response = self.client.request(method, path, json=body)
         assert response.status_code == 204, (
             f"{method} {path}: {response.status_code} {response.text}"
@@ -315,7 +324,10 @@ def _amounts(raw: list[dict[str, Any]]) -> Amounts:
     return found
 
 
-def _run(*command: str) -> str:
-    result = subprocess.run(command, check=False, capture_output=True, text=True)
+def _run(*command: str, time_zone: str | None = None) -> str:
+    env = {**os.environ, "TZ": time_zone} if time_zone else None
+    result = subprocess.run(
+        command, check=False, capture_output=True, text=True, env=env
+    )
     assert result.returncode == 0, f"{command}: {result.stderr}"
     return result.stdout

@@ -1,0 +1,238 @@
+"""bank.journal: what the banks sent, so that nothing is ever brought in twice.
+
+Each line is a comment with JSON in it. One with an `id` is a transaction at the bank. One without
+says how far an account is: from which day on it takes transactions (`since`), when its last
+complete sync was (`synced`), which accounts at the bank it was before (`before`), and whether it
+had transactions already, so that someone may have entered what posts later (`continues`).
+
+`account` is what the `synced:` tag of an account in the books says. As all of this is in the
+books, undoing a sync also undoes what the app knows about it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from .bank_answers import BankTransaction
+from .errors import ConflictError
+
+FILE = "bank.journal"
+# How long it may take, if the bank doesn't say when something happened.
+MOST_DAYS_TO_POST = timedelta(days=5)
+# How long after the first day a transfer may still turn up that's there from the day before.
+FIRST_DAYS = timedelta(days=3)
+_COMMENT = "; "
+
+type _Line = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Progress:
+    since: date
+    synced: date | None = None
+    before: tuple[str, ...] = ()
+    continues: bool = False
+
+    def takes(self, sent: BankTransaction) -> bool:
+        """Whether it's from the time that the bank keeps the account."""
+        return sent.posted >= self.since
+
+    def may_have(self, sent: BankTransaction) -> bool:
+        """Whether it may be in the books from the day it happened, though the bank is new."""
+        if sent.is_day_known:
+            return self.continues and sent.day < self.since + FIRST_DAYS
+        return self.continues and sent.posted < self.since + MOST_DAYS_TO_POST
+
+
+@dataclass(frozen=True)
+class Sent:
+    """A transaction that a bank sent."""
+
+    number: int  # of its line
+    account: str
+    id: str
+    day: date
+    posted: date
+    amount: Decimal
+    asset: str
+    payee: str
+    description: str
+    entry: str | None  # the transaction in the books that it became
+    # Tells whether someone has changed that one since. None if a sync didn't write it.
+    written: str | None
+    is_apart: bool  # someone said that it isn't half of a move
+
+
+class BankJournal:
+    def __init__(self, text: str) -> None:
+        self._texts = text.removesuffix("\n").split("\n") if text else []
+        self._lines = [_read(line) for line in self._texts]
+        self._progress = {
+            line["account"]: number
+            for number, line in enumerate(self._lines)
+            if line and "id" not in line
+        }
+        self._known: defaultdict[str, set[str]] = defaultdict(set)
+        for line in self._lines:
+            if line and "id" in line:
+                self._known[line["account"]].add(line["id"])
+
+    def text(self) -> str:
+        return "".join(f"{text}\n" for text in self._texts)
+
+    def progress(self, account: str) -> Progress | None:
+        number = self._progress.get(account)
+        line = None if number is None else self._lines[number]
+        if line is None:
+            return None
+        synced = line.get("synced")
+        try:
+            return Progress(
+                since=date.fromisoformat(line["since"]),
+                synced=datetime.fromisoformat(synced).astimezone().date() if synced else None,
+                before=tuple(line.get("before", ())),
+                continues=bool(line.get("continues")),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None  # someone has changed the line by hand
+
+    def set_progress(
+        self,
+        account: str,
+        *,
+        since: date,
+        synced: datetime | None,
+        before: Iterable[str],
+        continues: bool,
+    ) -> None:
+        line: _Line = {
+            "account": account,
+            "since": str(since),
+            "synced": synced.isoformat() if synced else None,
+        }
+        if before := list(before):
+            line["before"] = before
+        if continues:
+            line["continues"] = True
+        self._put(self._progress.setdefault(account, len(self._lines)), line)
+
+    def names_of(self, account: str) -> tuple[str, ...]:
+        """What an account in the books is and was at the bank."""
+        progress = self.progress(account)
+        return (account, *(progress.before if progress else ()))
+
+    def has(self, account: str, transaction_id: str) -> bool:
+        return any(transaction_id in self._known[name] for name in self.names_of(account))
+
+    def add(self, account: str, sent: BankTransaction, asset: str) -> Sent:
+        line: _Line = {
+            "account": account,
+            "id": sent.id,
+            "date": str(sent.day),
+            "posted": str(sent.posted),
+            "amount": f"{sent.amount:f}",
+            "asset": asset,
+            "payee": sent.payee,
+            "description": sent.description,
+            "memo": sent.memo,
+            "entry": None,
+        }
+        number = len(self._lines)
+        self._put(number, line)
+        self._known[account].add(sent.id)
+        found = _sent(number, line)
+        assert found is not None  # it was just written
+        return found
+
+    def became(
+        self, sent: Sent, entry: str | None, written: str | None, *, apart: bool = False
+    ) -> None:
+        """Remember which transaction in the books it is, and the `fingerprint` of that."""
+        line = dict(self._lines[sent.number] or {})
+        line |= {"entry": entry, "written": written}
+        if apart:
+            line["apart"] = True
+        self._put(sent.number, line)
+
+    def transactions(self) -> Iterator[Sent]:
+        for number, line in enumerate(self._lines):
+            if line and "id" in line and (sent := _sent(number, line)):
+                yield sent
+
+    def halves_of(self, entry_id: str) -> list[Sent]:
+        """The two transactions that a sync made one move of. Nothing if it isn't such a move."""
+        found = [
+            sent
+            for number, line in enumerate(self._lines)
+            if line and line.get("entry") == entry_id and (sent := _sent(number, line))
+            if sent.written
+        ]
+        return found if len(found) == 2 else []
+
+    def _put(self, number: int, line: _Line) -> None:
+        text = json.dumps(line, ensure_ascii=False)
+        if number == len(self._lines):
+            self._lines.append(line)
+            self._texts.append(_COMMENT + text)
+        else:
+            self._lines[number] = line
+            self._texts[number] = _COMMENT + text
+
+
+def refuse_twice(was: str, becomes: str) -> None:
+    """Raise if something from a bank would be in the books twice, and isn't already."""
+
+    def repeated(text: str) -> Counter[tuple[str, str]]:
+        lines = filter(None, map(_read, text.split("\n")))
+        found = Counter((line["account"], line["id"]) for line in lines if "id" in line)
+        return found - Counter(dict.fromkeys(found, 1))
+
+    if repeated(becomes) - repeated(was):
+        raise ConflictError(
+            "A later sync has brought in the same again, so this would have it in the books twice."
+        )
+
+
+def fingerprint(text: str, account_id: str) -> str:
+    """Of a transaction's text without its id, to notice a change that isn't a new account name."""
+    text = text.replace(account_id, "")
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def _read(text: str) -> _Line | None:
+    """None for anything that someone else has written there."""
+    if not text.startswith(";"):
+        return None
+    try:
+        line = json.loads(text[1:])
+    except ValueError:
+        return None
+    is_ours = isinstance(line, dict) and isinstance(line.get("account"), str)
+    return line if is_ours and isinstance(line.get("id", ""), str) else None
+
+
+def _sent(number: int, line: _Line) -> Sent | None:
+    try:
+        return Sent(
+            number=number,
+            account=line["account"],
+            id=line["id"],
+            day=date.fromisoformat(line["date"]),
+            posted=date.fromisoformat(line["posted"]),
+            amount=Decimal(line["amount"]),
+            asset=line["asset"],
+            payee=line["payee"],
+            description=line["description"],
+            entry=line["entry"],
+            written=line.get("written"),
+            is_apart=bool(line.get("apart")),
+        )
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        return None

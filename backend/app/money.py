@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 
 MAX_DECIMAL_RAW_LENGTH = 80
 MAX_DECIMAL_FRACTIONAL_DIGITS = 18
 MAX_DECIMAL_TOTAL_DIGITS = 38
+# How the pages write money in these. Anything else has its name after the number.
+_SYMBOLS = {
+    **{"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "CNY": "CN¥", "KRW": "₩"},
+    **{"CAD": "CA$", "AUD": "A$", "NZD": "NZ$", "HKD": "HK$", "MXN": "MX$", "BRL": "R$"},
+}
+_WITHOUT_CENTS = {"JPY", "KRW"}
+_EXACT = Context(prec=1000)  # Python's own rounds to 28 digits.
 
 
 def _canonicalize_decimal(raw: object, *, field: str, allow_negative: bool) -> str:
@@ -109,9 +116,22 @@ def plain(number: Decimal) -> str:
     return "0" if number == 0 else text
 
 
+def difference(number: Decimal, other: Decimal) -> Decimal:
+    """What's left of a number without another one, with every digit."""
+    return _EXACT.subtract(number, other)
+
+
 def grouped(number: Decimal, decimals: int) -> str:
     """For people: with commas between the thousands, and at least so many decimals."""
     whole, _, fraction = plain(number).partition(".")
     fraction = fraction.ljust(decimals, "0")
     sign = "-" if whole.startswith("-") else ""
     return f"{sign}{int(whole.lstrip('-')):,}" + (f".{fraction}" if fraction else "")
+
+
+def money_text(number: Decimal, asset: str) -> str:
+    """For people, as on the pages: $1,700.00, or 5 VTI. No digit is lost."""
+    symbol = _SYMBOLS.get(asset)
+    text = grouped(number.copy_abs(), 0 if symbol is None or asset in _WITHOUT_CENTS else 2)
+    sign = "\N{MINUS SIGN}" if number < 0 else ""
+    return f"{sign}{text} {asset}" if symbol is None else f"{sign}{symbol}{text}"
