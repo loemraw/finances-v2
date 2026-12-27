@@ -97,9 +97,7 @@ def test_an_account_in_the_payee(shop: App, first: str, account: str) -> None:
 def test_an_account_in_the_note(shop: App, card: str) -> None:
     problem = refused(shop, text(*OTHERS, first=f"Shop | for Sam{card}  ; id:shop"))
 
-    # The spec has one message for both. "Note" would be right as well.
-    assert problem["message"] in (part_of("the payee"), part_of("the note"))
-    assert problem["line"] == 1
+    assert problem == {"message": part_of("the note"), "line": 1}
 
 
 @BEHIND
@@ -107,12 +105,17 @@ def test_an_account_in_the_note(shop: App, card: str) -> None:
     ("new", "line"),
     [
         (text(*OTHERS, first="Shop  ; for Sam<card>"), 1),  # the app keeps the id
+        (text(*OTHERS, first="Shop  ;<card>"), 1),
         (text("; for Sam<card>", *OTHERS), 2),
         (text(f"{FOOD}  15 USD  ; for Sam<card>", FUN), 2),
+        (text(f"{FOOD}  15 USD  ;<card>", FUN), 2),
         (text(f"{FOOD}  15 USD", f"{FUN}  ; for Sam<card>"), 3),
         (text(f"{FOOD}  15 USD", f"{FUN}  5 USD  ; for Sam<card>", WALLET), 3),
     ],
-    ids=["first line", "own line", "after an amount", "after the rest", "of four"],
+    ids=[
+        *("first line", "first in the first line's comment", "own line"),
+        *("after an amount", "first after an amount", "after the rest", "of four"),
+    ],
 )
 def test_an_account_in_a_comment(shop: App, new: str, line: int, card: str) -> None:
     problem = refused(shop, new.replace("<card>", card))
@@ -124,30 +127,34 @@ def test_an_account_in_a_comment(shop: App, new: str, line: int, card: str) -> N
 
 
 @pytest.mark.parametrize(
-    "lines",
-    [
-        [FOOD],
-        [f"{FOOD}  0 USD"],
-        [FOOD, f"; {CARD}  -20 USD"],  # on purpose, but nothing else is left
-        [f"{FOOD}  ; paid with {CARD}"],
-    ],
-    ids=["no amount", "zero", "the other taken out", "the other mentioned"],
+    "lines", [[FOOD], [f"{FOOD}  0 USD"]], ids=["no amount", "zero"]
 )
 def test_only_one_account(shop: App, lines: list[str]) -> None:
     assert refused(shop, text(*lines))["message"] == ONLY_ONE
 
 
 @pytest.mark.parametrize(
+    "lines",
+    [[FOOD, f"; {CARD}  -20 USD"], [f"{FOOD}  ; paid with {CARD}"]],
+    ids=["taken out", "mentioned"],
+)
+def test_the_other_one_only_in_a_comment(shop: App, lines: list[str]) -> None:
+    """Such a comment is fine by itself, but nothing else is left. Either message says so."""
+    assert refused(shop, text(*lines))["message"] in (ONLY_ONE, part_of("a comment"))
+
+
+@pytest.mark.parametrize(
     ("new", "what"),
     [
         (text(FOOD, first=f"Shop    {CARD}  -20 USD  ; id:shop"), "the payee"),
+        (text(FOOD, first=f"Shop | Sam    {CARD}  -20 USD  ; id:shop"), "the note"),
         (text(f"{FOOD}  ; lunch    {CARD}  -20 USD"), "a comment"),
     ],
-    ids=["payee", "comment"],
+    ids=["payee", "note", "comment"],
 )
 def test_the_other_of_two_accounts(shop: App, new: str, what: str) -> None:
-    """Both messages are true here."""
-    assert refused(shop, new)["message"] in (part_of(what), ONLY_ONE)
+    """There's only one account left here as well, but this says where the other one is."""
+    assert refused(shop, new)["message"] == part_of(what)
 
 
 # --- What's fine -----------------------------------------------------------------------------
@@ -166,11 +173,14 @@ PAID = (f"{FOOD}  20 USD", CARD)
         text(*PAID, f";{FUN}  5 USD"),
         text(f"{WALLET}  = 80 USD", START),
         text(f"{WALLET}  = 100 USD", START),
+        text(f"{WALLET}  = 100 USD"),
+        text(f"{WALLET}  0 USD = 100 USD"),
     ],
     ids=[
         *("mentioned on the first line", "mentioned on its own line"),
         *("mentioned after an amount", "tag", "taken out", "taken out at the end"),
         *("update", "update that changes nothing"),
+        *("what one account has", "what one account has, with a zero"),
     ],
 )
 def test_what_is_allowed(shop: App, new: str) -> None:
@@ -181,36 +191,63 @@ def test_what_is_allowed(shop: App, new: str) -> None:
 
 # --- What's in the books already -------------------------------------------------------------
 
-IN_THE_BOOKS = pytest.mark.parametrize(
-    "said",
-    [f"Transfer to {WALLET}", f"{WALLET}  -5 USD", f"Sam | from {CHECKING}, in May"],
-    ids=["payee", "payee with an amount", "note"],
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        text(*PAID, first=f"! Transfer to {WALLET}  ; id:shop"),
+        text(*PAID, first=f"! {WALLET}  -5 USD  ; id:shop"),
+        text(*PAID, first=f"! Sam | from {CHECKING}  ; id:shop"),
+        text(*PAID, first=f"! Shop  ; id:shop, for Sam  {CARD}  -20 USD"),
+        text(f"; for Sam  {CARD}  -20 USD", *PAID, first="! Shop  ; id:shop"),
+        text(
+            f"{FOOD}  20 USD  ; for Sam  {WALLET}  -5 USD",
+            CARD,
+            first="! Shop  ; id:shop",
+        ),
+    ],
+    ids=[
+        *("payee", "payee with an amount", "note"),
+        *("first line's comment", "comment", "comment after an amount"),
+    ],
 )
-
-
-@IN_THE_BOOKS
-def test_what_the_books_have_stays_editable(app: App, books: Folder, said: str) -> None:
-    old = text(*PAID, first=f"! {said}  ; id:shop")
+def test_what_the_books_have_stays_editable(app: App, books: Folder, old: str) -> None:
     books.fill(accounts=ACCOUNTS, entries=old)
     app.changes()
 
     saved_as_read(app, old)
-    saved_as_read(app, old.replace(FOOD, FUN).replace("20 USD", "21 USD"))
-    noted = f"{said}, for Sam" if "|" in said else f"{said} | for Sam"
-    saved_as_read(app, app.text("shop").replace(said, noted))
+    new = old.replace(f"{FOOD}  20 USD", f"{FUN}  21 USD")
+    saved_as_read(app, new)
+    new = new.replace("  ; ", ", in May  ; " if " | " in old else " | in May  ; ", 1)
+    saved_as_read(app, new)
     body = {"expected": app.text("shop"), "category": GROCERIES, "review": "reviewed"}
     app.send("PATCH", "/api/transactions/shop", body)
 
-    assert app.text("shop") == text(
-        f"{GROCERIES}  21 USD", CARD, first=f"* {noted}  ; id:shop"
-    )
+    assert app.text("shop") == new.replace(FUN, GROCERIES).replace(" ! ", " * ")
 
 
-@IN_THE_BOOKS
-def test_another_account_in_such_a_payee(app: App, books: Folder, said: str) -> None:
-    books.fill(accounts=ACCOUNTS, entries=text(*PAID, first=f"{said}  ; id:shop"))
+@pytest.mark.parametrize(
+    ("old", "what"),
+    [
+        (text(*PAID, first=f"Transfer to {WALLET}<card>  ; id:shop"), "the payee"),
+        # The books say this one already, but now it's there twice.
+        (text(*PAID, first=f"Paid {CARD}<card>  ; id:shop"), "the payee"),
+        (text(*PAID, first=f"Sam | from {CARD}<card>  ; id:shop"), "the note"),
+        (text(f"; for Sam  {WALLET}  -5 USD<card>", *PAID), "a comment"),
+        (text(f"; for Sam  {CARD}  -5 USD<card>", *PAID), "a comment"),
+    ],
+    ids=[
+        *("payee", "payee with the same", "note with the same"),
+        *("comment", "comment with the same"),
+    ],
+)
+def test_one_more_account_in_there(
+    app: App, books: Folder, old: str, what: str
+) -> None:
+    books.fill(accounts=ACCOUNTS, entries=old.replace("<card>", ""))
     app.changes()
 
-    problem = refused(app, text(*OTHERS, first=f"{said}    {CARD}  -20 USD  ; id:shop"))
+    new = old.replace("<card>", f"    {CARD}  -20 USD").replace(f"\n    {CARD}", "")
+    problem = refused(app, new.replace(f"{FOOD}  20 USD", f"{FOOD}  15 USD\n    {FUN}"))
 
-    assert problem["message"] in (part_of("the payee"), part_of("the note"))
+    assert problem["message"] == part_of(what)
