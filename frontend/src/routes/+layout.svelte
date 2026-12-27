@@ -33,13 +33,13 @@
 </script>
 
 <AppShell currentPath={page.url.pathname}>
+	{#if isSlow}
+		<p class="ui-loading" role="status"><span>Loading…</span></p>
+	{/if}
 	<AlertsNotice alerts={data.alerts} />
 	<!-- The list of transactions shows it itself, above the rows. -->
 	{#if page.url.pathname !== '/transactions'}
 		<UnsavedNotice />
 	{/if}
 	{@render children()}
-	{#if isSlow}
-		<p class="ui-loading" role="status">Loading…</p>
-	{/if}
 </AppShell>

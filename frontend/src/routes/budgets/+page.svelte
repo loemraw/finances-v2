@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { formatMonth } from '$lib/format';
-	import { reload } from '$lib/moves';
+	import { backToLink, reload } from '$lib/moves';
 	import { focusLost, LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import BudgetMonth from './BudgetMonth.svelte';
 	import { monthAddress, monthAfter, thisMonth } from './data';
@@ -12,16 +12,22 @@
 
 	let shown = untrack(() => data);
 
+	/** Back puts the focus on the link that someone left by. */
+	export const snapshot = backToLink(findTitle);
+
+	function findTitle(): HTMLElement | null {
+		return (
+			document.querySelector<HTMLElement>('[data-month]') ??
+			document.querySelector<HTMLElement>('[data-retry]') ??
+			document.querySelector('h1')
+		);
+	}
+
 	// What someone pressed can be gone in another month, such as "This month" itself.
 	$effect(() => {
 		if (data !== shown) {
 			shown = data;
-			void focusLost(
-				() =>
-					document.querySelector<HTMLElement>('[data-month]') ??
-					document.querySelector<HTMLElement>('[data-retry]') ??
-					document.querySelector('h1')
-			);
+			void focusLost(findTitle);
 		}
 	});
 </script>

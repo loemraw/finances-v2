@@ -63,7 +63,7 @@ def hledger_program() -> str:
 
 
 @cache
-def _time_zone() -> str:
+def server_time_zone() -> str:
     """One where today is another day than in UTC, and midnight is at least two hours away.
 
     It stays the same for the whole run, as some tests share what others have set up.
@@ -118,7 +118,7 @@ def run_live_stack(
     """
     workdir.mkdir(parents=True, exist_ok=True)
     program = hledger_program()
-    time_zone = _time_zone()
+    time_zone = server_time_zone()
 
     # In a fixed place, so that CI can upload the logs of a failed run.
     log_path = LOG_DIR / log_filename

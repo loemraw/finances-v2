@@ -23,7 +23,9 @@ from .search import TO_REVIEW, search_terms
 from .transactions import (
     categories_among,
     find_command,
+    find_counted,
     read_transaction,
+    to_review_among,
     to_review_in,
     transaction_commands,
     version_of,
@@ -144,13 +146,15 @@ def replace_entry(books: Books, entry_id: str, *, expected: str, text: str) -> E
     return entry
 
 
-def review_all(books: Books, *, q: str, version: str) -> None:
+def review_all(books: Books, *, q: str, version: str, counted: bool) -> None:
     """Mark everything to review that a search finds as reviewed."""
     terms = search_terms(q) or [TO_REVIEW]
     with books.write("Mark as reviewed") as draft:
         # Just as the list looks for them, so that these are the ones it shows.
-        [output] = draft.outputs(find_command(draft.names().assets, terms))
-        found = to_review_in(output)
+        if counted:
+            found = to_review_among(find_counted(draft, terms).found)
+        else:
+            found = to_review_in(*draft.outputs(find_command(draft.names().assets, terms)))
         if version_of(found, draft.texts()) != version:
             raise ConflictError(
                 "What's to review here has changed since you opened it. Look at it again first."

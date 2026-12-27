@@ -8,6 +8,7 @@ from .hledger import (
     amounts_of,
     any_name,
     exact_account,
+    exact_accounts,
     exact_name,
     exactly,
     parse_report,
@@ -20,6 +21,7 @@ from .hledger import (
 )
 from .journal import id_in_comment, posted_accounts
 from .names import asset_name
+from .past import PastBooks
 from .records import Change, Entry
 from .rules import MonthlyRule, Months, OtherRule, Rule, month_number, month_text
 from .state import State
@@ -34,12 +36,14 @@ __all__ = [
     "Months",
     "Names",
     "OtherRule",
+    "PastBooks",
     "Rule",
     "State",
     "amounts_of",
     "any_name",
     "asset_name",
     "exact_account",
+    "exact_accounts",
     "exact_name",
     "exactly",
     "id_in_comment",

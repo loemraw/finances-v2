@@ -19,7 +19,7 @@ from ..schemas import (
     Kind,
     MainAssetIn,
 )
-from .budget import Places, has_target
+from .budget import has_target
 from .errors import ConflictError, DomainValidationError, NotFoundError
 from .figures import Question, confirm, read_prices, read_quantity, renamed
 from .overview import (
@@ -35,6 +35,7 @@ from .overview import (
     main_asset,
     titled,
 )
+from .tally import Places
 
 _EVERYDAY_KINDS = (Kind.CHECKING, Kind.SAVINGS, Kind.CREDIT_CARD)
 _BREAKING_RE = re.compile(r"[;\x00-\x1f\x7f-\x9f\u2028\u2029]|\s{2}|(?! )\s|^\s|\s$")

@@ -14,7 +14,7 @@
 </script>
 
 {#snippet content()}
-	<Page data={page.data} />
+	<Page data={page.data} bind:this={shown.instance} />
 {/snippet}
 
 {#if Layout}
