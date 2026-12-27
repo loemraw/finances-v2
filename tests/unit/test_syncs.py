@@ -16,6 +16,7 @@ import httpx
 import pytest
 from app.config import Settings
 from app.main import create_app
+from app.services.connections import Connections, Kept
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
@@ -157,6 +158,17 @@ def test_what_was_missed_is_synced_once_after_starting(
     with start(TIMES) as app:
         time.sleep(0.5)
         assert bank.asked() == asked
+
+
+def test_connections_keep_the_order_they_came_in(tmp_path: Path) -> None:
+    key = tmp_path / "key"
+    key.write_bytes(Fernet.generate_key())
+    connections = Connections(Settings(connections_dir=tmp_path, fernet_key_file=key))
+    made = [
+        connections.add("access", Kept(provider="simplefin", name="River Bank"))
+        for _ in range(20)
+    ]
+    assert connections.ids() == made
 
 
 def test_one_that_fails_stops_no_other_and_is_not_tried_again(

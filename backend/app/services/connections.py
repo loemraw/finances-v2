@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 import re
-import secrets
 import tempfile
 import time
 from collections.abc import Iterator
@@ -253,7 +252,7 @@ class Connections:
 
 
 def _new_id() -> str:
-    return f"{int(time.time()):08x}{secrets.token_hex(2)}"  # so they sort by age
+    return f"{int(time.time() * 0x10000):012x}"  # so they sort by age, also within a second
 
 
 def _read_kept(file: Path) -> Kept:
