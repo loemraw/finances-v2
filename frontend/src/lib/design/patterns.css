@@ -1384,32 +1384,6 @@
 			width: 8rem;
 		}
 
-		.ui-table--transactions thead th:nth-child(1) {
-			width: 8rem;
-		}
-
-		.ui-table--transactions thead th:nth-child(3) {
-			width: 15rem;
-		}
-
-		.ui-table--transactions thead th:nth-child(n + 4) {
-			width: 10rem;
-		}
-
-		.ui-table--transactions thead td {
-			width: 16rem;
-		}
-
-		/* As low as its controls allow, because it's long. */
-		.ui-table--transactions tr[data-transaction] > * {
-			padding-block: var(--space-1);
-			vertical-align: middle;
-		}
-
-		.ui-table--transactions tr.ui-table__more > * {
-			padding-block: var(--space-2) var(--space-4);
-		}
-
 		.ui-table__category .ui-field__control,
 		.ui-table__buttons .ui-button {
 			min-height: 2rem;
@@ -1501,6 +1475,87 @@
 		.ui-figures > .ui-figure {
 			flex-flow: column;
 			align-items: flex-start;
+		}
+	}
+
+	/* The columns of Transactions need all of the page's width, and some for a scrollbar. */
+	@media (min-width: 1220px) {
+		.ui-table--transactions thead th:nth-child(1) {
+			width: 8rem;
+		}
+
+		.ui-table--transactions thead th:nth-child(3) {
+			width: 15rem;
+		}
+
+		.ui-table--transactions thead th:nth-child(n + 4) {
+			width: 10rem;
+		}
+
+		.ui-table--transactions thead td {
+			width: 16rem;
+		}
+
+		/* As low as its controls allow, because it's long. */
+		.ui-table--transactions tr[data-transaction] > * {
+			padding-block: var(--space-1);
+			vertical-align: middle;
+		}
+
+		.ui-table--transactions tr.ui-table__more > * {
+			padding-block: var(--space-2) var(--space-4);
+		}
+	}
+
+	/* Until then its rows stay folded, with the category next to both lines. */
+	@media (min-width: 768px) and (max-width: 1219.98px) {
+		.ui-table--transactions,
+		.ui-table--transactions thead,
+		.ui-table--transactions tbody {
+			display: block;
+		}
+
+		.ui-table--transactions tr {
+			display: grid;
+			grid-template-columns: auto auto minmax(0, 1fr) 13rem 14rem;
+		}
+
+		.ui-table--transactions th,
+		.ui-table--transactions td {
+			padding: 0;
+			border-bottom: 0;
+		}
+
+		.ui-table--transactions [data-fold='hide'] {
+			display: none;
+		}
+
+		.ui-table--transactions [data-fold='detail'],
+		.ui-table--transactions [data-fold='account'] {
+			font-size: var(--text-sm);
+			color: var(--table-aside-ink);
+		}
+
+		.ui-table--transactions [data-fold='account'] {
+			grid-area: 2 / 2 / 3 / 4;
+		}
+
+		.ui-table__account:not(:empty)::before {
+			content: '· ';
+		}
+
+		.ui-table--transactions [data-fold='category'] {
+			grid-area: 1 / 4 / 3 / 5;
+			align-self: center;
+		}
+
+		.ui-table--transactions [data-fold='figure'] {
+			grid-area: 1 / 5 / 2 / 6;
+		}
+
+		.ui-table--transactions [data-fold='action'] {
+			grid-area: 2 / 5 / 3 / 6;
+			margin-top: var(--space-1);
 		}
 	}
 
