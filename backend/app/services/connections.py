@@ -15,7 +15,7 @@ import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
@@ -55,6 +55,16 @@ class Problem(BaseModel):
         return self.needs == "login" and self.url is None
 
 
+class Shared(BaseModel):
+    """How an account came to a connection that was there already."""
+
+    began: datetime  # it was no earlier than this
+    found: datetime  # when the app first saw it there
+    # When the bank had stopped listing it, if it was there before. What Plaid has from until then
+    # says nothing about what came since.
+    gone: date | None = None
+
+
 class KeptAccount(BaseModel):
     """What the bank last said about one of its accounts, with the sign it gave."""
 
@@ -74,9 +84,11 @@ class KeptAccount(BaseModel):
     synced: datetime | None = None
     # Whether the bank's last answer had it.
     is_listed: bool = True
-    # When someone chose to share it, if that was after connecting the bank. Its history may still
-    # be on its way then. None once all of it has been there.
-    shared: datetime | None = None
+    # The day it turned out that the bank doesn't have it any more.
+    gone: date | None = None
+    # Until all of its history is known to have been there. That's not the same as in the books,
+    # because someone may bring in only some of it, undo that, and bring in more.
+    shared: Shared | None = None
 
 
 class Kept(BaseModel):
@@ -90,6 +102,7 @@ class Kept(BaseModel):
     problem: Problem | None = None
     requests: list[datetime] = Field(default_factory=list)
     accounts: dict[str, KeptAccount] = Field(default_factory=dict)  # by the bank's ids
+    listed: datetime | None = None  # when the bank last said which accounts there are
 
 
 class Connection:

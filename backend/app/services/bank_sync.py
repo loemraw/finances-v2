@@ -41,7 +41,7 @@ from .bank_books import (
     try_out,
 )
 from .bank_service import Asked, BankService, BankTroubleError
-from .bank_shown import TagsOf, remember, shown
+from .bank_shown import TagsOf, how_shared, remember, shown
 from .connections import Connection, Connections, Kept, Links, OpenLink, Problem
 from .errors import (
     ConflictError,
@@ -225,14 +225,16 @@ class Banks:
             with self._connections.using(link.connection) as connection:
                 if not visits.is_through:
                     return [], self._note_given_up(link, visits.given_up, visits.is_given_up)
-                found = self._look(connection, tags_of, shared=visits.started)
+                found = self._look(connection, tags_of, began=visits.started)
         except (LinkOverError, NotFoundError):
             self._links.remove(link)
             return [], False
         except ConflictError:
             return [], False  # it's syncing, so this is for later
         self._links.remove(link)
-        return ([], True) if found.problem else ([found], False)
+        # Any other problem isn't about what someone did there.
+        needs_login = found.problem is not None and found.problem.needs_login
+        return ([], True) if needs_login else ([found], False)
 
     def _note_given_up(self, link: OpenLink, given_up: int, is_given_up: bool) -> bool:
         """Remember it, because it's only told once. They may go on at the same page."""
@@ -318,7 +320,7 @@ class Banks:
         return self._simplefin.claim(address)
 
     def _look(
-        self, connection: Connection, tags_of: TagsOf, *, shared: datetime | None = None
+        self, connection: Connection, tags_of: TagsOf, *, began: datetime | None = None
     ) -> ConnectionOut:
         """What a new access leads to. It's stored by now, so a failure is only a problem."""
         connection.kept.problem = None
@@ -329,7 +331,7 @@ class Banks:
         except DomainError as exc:
             connection.kept.problem = Problem(message=str(exc))
         else:
-            remember(connection.kept, answer, shared=shared)
+            remember(connection.kept, answer, began=began)
         _save_after(connection)
         return self._shown(connection.id, connection.kept, tags_of)
 
@@ -375,7 +377,10 @@ class Banks:
         """Ask the bank and bring in what's new, and note at the connection how that went."""
         prefix = self._source(connection.id, connection.kept).prefix
         behind = set(links)
-        starts = {reference: first_day(link.progress) for reference, link in links.items()}
+        # An account that was another one at the bank stays that one if it can't come in.
+        is_here = any(choice.asked.account for choice in choices)
+        asked = {**(try_out(books, prefix, None, []) if is_here else {}), **links}
+        starts = {reference: first_day(link.progress) for reference, link in asked.items()}
         for choice in choices:
             connection.kept.accounts[choice.asked.id].problem = None  # it may be over
         coming: list[Choice] = []
@@ -432,11 +437,8 @@ class Banks:
             now = datetime.now(UTC)
             for reference, at_bank in accounts.items():
                 if at_bank.problem is None and not answer.is_incomplete:
-                    account = connection.kept.accounts[reference.removeprefix(prefix)]
-                    account.synced = now
+                    connection.kept.accounts[reference.removeprefix(prefix)].synced = now
                     behind.discard(reference)
-                    if reference in starts:
-                        account.shared = None  # all of its history was there
             if not (answer.is_incomplete and answer.problem and answer.problem.url):
                 connection.kept.synced = now
         for choice in choices:
@@ -465,11 +467,7 @@ class Banks:
             starts={key: first_day(how_far) for key, how_far in so_far.items()},
             reached={key: how_far.synced for key, how_far in so_far.items() if how_far.synced},
             new={choice.asked.id for choice in choices},
-            shared={
-                key: account.shared
-                for key, account in connection.kept.accounts.items()
-                if account.shared and key in so_far
-            },
+            shared={key: shared for key in so_far if (shared := how_shared(connection.kept, key))},
             known=known | so_far.keys(),
             unlikely={
                 key

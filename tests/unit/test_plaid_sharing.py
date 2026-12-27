@@ -22,8 +22,11 @@ from app.schemas import (
     BankAccountsIn,
     Kind,
 )
+from app.services.bank_service import Asked
 from app.services.bank_sync import Banks
-from app.services.plaid import Plaid
+from app.services.connections import Shared
+from app.services.history import undo_change
+from app.services.plaid import Plaid, PlaidError
 from cryptography.fernet import Fernet
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -43,6 +46,7 @@ class FakePlaid:
         self.transactions: list[tuple[str, int, int]] = []  # account, amount, days ago
         self.heard = datetime.now(UTC)
         self.visited = datetime.now(UTC)
+        self.is_bank_silent = False
 
     def get(self, account: str, *transactions: tuple[int, int]) -> None:
         """Plaid gets these of an account: what each adds to it, and how many days ago."""
@@ -50,6 +54,8 @@ class FakePlaid:
         self.heard = datetime.now(UTC)
 
     def answer(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if self.is_bank_silent and path == "/accounts/get":
+            raise PlaidError("INSTITUTION_ERROR", "INSTITUTION_DOWN", "It's down.")
         status = {"last_successful_update": self.heard.isoformat()}
         options = body.get("options", {})
         found = [
@@ -136,8 +142,8 @@ class Home:
         self.id = connection.id
         assert self.bring_in("checking").problem is None
 
-    def restart(self) -> None:
-        self.banks = Banks(self.settings)
+    def restart(self, **settings: float) -> None:
+        self.banks = Banks(self.settings.model_copy(update=settings))
 
     def share(
         self, name: str, balance: int, *, since: timedelta = timedelta(0)
@@ -217,8 +223,7 @@ def test_one_without_an_older_transaction_comes_in_when_nothing_more_came(
     home.plaid.get("savings", (-20, 5))
     assert said(home.bring_in("savings")) == NOT_YET
 
-    home.plaid.heard = datetime.now(UTC) - timedelta(minutes=11)
-    home.restart()
+    home.restart(plaid_history_quiet_seconds=0)
     assert said(home.bring_in("savings")) is None
     assert home.balance("savings") == "500.00 USD"
 
@@ -242,5 +247,122 @@ def test_an_account_that_was_away_for_a_while_gets_what_it_missed(home: Home) ->
     assert [said(at) for at in synced.connection.accounts] == [NOT_YET]
 
     home.plaid.get("checking", (-30, 50), (30, 1))
+    home.restart(plaid_history_quiet_seconds=0)
     synced = home.banks.sync(home.books, home.id)
     assert [said(at) for at in synced.connection.accounts] == [None]
+
+
+def test_bringing_it_in_since_today_and_undoing_that_does_not_end_the_waiting(
+    home: Home,
+) -> None:
+    home.share("savings", 500)
+    assert said(home.bring_in("savings", days=0)) is None
+    undo_change(home.books, home.books.history(limit=1)[0].id)
+    assert said(home.bring_in("savings")) == NOT_YET
+
+    home.plaid.get("savings", (300, 40), (-20, 5))
+    assert said(home.bring_in("savings")) is None
+    assert len(home.lines("savings")) == 3
+    assert home.balance("savings") == "500.00 USD"
+
+
+def test_a_sync_that_finds_an_account_again_waits_for_what_it_missed(
+    home: Home,
+) -> None:
+    del home.plaid.accounts["checking"]
+    home.banks.sync(home.books, home.id)
+    home.plaid.accounts["checking"] = 100
+    home.plaid.get("checking", (-20, 1))
+    synced = home.banks.sync(home.books, home.id)
+    assert [said(at) for at in synced.connection.accounts] == [NOT_YET]
+
+    home.plaid.get("checking", (20, 3))
+    home.restart(plaid_history_quiet_seconds=0)
+    synced = home.banks.sync(home.books, home.id)
+    assert [said(at) for at in synced.connection.accounts] == [None]
+    assert home.balance("checking") == "100.00 USD"
+
+
+def fetch(home: Home, shared: Shared, *, days: int) -> str | None:
+    """Ask Plaid for everything since then, and whether an account shared like this is complete."""
+    asked = Asked(
+        name=BANK,
+        starts={"checking": date.today() - timedelta(days=days)},
+        new=set(),
+        shared={"checking": shared},
+        reached={},
+        known={"checking"},
+        unlikely=(),
+        count_request=lambda _: None,
+        note_waiting=lambda: None,
+    )
+    answer = Plaid(home.settings).fetch("access", asked)
+    problem = answer.accounts["checking"].problem
+    assert (problem is None) == ("checking" in answer.complete)
+    return problem.message if problem else None
+
+
+def test_what_plaid_has_from_before_says_nothing_about_what_came_since(
+    home: Home,
+) -> None:
+    now = datetime.now(UTC)
+    again = Shared(began=now, found=now, gone=date.today() - timedelta(days=100))
+    home.plaid.get("checking", (-7, 120), (-20, 5))
+    assert fetch(home, again, days=114) == NOT_YET
+    home.plaid.get("checking", (-30, 60))
+    assert fetch(home, again, days=114) is None
+
+
+def test_the_first_part_counts_from_when_it_may_have_been_shared(home: Home) -> None:
+    now = datetime.now(UTC)
+    long_ago = Shared(began=now - timedelta(days=20), found=now)
+    home.plaid.get("checking", (-7, 45))
+    assert fetch(home, long_ago, days=90) == NOT_YET
+    home.plaid.get("checking", (-7, 60))
+    assert fetch(home, long_ago, days=90) is None
+
+
+def test_one_that_is_here_already_waits_without_disturbing_the_others(
+    home: Home,
+) -> None:
+    """As Plaid may give an account another id when it's shared again."""
+    del home.plaid.accounts["checking"]
+    home.banks.sync(home.books, home.id)
+    home.share("checking again", 100)
+    home.share("savings", 500)
+    home.plaid.get("savings", (300, 40))
+    body = BankAccountsIn.model_validate(
+        {
+            "since": ago(60),
+            "accounts": [
+                BankAccountIn(id="checking again", account=f"Assets:{BANK}:Checking"),
+                BankAccountIn(
+                    id="savings",
+                    new=AccountCreateIn(name="Savings", bank=BANK, kind=Kind.SAVINGS),
+                ),
+            ],
+        }
+    )
+    synced = home.banks.bring_in(home.books, home.id, body)
+    problems = {at.id: said(at) for at in synced.connection.accounts}
+    assert problems["checking again"] == NOT_YET
+    assert problems["savings"] is None
+    assert home.balance("savings") == "500.00 USD"
+
+    home.plaid.get("checking again", (-1, 40))
+    body = body.model_copy(update={"accounts": body.accounts[:1]})
+    synced = home.banks.bring_in(home.books, home.id, body)
+    assert all(at.problem is None for at in synced.connection.accounts)
+
+
+def test_a_bank_that_is_silent_just_then_does_not_undo_what_someone_did(
+    home: Home,
+) -> None:
+    home.plaid.is_bank_silent = True
+    home.banks.start_link(home.id)
+    found = home.banks.finish_links(home.books)
+    assert not found.gave_up
+    assert not found.waiting
+    assert [connection.problem is not None for connection in found.connections] == [
+        True
+    ]

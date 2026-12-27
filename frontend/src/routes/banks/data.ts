@@ -174,6 +174,9 @@ export function problemAt(at: BankAccount, connection: Connection): Problem | nu
 /** What came of someone's visit to Plaid's page. */
 export function describeVisit(before: Connection | undefined, now: Connection): string {
 	if (before) {
+		if (now.problem) {
+			return "You're done at Plaid.";
+		}
 		return before.problem?.needs_login
 			? `${now.name} works again.`
 			: `The accounts at ${now.name} are up to date.`;

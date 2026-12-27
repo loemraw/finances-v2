@@ -8,7 +8,7 @@ up in a message or a log.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Sequence, Set
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic, sleep
@@ -23,7 +23,7 @@ from .bank_books import DAYS_TO_REPLACE, Source
 from .bank_http import NOT_READ, Json, dicts, not_understood, read_json, request, text, without
 from .bank_service import Asked, BankTroubleError
 from .bank_text import one_line
-from .connections import Problem
+from .connections import Problem, Shared
 from .errors import (
     ConflictError,
     DomainError,
@@ -52,8 +52,8 @@ _MOST_TRIES = 5
 _PAUSE = 5
 # What Plaid first gets of an account's history, and then the rest at once. It's 30 days.
 _FIRST_PART = timedelta(days=35)
-# Plaid looks at each bank at least once a day.
-_TOO_LONG = timedelta(days=1)
+# Usually all of it is there within a minute.
+_A_WHILE = timedelta(hours=1)
 _MOST_IN_A_MESSAGE = 500
 # What an access and the other secrets look like, for one that isn't known here.
 _SECRET_RE = re.compile(r"(access|public|link|processor)-(sandbox|development|production)-[\w-]+")
@@ -66,6 +66,9 @@ _NO_HISTORY_YET = Problem(
 _NO_HISTORY = Problem(
     message="Plaid hasn't got this account's history from your bank. Try again later, or bring in "
     "transactions since today to go on without it."
+)
+_NOTHING_NEW_YET = Problem(
+    message="Plaid hasn't got this account's history from your bank yet. Sync again later."
 )
 
 _WANTS_LOGIN = {
@@ -284,7 +287,7 @@ class Plaid:
                         raise
 
         try:
-            lacking = self._lacking_history(ask, asked, wait)
+            lacking, complete = self._lacking_history(ask, asked, wait)
             starts = [start for key, start in asked.starts.items() if key not in lacking]
             about = ask("/item/get")
             item = about.get("item")
@@ -309,8 +312,9 @@ class Plaid:
             for key, account in accounts.items()
             if key in asked.starts and account.kind is Kind.INVESTMENTS and account.problem is None
         }
-        is_waiting = lacking and not starts and _NO_HISTORY not in lacking.values()
-        problem = _NO_HISTORY_YET if is_waiting else None
+        # What's about all of them is about the bank.
+        is_same = all(reason == _NO_HISTORY_YET for reason in lacking.values())
+        problem = _NO_HISTORY_YET if lacking and not starts and is_same else None
         if investments:
             try:
                 add_holdings(investments, ask("/investments/holdings/get"))
@@ -338,22 +342,26 @@ class Plaid:
             missing=dict.fromkeys(asked.known - listed, gone),
             problem=problem,
             is_incomplete=False,
+            complete=complete,
         )
 
     def _lacking_history(
         self, ask: Callable[..., Json], asked: Asked, wait: Callable[[], bool]
-    ) -> dict[str, Problem]:
-        """The accounts in `starts` that Plaid doesn't have everything of yet, and what to say."""
+    ) -> tuple[dict[str, Problem], set[str]]:
+        """The accounts in `starts` that Plaid doesn't have everything of yet, and what to say.
+
+        And those in `shared` that it has everything of, as it turned out.
+        """
         if not asked.starts:
-            return {}
+            return {}, set()
         if not self._has_all_history(ask, wait):
-            return dict.fromkeys(asked.starts, _NO_HISTORY_YET)
+            return dict.fromkeys(asked.starts, _NO_HISTORY_YET), set()
         # That's about the bank as it was when it was connected. What someone shares later is
         # listed before its history is there.
         waiting = {
             key: shared
             for key, shared in asked.shared.items()
-            if key in asked.starts and asked.starts[key] < shared.astimezone().date()
+            if key in asked.starts and asked.starts[key] < shared.found.astimezone().date()
         }
         if waiting:
             listed, _ = read_accounts(ask("/accounts/get"), asked.name, None)
@@ -363,33 +371,25 @@ class Plaid:
                 # There's nothing but the holdings of investments, which don't come from there.
                 if key in listed and listed[key].kind is not Kind.INVESTMENTS
             }
+        complete: set[str] = set()
+        problems: dict[str, Problem] = {}
         while waiting:
-            heard = last_update(ask("/item/get"), "transactions")
-            now = datetime.now(UTC)
-            came = {key for key, shared in waiting.items() if heard and heard > shared}
-            if came and heard and now - heard < self._quiet:
-                came &= self._with_old_transactions(ask, came, min(waiting.values()))
-            waiting = {key: shared for key, shared in waiting.items() if key not in came}
+            now, heard = datetime.now(UTC), last_update(ask("/item/get"), "transactions")
+            complete |= _with_older_transactions(ask, waiting)
+            problems = {}
+            for key, shared in waiting.items():
+                if heard and heard > shared.began:
+                    if now - max(heard, shared.found) >= self._quiet:
+                        complete.add(key)
+                    problems[key] = _NO_HISTORY_YET
+                elif now - shared.began < _A_WHILE:
+                    problems[key] = _NO_HISTORY_YET
+                else:
+                    problems[key] = _NO_HISTORY if key in asked.new else _NOTHING_NEW_YET
+            waiting = {key: shared for key, shared in waiting.items() if key not in complete}
             if not waiting or not wait():
                 break
-        return {
-            key: _NO_HISTORY
-            if key in asked.new and not (heard and heard > shared) and now - shared > _TOO_LONG
-            else _NO_HISTORY_YET
-            for key, shared in waiting.items()
-        }
-
-    def _with_old_transactions(
-        self, ask: Callable[..., Json], keys: Set[str], shared: datetime
-    ) -> set[str]:
-        """Those that have more than the first part. The rest came together with it."""
-        answer = ask(
-            "/transactions/get",
-            start_date=str(date.today() - _FURTHEST),
-            end_date=str(shared.date() - _FIRST_PART),
-            options={"account_ids": sorted(keys), "count": _MOST_IN_A_PAGE},
-        )
-        return {text(item, "account_id") for item in dicts(WHO, answer, "transactions")}
+        return {key: problems[key] for key in waiting}, complete
 
     def _has_all_history(self, ask: Callable[..., Json], wait: Callable[[], bool]) -> bool:
         """`/transactions/get` doesn't say when it has only a part. Only this one does."""
@@ -473,6 +473,30 @@ class Plaid:
             code=text(answer, "error_code"),
             message=one_line(message)[:_MOST_IN_A_MESSAGE] or f"HTTP {status}",
         )
+
+
+def _with_older_transactions(ask: Callable[..., Json], shared: Mapping[str, Shared]) -> set[str]:
+    """Those that have more than the first part. The rest came together with it."""
+    ends = {key: how.began.date() - _FIRST_PART for key, how in shared.items()}
+    long_ago = date.today() - _FURTHEST
+    first, last = min(how.gone or long_ago for how in shared.values()), max(ends.values())
+    if first > last:
+        return set()
+    answer = ask(
+        "/transactions/get",
+        start_date=str(first),
+        end_date=str(last),
+        options={"account_ids": sorted(shared), "count": _MOST_IN_A_PAGE},
+    )
+    found = [
+        (text(item, "account_id"), text(item, "date"))
+        for item in dicts(WHO, answer, "transactions")
+    ]
+    return {
+        key
+        for key, day in found
+        if key in shared and str(shared[key].gone or "") < day <= str(ends[key])
+    }
 
 
 def _started(session: Json) -> datetime | None:
