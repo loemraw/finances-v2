@@ -151,6 +151,36 @@ describe('editing the text', () => {
 		await waitFor(() => expect(inBooks(wholeFoods)).toBe(mine));
 	});
 
+	it('says what saving again does for as long as both texts are shown', async () => {
+		const AGAIN = 'Saving again keeps what you typed.';
+		const NOW = 'In the books now';
+		const { wholeFoods } = addBooks();
+		await openList();
+		const before = await openText(WHOLE_FOODS, wholeFoods);
+		transactions.edit(wholeFoods, before.replace('with the coupon', 'paid twice'));
+		await write(before.replace('84.20', '48.20'));
+		await press('Save');
+		await findAlert(CHANGED);
+		await waitFor(() => expect(pageText()).toContain(NOW));
+		expect(pageText()).toContain(AGAIN);
+
+		const mine = before.replace('84.20', '48.25');
+		await write(mine);
+		await settle();
+		expect(pageText()).toContain(NOW);
+		expect(pageText()).toContain(AGAIN);
+		// Reading the text, a second after the last key, doesn't take it away either.
+		await new Promise((resolve) => setTimeout(resolve, 1500));
+		expect(pageText()).toContain(NOW);
+		expect(pageText()).toContain(AGAIN);
+
+		await press('Save');
+		await waitFor(() => expect(inBooks(wholeFoods)).toBe(mine));
+		await settle();
+		expect(pageText()).not.toContain(NOW);
+		expect(pageText()).not.toContain(AGAIN);
+	});
+
 	it('changes nothing when cancelled', async () => {
 		const { wholeFoods } = addBooks();
 		await openList();
