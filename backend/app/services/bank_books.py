@@ -51,7 +51,7 @@ from .overview import (
     quantities_command,
     read_quantities,
 )
-from .places import Neighbor, Place, Updates, choose_place
+from .places import Neighbor, Place, Updates, find_place
 from .unmoved import read_updates
 
 OPENING = "Equity:Opening balances"
@@ -60,6 +60,7 @@ _UNKNOWN_IN = "Income:Unknown"
 # Banks may still add transactions to days that a sync has covered.
 _OVERLAP = timedelta(days=14)
 _MOST_DAYS_OF_A_MOVE = 5
+_A_DAY = timedelta(days=1)
 # How far apart a transaction and the one that replaces it may be posted.
 DAYS_TO_REPLACE = timedelta(days=5)
 # How far apart the days of the same purchase may be, at the bank and as entered by hand.
@@ -340,14 +341,14 @@ def bring_in(
             if link.id in whole:
                 work.take_replaced(link, at, first)
         work.take(link, at, first)
-    work.write_entries()
-    work.open([(link, at) for link, at in present if link.id in opening])
     kept = [
         (link, at)
         for link, at in present
         # Until someone says what a positive balance means, what the account holds waits.
         if link.id in whole and not link.account.is_everyday and not _asks_owed(link, at)
     ]
+    work.write_entries({link.id: at.day for link, at in kept})
+    work.open([(link, at) for link, at in present if link.id in opening])
     work.record_holdings(kept, opening)
     work.confirm()
 
@@ -565,7 +566,8 @@ class _Work:
             for (entry_id, asset), amount in moved.items()
         ], day_of.keys() - with_others
 
-    def write_entries(self) -> None:
+    def write_entries(self, recorded: Mapping[str, date]) -> None:
+        """`recorded` says for which day `record_holdings` will record what each account holds."""
         pairs = _pairs([*self._new, *self._older_halves()])
         halves = {id(half): half for half in (*self._new, *chain.from_iterable(pairs))}
         groups = [*pairs, *((half,) for half in halves.values())]
@@ -573,7 +575,7 @@ class _Work:
             self._draft, [[(half.sent, half.link.id) for half in group] for group in groups]
         )
         alone = dict(zip(halves, days[len(pairs) :], strict=True))
-        moves = self._placed(pairs, days[: len(pairs)], alone)
+        moves = self._placed(pairs, days[: len(pairs)], alone, recorded)
         for move in moves:
             self._write_move(move)
         in_moves = {id(half) for move in moves for half in (move.left, move.arrived)}
@@ -587,11 +589,15 @@ class _Work:
         pairs: Sequence[tuple[_Half, _Half]],
         days: Sequence[date],
         alone: Mapping[int, date],
+        recorded: Mapping[str, date],
     ) -> list[_Move]:
         """Where each move goes, so that its accounts have what they'd have with both halves alone.
 
         `days` is when each move would be, and `alone` the same for its halves. An update between
         the two can leave no such place, and then they stay two transactions.
+
+        An account that lists nothing has what's recorded last, and that has the half in it. So
+        the move has to come before that, or else it would count twice.
         """
         if not pairs:
             return []
@@ -606,25 +612,30 @@ class _Work:
             account, asset, day = half.link.id, half.sent.asset, alone[id(half)]
             if half.entry:
                 return updates.around(half.entry.id, account, asset)
-            found = updates.around_new(day, account, asset)
-            # One that came earlier into an account that lists nothing is in what was recorded.
-            return found if half.is_new else [one for one in found if one.update.day < day]
+            # What was recorded on the day of one that came earlier has it already.
+            return updates.around_new(day if half.is_new else day - _A_DAY, account, asset)
 
         moves = []
         for (left, arrived), preferred in zip(pairs, days, strict=True):
             both = (left, arrived)
             known = {day for half in both for day in (half.sent.day, half.sent.posted)}
             choices = [preferred, *sorted({min(day, date.today()) for day in known} - {preferred})]
-            # What the others hold is recorded after this in any case.
-            everyday = [half for half in both if half.link.account.is_everyday]
-            for that_count in (both, everyday):
-                with suppress(DomainValidationError):
-                    sides = [around(half) for half in that_count]
-                    day, place = choose_place(choices, sides, {}, refuse="A move would change")
-                    there = left.entry or arrived.entry
-                    stays = there is not None and place.has(updates.number_of(there.id))
-                    moves.append(_Move(left, arrived, day, None if stays else place))
-                    break
+            neighbors: list[Neighbor] = []
+            for half in both:
+                found = around(half)
+                if not half.link.account.is_everyday:
+                    found = [one for one in found if not one.is_after]
+                    until_today = [
+                        one.update.day for one in found if one.update.day <= date.today()
+                    ]
+                    last = recorded.get(half.link.id) or max(until_today, default=date.min)
+                    choices = [day for day in choices if day <= last]
+                neighbors += found
+            if found_place := find_place(choices, neighbors):
+                day, place = found_place
+                there = left.entry or arrived.entry
+                stays = there is not None and place.has(updates.number_of(there.id))
+                moves.append(_Move(left, arrived, day, None if stays else place))
         return moves
 
     def _older_halves(self) -> list[_Half]:
