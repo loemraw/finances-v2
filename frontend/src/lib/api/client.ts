@@ -52,7 +52,7 @@ function describeError(error: unknown, status: number): string {
 			return messages.join('; ');
 		}
 	}
-	return `Request failed (HTTP ${status})`;
+	return `Something went wrong in the app (error ${status}). Try again. If it happens again, the app's log says why.`;
 }
 
 export async function unwrap<T>(

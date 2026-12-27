@@ -17,11 +17,11 @@
 		type ListPage,
 		type Names
 	} from './data';
-	import { keepText, keptIds } from './kept.svelte';
+	import { keptIds } from './kept.svelte';
 	import SaveOutcome from './SaveOutcome.svelte';
 	import { refreshAfter, show, takeAdded, type Outcome } from './shown';
 	import TransactionRow from './TransactionRow.svelte';
-	import { tellFailure } from './unsaved.svelte';
+	import { tellFailure, tellGone } from './unsaved.svelte';
 
 	interface Props {
 		/** What the page shows first. It refreshes itself after a save. */
@@ -140,7 +140,7 @@
 		return id !== undefined && (activeElement === focused || activeElement === page);
 	}
 
-	/** Forget what was typed for transactions that are gone, which nobody could get back to. */
+	/** Say so if a transaction is gone that something was typed for. */
 	async function letGo() {
 		const isShown = (id: string) => list.transactions.some((transaction) => transaction.id === id);
 		for (const id of keptIds().filter((kept) => !isShown(kept))) {
@@ -148,7 +148,7 @@
 				await loadEntry(id);
 			} catch (err) {
 				if (readFailure(err, [404]).isStale) {
-					keepText(id, null);
+					tellGone(id);
 				}
 			}
 		}

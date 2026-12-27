@@ -2031,12 +2031,13 @@
 	}
 
 	.ui-editor__wrong {
-		text-decoration: underline var(--border-strong) var(--editor-wrong-color);
+		/* Wavy, because a straight line under this ink is a link. */
+		text-decoration: underline wavy var(--border-thin) var(--editor-wrong-color);
 		text-underline-offset: 0.2em;
 	}
 
 	.ui-editor__label {
-		margin-left: 3ch;
+		margin-left: var(--space-5);
 		color: var(--editor-label-ink);
 		font-family: var(--font-sans);
 		font-size: var(--text-sm);
@@ -2047,15 +2048,29 @@
 		visibility: hidden;
 	}
 
-	/* Below its line on a phone. */
+	/* The room for what's hidden, for as long as something else may come there. */
+	.ui-editor__place::after {
+		content: attr(data-text);
+		visibility: hidden;
+	}
+
+	/* Below its line on a phone, starting where that starts, and further away from the next one. */
 	@media (max-width: 767.98px) {
 		.ui-editor__label {
-			display: block;
-			margin-left: calc(var(--space-4) - var(--editor-hang));
-			padding-bottom: var(--space-1);
+			display: grid;
+			grid-template-columns: auto minmax(0, 1fr);
+			margin-left: calc(-1 * var(--editor-hang));
+			padding-bottom: var(--space-3);
 			line-height: var(--leading-tight);
 			text-indent: 0;
 			white-space: normal;
+		}
+
+		.ui-editor__label::before {
+			content: attr(data-indent);
+			font-family: var(--font-mono);
+			font-size: var(--editor-font-size);
+			white-space: pre;
 		}
 
 		/* CodeMirror ends a line with one after a label. Here it would be a line of its own. */
@@ -2065,6 +2080,8 @@
 	}
 
 	.ui-editor .cm-tooltip-autocomplete li {
+		box-sizing: border-box;
+		height: var(--editor-option-height);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -2105,8 +2122,9 @@
 
 	/* As high as a finger needs. */
 	@media (max-width: 767.98px) {
-		.ui-editor .cm-tooltip-autocomplete li {
-			min-height: var(--layout-touch-min);
+		.ui-editor {
+			--editor-list-entries: 5;
+			--editor-option-height: var(--layout-touch-min);
 		}
 	}
 
@@ -2323,6 +2341,13 @@
 		position: sticky;
 		z-index: 2;
 		top: var(--space-2);
+	}
+
+	/* A long text mustn't cover the page, and nothing of it may be out of sight on a phone. */
+	.ui-unsaved .ui-code {
+		white-space: pre-wrap;
+		max-height: 12rem;
+		overflow-y: auto;
 	}
 
 	/* On every page, so it takes little more room than its link. */

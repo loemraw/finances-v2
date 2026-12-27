@@ -93,8 +93,10 @@
 			{/each}
 		</ul>
 		<div class="ui-form__actions">
-			<Button disabled={disabled || cannotJoin(chosen)} onclick={() => chosen && onjoin(chosen)}
-				>Join them</Button
+			<Button
+				variant="primary"
+				disabled={disabled || cannotJoin(chosen)}
+				onclick={() => chosen && onjoin(chosen)}>Join them</Button
 			>
 			<Button disabled={joining} onclick={onclose}>Keep both</Button>
 			<SavingNote saving={joining} />
