@@ -70,6 +70,19 @@ function failWith(connection: StoredConnection, problem: Problem, ...failing: st
 	};
 }
 
+/** The bank's history doesn't come in time, which is about all of a connection. */
+function failForLackOfHistory(connection: StoredConnection): void {
+	failWith(connection, NO_HISTORY, 'Plaid Checking');
+	const { change } = connection.next!;
+	connection.next = {
+		...NOTHING,
+		change: (one) => {
+			change?.(one);
+			one.problem = NO_HISTORY;
+		}
+	};
+}
+
 beforeEach(() => show(true));
 
 describe('an account whose first sync has a problem', () => {
@@ -164,8 +177,12 @@ describe('an account whose first sync has a problem', () => {
 });
 
 describe('waiting for the history', () => {
+	/** The page looks every few seconds. */
+	const untilSaid = () =>
+		waitFor(() => expect(section('Citi')).toHaveTextContent(NO_HISTORY_YET), { timeout: 5000 });
+
 	/** Chase at Plaid next to two other connections, with an account that is being brought in. */
-	async function start() {
+	async function fillIn() {
 		const all = addBanks();
 		const connection = addPlaid([
 			banks.accountAt('Citi', 'Plaid Checking', '110.25', { kind: 'checking' }),
@@ -175,10 +192,24 @@ describe('waiting for the history', () => {
 		const place = await decide('Plaid Checking', ADD);
 		await type(field('Name', place), 'Pocket money');
 		await type(field(SINCE, bringInForm('Citi')), '2025-06-30');
+		return { ...all, connection };
+	}
+
+	/** The same, and the app will wait for the bank, whatever becomes of the request. */
+	async function startsWaiting() {
+		const all = await fillIn();
+		Object.assign(all.connection, { isSyncing: true, isWaiting: true });
+		return all;
+	}
+
+	async function start() {
+		const all = await fillIn();
 		const release = backend.hold('POST', /\/accounts$/);
 		await bringIn('Citi');
-		await waitFor(() => expect(section('Citi')).toHaveTextContent(NO_HISTORY_YET));
-		return { ...all, connection, release };
+		expect(section('Citi')).toHaveTextContent('Bringing in…');
+		Object.assign(all.connection, { isSyncing: true, isWaiting: true });
+		await untilSaid();
+		return { ...all, release };
 	}
 
 	it('is said at the bank for as long as it takes', async () => {
@@ -222,12 +253,12 @@ describe('waiting for the history', () => {
 	it('brings nothing in when it was not enough, and can be tried again', async () => {
 		const { connection, release } = await start();
 		const before = names();
-		failWith(connection, NO_HISTORY, 'Plaid Checking');
-		connection.next!.balances = 0;
+		failForLackOfHistory(connection);
 		release();
 
-		await waitFor(() => expect(alertsAt('Plaid Checking')).toContain(NO_HISTORY.message));
+		await waitFor(() => expect(statusText()).toBe('Nothing was brought in.'));
 		await settle();
+		expect(alertsIn(document.body).map(textOf), 'once').toEqual([NO_HISTORY.message]);
 		expect(section('Citi')).not.toHaveTextContent(NO_HISTORY_YET);
 		expect(names()).toEqual(before);
 		expect(choices(section('Citi'))).toEqual([ADD, LEAVE]);
@@ -239,6 +270,108 @@ describe('waiting for the history', () => {
 		await waitFor(() => linkTo(pathTo('Assets:Citi:Pocket money')));
 		expect(askedFor().since).toBe('2025-06-30');
 		await waitFor(() => expect(alertsIn(document.body)).toEqual([]));
+	});
+
+	it('has every field and button off, and on again when it is over', async () => {
+		const { release } = await start();
+		const controls = () => [
+			...within(section('Citi')).queryAllByRole('button'),
+			...within(section('Citi')).queryAllByRole('combobox'),
+			...within(section('Citi')).queryAllByRole('textbox'),
+			field(SINCE, bringInForm('Citi'))
+		];
+		expect(controls().length).toBeGreaterThan(7);
+		for (const control of controls()) expect(control).toBeDisabled();
+		expect(section('Citi')).not.toHaveTextContent('Bringing in…');
+
+		release();
+		await waitFor(() => linkTo(pathTo('Assets:Citi:Pocket money')));
+		await settle();
+		expect(field(SINCE, bringInForm('Citi'))).toBeEnabled();
+		expect(within(section('Citi')).getByRole('button', { name: 'Sync' })).toBeEnabled();
+	});
+
+	it.each([
+		{ how: 'with what came in', isEnough: true },
+		{ how: 'with the reason if nothing did', isEnough: false }
+	])(
+		'is there after coming back, and then the result: $how',
+		async ({ isEnough }) => {
+			const { connection } = await start();
+			await open('/accounts');
+			await openBanks();
+			expect(section('Citi')).toHaveTextContent(NO_HISTORY_YET);
+			expect(picker('Plaid Checking')).toBeDisabled();
+			expect(alertsIn(document.body)).toEqual([]);
+
+			if (isEnough) {
+				connection.accounts[0]!.account = backend.accounts[0]!;
+				connection.next = { ...NOTHING, added: 12 };
+			} else failForLackOfHistory(connection);
+			banks.syncByItself(connection);
+
+			const said = isEnough ? '12 new transactions' : 'Nothing was brought in.';
+			await waitFor(() => expect(section('Citi')).toHaveTextContent(said), { timeout: 5000 });
+			expect(section('Citi')).not.toHaveTextContent(NO_HISTORY_YET);
+			expect(alertsIn(document.body).map(textOf)).toEqual(isEnough ? [] : [NO_HISTORY.message]);
+			expect(picker('Plaid Savings')).toBeEnabled();
+		},
+		15_000
+	);
+
+	/** Presses "Bring in", and the request breaks off after a while, as with some proxies. */
+	async function breakOff(status: number) {
+		const { connection } = await startsWaiting();
+		backend.failNext('POST', /\/accounts$/, undefined, status);
+		await bringIn('Citi');
+		await untilSaid();
+		expect(alertsIn(document.body)).toEqual([]);
+		expect(within(section('Citi')).getByRole('button', { name: 'Bring in' })).toBeDisabled();
+		return connection;
+	}
+
+	it.each([502, 504, 524])(
+		'goes on when a proxy gives up on the answer with %i',
+		async (status) => {
+			const connection = await breakOff(status);
+			const [account] = backend.accounts;
+			connection.accounts[0]!.account = account!;
+			connection.next = { ...NOTHING, added: 12 };
+			banks.syncByItself(connection);
+
+			await waitFor(() => expect(section('Citi')).toHaveTextContent('12 new transactions'), {
+				timeout: 5000
+			});
+			await settle();
+			linkTo(pathTo(account!), section('Citi'));
+			expect(alertsIn(document.body)).toEqual([]);
+			expect(section('Citi')).not.toHaveTextContent(NO_HISTORY_YET);
+		},
+		15_000
+	);
+
+	it('says why nothing came in, also when the answer broke off', async () => {
+		const connection = await breakOff(504);
+		failForLackOfHistory(connection);
+		banks.syncByItself(connection);
+
+		await waitFor(() => expect(section('Citi')).toHaveTextContent('Nothing was brought in.'), {
+			timeout: 5000
+		});
+		await settle();
+		expect(alertsIn(document.body).map(textOf)).toEqual([NO_HISTORY.message]);
+		expect(field('Name', placeOf(picker('Plaid Checking')))).toHaveValue('Pocket money');
+	}, 15_000);
+
+	it('fails when the answer broke off and nothing runs', async () => {
+		await fillIn();
+		backend.failNext('POST', /\/accounts$/, undefined, 504);
+		await bringIn('Citi');
+
+		const said = () => alertsIn(section('Citi')).map(textOf).join();
+		await waitFor(() => expect(said()).toMatch(/reach the app/));
+		expect(field('Name', placeOf(picker('Plaid Checking')))).toHaveValue('Pocket money');
+		expect(within(section('Citi')).getByRole('button', { name: 'Bring in' })).toBeEnabled();
 	});
 
 	it('takes nobody back who has left meanwhile', async () => {

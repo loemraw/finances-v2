@@ -75,6 +75,7 @@ class Banks:
         self._links = Links(settings)
         self._sync_times = settings.sync_time_list()
         self._syncing: set[str] = set()
+        self._waiting: set[str] = set()  # those of them that wait for the bank
         self._simplefin = SimpleFin(settings.simplefin_base_url)
         self._plaid = Plaid(settings)
         self._services: Mapping[Provider, BankService] = {
@@ -304,6 +305,7 @@ class Banks:
             tags_of,
             next_sync=next_time(self._sync_times, datetime.now(UTC)),
             is_syncing=connection_id in self._syncing,
+            is_waiting=connection_id in self._waiting,
         )
 
     def _claim(self, token: str) -> str:
@@ -349,6 +351,7 @@ class Banks:
             raise
         finally:
             self._syncing.discard(connection.id)
+            self._waiting.discard(connection.id)
         return SyncOut(
             added=counts.added,
             moves=counts.moves,
@@ -461,6 +464,7 @@ class Banks:
                 if account.problem or (key in so_far and account.day == str(so_far[key].synced))
             },
             count_request=lambda needed: connection.count_request(needed=needed),
+            note_waiting=lambda: self._waiting.add(connection.id),
         )
         return self._services[connection.kept.provider].fetch(connection.access(), asked)
 

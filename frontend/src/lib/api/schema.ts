@@ -742,6 +742,8 @@ export interface components {
             synced: string | null;
             /** Syncing */
             syncing: boolean;
+            /** Waiting For History */
+            waiting_for_history: boolean;
         };
         /** ConnectionsOut */
         ConnectionsOut: {

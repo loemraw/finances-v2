@@ -7,7 +7,14 @@
 	import type { Account } from '../accounts/data';
 	import { AccountChoice } from './account-choice.svelte';
 	import BankBalance from './BankBalance.svelte';
-	import { canBeHere, nameAtBank, tellApart, type BankAccount, type Connection } from './data';
+	import {
+		canBeHere,
+		nameAtBank,
+		problemAt,
+		tellApart,
+		type BankAccount,
+		type Connection
+	} from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 
 	interface Props {
@@ -47,6 +54,13 @@
 		});
 	});
 
+	$effect(() => {
+		// The answer may have failed to arrive, and what came of it shows after all.
+		if (connection.last_sync?.at) {
+			error = null;
+		}
+	});
+
 	const id = $props.id();
 	const rows = $derived(
 		choices.map((choice) => ({
@@ -58,9 +72,7 @@
 	const names = $derived(tellApart(rows));
 	const freeNames = $derived(tellApart(free));
 	const chosen = $derived(choices.filter((choice) => choice.way !== ''));
-	const doing = $derived(
-		connection.provider === 'plaid' ? 'Waiting for your bank to send its history…' : 'Bringing in…'
-	);
+	const isWaiting = $derived(connection.waiting_for_history);
 
 	async function bring(event: SubmitEvent) {
 		event.preventDefault();
@@ -91,13 +103,14 @@
 </script>
 
 <form class="ui-panel" aria-labelledby="{id}-title" novalidate onsubmit={bring} bind:this={form}>
-	<div class="ui-form">
+	<fieldset class="ui-form" disabled={bringing || isWaiting}>
 		<h3 id="{id}-title" class="ui-panel__title">Accounts to bring in</h3>
 		<ul class="ui-rows">
 			{#each rows as row (row.choice.at.id)}
 				{@const { choice } = row}
 				{@const { at, draft } = choice}
 				{@const name = names.get(row) ?? row.name}
+				{@const problem = problemAt(at, connection)}
 				<li class="ui-rows__item">
 					<div class="ui-stack" role="group" aria-label={name}>
 						<div class="ui-rows__line">
@@ -111,14 +124,13 @@
 										{ value: 'new', label: 'Add it' },
 										{ value: 'here', label: "It's already here" }
 									]}
-									disabled={bringing}
 									bind:value={choice.way}
 								/>
 							{/if}
 							<BankBalance {at} />
 						</div>
-						{#if at.problem}
-							<ProblemNotice problem={at.problem} />
+						{#if problem}
+							<ProblemNotice {problem} />
 						{/if}
 						{#if choice.way === 'new'}
 							<AccountFields {draft} />
@@ -168,8 +180,10 @@
 				<Button type="submit" variant="primary" disabled={busy || bringing || chosen.length === 0}>
 					Bring in
 				</Button>
-				<span class="ui-form__saving" aria-live="polite">{bringing ? doing : ''}</span>
+				<span class="ui-form__saving" aria-live="polite">
+					{bringing && !isWaiting ? 'Bringing in…' : ''}
+				</span>
 			</div>
 		{/if}
-	</div>
+	</fieldset>
 </form>

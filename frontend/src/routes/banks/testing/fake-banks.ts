@@ -59,6 +59,7 @@ export interface Connection {
 	synced: string | null;
 	next_sync: string | null;
 	syncing: boolean;
+	waiting_for_history: boolean;
 	last_sync: LastSync | null;
 	problem: Problem | null;
 	accounts: BankAccount[];
@@ -110,6 +111,8 @@ export interface StoredConnection {
 	accounts: StoredBankAccount[];
 	/** A sync is running that nobody started on the page. */
 	isSyncing?: boolean;
+	/** It waits until the bank has sent its history. */
+	isWaiting?: boolean;
 	lastSync?: LastSync;
 	/** What its next sync finds, if that's something else than in `FakeBanks`. */
 	next?: Found | undefined;
@@ -371,7 +374,6 @@ export class FakeBanks {
 	/** Does what a sync does that comes by itself. The page isn't told. */
 	syncByItself(connection: StoredConnection): void {
 		this.found(connection);
-		connection.isSyncing = false;
 	}
 
 	private sync(id: string, body: Body): Answer {
@@ -390,6 +392,7 @@ export class FakeBanks {
 	/** Does what the next sync finds, and answers with it. */
 	private found(connection: StoredConnection, isFirst = false): Answer {
 		const { change, ended, ...counts } = connection.next ?? this.next;
+		Object.assign(connection, { isSyncing: false, isWaiting: false });
 		if (connection.next) connection.next = undefined;
 		else this.next = { added: 0, moves: 0, balances: 0 };
 		if (ended) connection.problem = ended;
@@ -525,6 +528,7 @@ export class FakeBanks {
 		return {
 			...{ id, provider, name: this.nameOf(connection), synced, problem: full(problem) },
 			...{ next_sync: this.nextSync, syncing: connection.isSyncing ?? false },
+			waiting_for_history: connection.isWaiting ?? false,
 			last_sync: connection.lastSync ?? null,
 			accounts: accounts.map((account) => ({
 				...{ id: account.id, name: account.name, bank: account.bank },

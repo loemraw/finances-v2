@@ -38,6 +38,8 @@ class Asked:
     unlikely: Collection[str]
     # Counts a request before it's made, and raises unless that many are allowed.
     count_request: Callable[[int], None]
+    # Called when it waits until the bank has sent more.
+    note_waiting: Callable[[], None]
 
     def is_behind(self, key: str, day: date) -> bool:
         """Whether an account that the bank last spoke of on this day can't have anything new."""

@@ -2,16 +2,17 @@
 	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 	import { formatTime, formatWhen } from '$lib/format';
-	import { accountAddress, searchAddress } from '$lib/navigation';
+	import { accountAddress } from '$lib/navigation';
 	import { Button, Notice, SavingNote, SelectField } from '$lib/ui';
 	import type { Account } from '../accounts/data';
-	import { TO_REVIEW } from '../transactions/data';
 	import BankBalance from './BankBalance.svelte';
 	import BringInForm from './BringInForm.svelte';
 	import {
+		afterSync,
 		describeBringingIn,
 		nameAtBank,
 		owedAnswer,
+		problemAt,
 		tellApart,
 		type BankAccount,
 		type Connection,
@@ -19,6 +20,7 @@
 		type Said
 	} from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
+	import SaidText from './SaidText.svelte';
 	import TokenForm from './TokenForm.svelte';
 
 	interface Props {
@@ -30,8 +32,10 @@
 		/** What the last thing that was done here led to. */
 		result: Result | null;
 		isSyncing: boolean;
+		/** Whether it's the only one. Otherwise it's more likely that all are to be synced. */
+		isOnly: boolean;
 		/** The way to Plaid's page for this connection, while it's open. */
-		plaidForm: Snippet<[string]> | null;
+		plaidForm: Snippet<[title: string, about: string | null]> | null;
 		/** Whether something is running here, so that nothing else can start. */
 		busy: boolean;
 		/** The page may show what was there before the last change. */
@@ -50,6 +54,7 @@
 		banks,
 		result,
 		isSyncing,
+		isOnly,
 		plaidForm,
 		busy = $bindable(),
 		isStale,
@@ -120,10 +125,9 @@
 	function bring(body: Schemas['BankAccountsIn']): Promise<void> {
 		const before = connection;
 		return run(async () => {
-			const synced = await unwrap(
-				api.POST('/api/connections/{connection_id}/accounts', { params: path, body })
-			);
-			await ondone(describeBringingIn(before, synced, body), synced.connection);
+			const answer = api.POST('/api/connections/{connection_id}/accounts', { params: path, body });
+			const now = await afterSync(before, unwrap(answer));
+			await ondone(describeBringingIn(before, now), now);
 		});
 	}
 
@@ -208,7 +212,9 @@
 </script>
 
 <section
+	id={connection.id}
 	class="ui-section"
+	tabindex="-1"
 	aria-labelledby="{id}-name"
 	data-connection={connection.id}
 	bind:this={section}
@@ -226,7 +232,7 @@
 		</div>
 		<div class="ui-form__actions">
 			<Button
-				variant={needsPerson ? 'secondary' : 'primary'}
+				variant={isOnly && !needsPerson ? 'primary' : 'secondary'}
 				disabled={busy || isStale}
 				onclick={sync}
 			>
@@ -257,25 +263,27 @@
 		</div>
 	</div>
 
-	{#if connection.problem}
+	{#if connection.waiting_for_history}
+		<Notice tone="status">
+			Waiting for your bank to send its history. This can take a few minutes.
+		</Notice>
+	{:else if connection.problem}
 		<ProblemNotice problem={connection.problem} />
 	{/if}
 	{#if error ?? result?.failed}
 		<Notice tone="error">{error ?? result?.text}</Notice>
 	{:else if result && !isStale}
 		<div tabindex="-1" data-result>
-			<Notice tone="status">
-				{#if result.fresh}
-					<a class="ui-inline-link" href={searchAddress(TO_REVIEW)}>{result.fresh}</a
-					>{result.text.slice(result.fresh.length)}
-				{:else}
-					{result.text}
-				{/if}
-			</Notice>
+			<Notice tone="status"><SaidText said={result} /></Notice>
 		</div>
 	{/if}
 
-	{@render plaidForm?.(atPlaid)}
+	{@render plaidForm?.(
+		atPlaid,
+		connection.problem?.needs_login
+			? null
+			: 'Share another account with this app, or stop sharing one.'
+	)}
 	{#if open === 'token'}
 		<TokenForm
 			title="Use a new token"
@@ -315,6 +323,7 @@
 			{#each here as shown (shown.at.id)}
 				{@const { at, account } = shown}
 				{@const answer = owedAnswer(at)}
+				{@const problem = problemAt(at, connection)}
 				{@const saying = said?.id === at.id && said.state === 'saving' ? said.owed : null}
 				<li class="ui-rows__item">
 					<div class="ui-rows__line">
@@ -323,8 +332,8 @@
 						</a>
 						<BankBalance {at} {account} />
 					</div>
-					{#if at.problem}
-						<ProblemNotice problem={at.problem} />
+					{#if problem}
+						<ProblemNotice {problem} />
 					{/if}
 					{#if answer !== null || saying !== null}
 						<div class="ui-form">

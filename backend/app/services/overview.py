@@ -424,7 +424,10 @@ class _Reports:
             )
         days = [self.last_moved.get((identity.id, holding.asset)) for holding in holdings]
         days += [holding.price_date for holding in filter(_is_real, holdings)]
+        updated = max(filter(None, days), default=None)
         said = self._bank_says.get(identity.id)
+        if said and said.is_listed and said.balance is not None:
+            updated = said.day
         return AccountOut(
             id=identity.id,
             name=identity.name,
@@ -434,7 +437,7 @@ class _Reports:
             everyday=identity.is_everyday,
             budget_under=shown_under(identity, self._categories),
             closed=identity.closed,
-            updated=max(filter(None, days), default=None),
+            updated=updated,
             total=self.total(holdings),
             holdings=holdings,
             bank_says=self._bank_balance(identity),

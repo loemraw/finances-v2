@@ -6,6 +6,7 @@ import {
 	choose,
 	field,
 	findAlert,
+	hrefOf,
 	open,
 	optionsOf,
 	pathTo,
@@ -196,6 +197,7 @@ describe('choosing accounts at the bank', () => {
 		await openBanks();
 		await goToPlaid(CHOOSE, section(CHASE));
 		expect(backend.sent[0]!.body).toEqual({ connection: connection.id });
+		expect(section(CHASE)).toHaveTextContent('Share another account with this app, or stop');
 		// The card isn't shared any more either, and is just gone.
 		Object.assign(checking, { isGone: true, problem: NOT_LISTED });
 		const { ira } = atPlaid();
@@ -294,7 +296,49 @@ describe('"Sync all"', () => {
 		expect(alertsAt(TWO_BANKS)).toContain("SimpleFIN didn't answer.");
 		expect(alertsIn(document.body)).toHaveLength(1);
 		expect(backend.sent).toHaveLength(3);
+		// SimpleFIN's connection has two banks, and both couldn't be synced.
+		expect(statusText()).toContain(
+			`2 of 4 banks synced. 3 new transactions. ${TWO_BANKS} needs a look.`
+		);
+		const link = (name: string) => screen.getAllByRole('link', { name })[0]!;
+		expect(hrefOf(link('3 new transactions'))).toBe('/transactions?q=status%3A%21');
+		expect(link(`${TWO_BANKS} needs a look.`)).toHaveAttribute('href', `#${second.id}`);
+		expect(section(TWO_BANKS)).toHaveAttribute('id', second.id);
 		expect(screen.getByRole('button', { name: ALL })).toBeEnabled();
+	});
+
+	it.each([
+		{ what: 'found something', added: 4, said: '3 banks synced. 4 new transactions.' },
+		{ what: 'found nothing', added: 0, said: '3 banks synced. No new transactions.' }
+	])('sums it up when it $what', async ({ added, said }) => {
+		const { twoBanks } = addBanks();
+		twoBanks.next = { ...NOTHING, added };
+		await openBanks();
+		await press(ALL);
+		await waitFor(() => expect(statusText()).toContain(said));
+		expect(section(TWO_BANKS)).not.toHaveTextContent(said);
+
+		await press('Sync', section(VANGUARD));
+		await settle();
+		expect(statusText()).not.toContain(said);
+	});
+
+	it('names each bank that needs someone, also one of several in a connection', async () => {
+		const { twoBanks } = addBanks();
+		addChase().connection.next = { ...NOTHING, ended: EXPIRED };
+		twoBanks.next = {
+			...NOTHING,
+			change: ({ accounts }) => {
+				accounts.find(({ bank }) => bank === 'Ally Bank')!.problem = EXPIRED;
+			}
+		};
+		await openBanks();
+		await press(ALL);
+		await waitFor(() =>
+			expect(statusText()).toContain(
+				'2 of 4 banks synced. Ally Bank needs you to log in again. Chase needs you to log in again.'
+			)
+		);
 	});
 
 	it('keeps what was chosen for accounts that are left out', async () => {

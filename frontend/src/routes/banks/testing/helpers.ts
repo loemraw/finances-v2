@@ -242,7 +242,8 @@ export function expectNowhere(token: string): void {
 export const CHASE = 'Chase';
 export const CONTINUE = 'Continue at Plaid';
 export const WAITING = 'Waiting for you to finish at Plaid…';
-export const NO_HISTORY_YET = 'Waiting for your bank to send its history…';
+export const NO_HISTORY_YET =
+	'Waiting for your bank to send its history. This can take a few minutes.';
 
 /** What Chase shares through Plaid, which says what each account is. */
 export function atPlaid() {

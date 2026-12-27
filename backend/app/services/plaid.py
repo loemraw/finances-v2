@@ -255,16 +255,25 @@ class Plaid:
         name = asked.name
         until = monotonic() + (self._most_seconds if asked.new else 0)
 
+        def wait() -> bool:
+            """Wait a little for the bank. False if it's too late for that."""
+            left = until - monotonic()
+            if left <= 0:
+                return False
+            asked.note_waiting()
+            sleep(min(left, _PAUSE))
+            return True
+
         def ask(path: str, **options: object) -> Json:
             while True:
                 try:
                     return self._ask(path, {"access_token": access, **options})
                 except PlaidError as exc:
-                    if exc.code != _NOT_READY or not _wait(until):
+                    if exc.code != _NOT_READY or not wait():
                         raise
 
         try:
-            has_history = bool(asked.starts) and self._has_all_history(ask, until)
+            has_history = bool(asked.starts) and self._has_all_history(ask, wait)
             about = ask("/item/get")
             item = about.get("item")
             if isinstance(item, dict):
@@ -292,7 +301,7 @@ class Plaid:
             for key, account in accounts.items()
             if key in asked.starts and account.kind is Kind.INVESTMENTS and account.problem is None
         }
-        problem = None
+        problem = _NO_HISTORY_YET if is_waiting else None
         if investments:
             try:
                 add_holdings(investments, ask("/investments/holdings/get"))
@@ -305,7 +314,7 @@ class Plaid:
                 reason = no_consent if exc.code in _NO_CONSENT else _problem(exc, name)
                 if reason is None:
                     raise _failure(exc) from None
-                problem = reason if reason.needs_login else None
+                problem = reason if reason.needs_login else problem
                 for account in investments.values():
                     account.problem = reason
             for account in investments.values():
@@ -322,7 +331,7 @@ class Plaid:
             is_incomplete=False,
         )
 
-    def _has_all_history(self, ask: Callable[..., Json], until: float) -> bool:
+    def _has_all_history(self, ask: Callable[..., Json], wait: Callable[[], bool]) -> bool:
         """`/transactions/get` doesn't say when it has only a part. Only this one does."""
         while True:
             try:
@@ -333,7 +342,7 @@ class Plaid:
                 raise
             if text(answer, "transactions_update_status") == _COMPLETE:
                 return True
-            if not _wait(until):
+            if not wait():
                 return False
 
     def _transactions(self, ask: Callable[..., Json], since: date) -> tuple[Json, list[Json]]:
@@ -413,15 +422,6 @@ def _connected(session: Json) -> Iterator[Connected]:
         name = one_line(text(bank, "name")) if isinstance(bank, dict) else ""
         if token := text(result, "public_token"):
             yield Connected(public_token=token, bank=name or "Your bank")
-
-
-def _wait(until: float) -> bool:
-    """Wait a little, but not past `until`. False if it's that late already."""
-    left = until - monotonic()
-    if left <= 0:
-        return False
-    sleep(min(left, _PAUSE))
-    return True
 
 
 def _problem(exc: PlaidError, bank: str) -> Problem | None:
