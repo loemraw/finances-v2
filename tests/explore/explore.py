@@ -83,7 +83,16 @@ async def step_simplefin(session, arguments: list[str]) -> None:
 
 
 async def step_plaid(session, arguments: list[str]) -> None:
-    await _step_provider("plaid", "PLAID_FAKE_URL", "http://127.0.0.1:9192", session, arguments)
+    base = os.environ.get("PLAID_FAKE_URL", "http://127.0.0.1:9192").rstrip("/")
+    match arguments:
+        case ["reset"]:
+            _post_fake(f"{base}/_control/reset", {})
+        case ["fail", code]:
+            _post_fake(f"{base}/_control/fail", {"code": code})
+        case ["connect" | "give_up" | "finish" as does]:
+            _post_fake(f"{base}/_control/person", {"does": does})
+        case _:
+            raise StepFailed("Usage: plaid connect | give_up | finish | fail CODE | reset")
 
 
 CUSTOM_STEPS: dict = {

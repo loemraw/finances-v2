@@ -7,15 +7,14 @@
 	import type { Account } from '../accounts/data';
 	import { AccountChoice } from './account-choice.svelte';
 	import BankBalance from './BankBalance.svelte';
-	import { canBeHere, tellApart, type BankAccount } from './data';
+	import { canBeHere, nameAtBank, tellApart, type BankAccount, type Connection } from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 
 	interface Props {
 		/** The accounts at the bank that are left out. */
 		left: BankAccount[];
-		/** All accounts at the bank, also those that are here. */
-		listed: BankAccount[];
-		/** The accounts in the books that no bank keeps. */
+		connection: Connection;
+		/** The accounts in the books that no bank lists. */
 		free: Account[];
 		banks: string[];
 		busy: boolean;
@@ -23,12 +22,11 @@
 		onbring: (body: Schemas['BankAccountsIn']) => Promise<void>;
 	}
 
-	let { left, listed, free, banks, busy, onbring }: Props = $props();
+	let { left, connection, free, banks, busy, onbring }: Props = $props();
 
 	const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
 
-	// The page makes a new form when other accounts are left out.
-	const choices = untrack(() => left.map((account) => new AccountChoice(account, banks, listed)));
+	let choices = $state.raw<AccountChoice[]>([]);
 	let since = $state(dayOf(new Date(Date.now() - NINETY_DAYS)));
 	let sinceError = $state<string | undefined>();
 	let error = $state<string | null>(null);
@@ -37,21 +35,32 @@
 	let isGone = false;
 
 	$effect.pre(() => {
-		for (const at of left) {
-			const choice = choices.find((choice) => choice.at.id === at.id);
-			if (choice) {
-				choice.at = at;
-				if (!canBeHere(at)) {
-					choice.way = ''; // it has no picker any more
-				}
+		const before = untrack(() => new Map(choices.map((choice) => [choice.at.id, choice])));
+		// What was filled in stays, also when others have come in.
+		choices = left.map((at) => {
+			const choice = before.get(at.id) ?? new AccountChoice(at, banks, connection);
+			choice.at = at;
+			if (!canBeHere(at)) {
+				choice.way = ''; // it has no picker any more
 			}
-		}
+			return choice;
+		});
 	});
 
 	const id = $props.id();
-	const names = $derived(tellApart(choices.map(({ at }) => at)));
+	const rows = $derived(
+		choices.map((choice) => ({
+			choice,
+			name: nameAtBank(choice.at, connection.accounts),
+			bank: choice.at.bank
+		}))
+	);
+	const names = $derived(tellApart(rows));
 	const freeNames = $derived(tellApart(free));
 	const chosen = $derived(choices.filter((choice) => choice.way !== ''));
+	const doing = $derived(
+		connection.provider === 'plaid' ? 'Waiting for your bank to send its history…' : 'Bringing in…'
+	);
 
 	async function bring(event: SubmitEvent) {
 		event.preventDefault();
@@ -85,9 +94,10 @@
 	<div class="ui-form">
 		<h3 id="{id}-title" class="ui-panel__title">Accounts to bring in</h3>
 		<ul class="ui-rows">
-			{#each choices as choice (choice.at.id)}
+			{#each rows as row (row.choice.at.id)}
+				{@const { choice } = row}
 				{@const { at, draft } = choice}
-				{@const name = names.get(at) ?? at.name}
+				{@const name = names.get(row) ?? row.name}
 				<li class="ui-rows__item">
 					<div class="ui-stack" role="group" aria-label={name}>
 						<div class="ui-rows__line">
@@ -158,7 +168,7 @@
 				<Button type="submit" variant="primary" disabled={busy || bringing || chosen.length === 0}>
 					Bring in
 				</Button>
-				<span class="ui-form__saving" aria-live="polite">{bringing ? 'Bringing in…' : ''}</span>
+				<span class="ui-form__saving" aria-live="polite">{bringing ? doing : ''}</span>
 			</div>
 		{/if}
 	</div>

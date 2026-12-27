@@ -24,13 +24,16 @@ export class AccountDraft {
 	/** The banks to choose from. Without any, the bank is only typed. */
 	readonly banks: string[];
 	readonly account: Account | undefined;
+	/** A bank can say something other than four digits, which is fine to keep. */
+	bankLast4: string | null;
 
 	constructor(banks: string[], account?: Account) {
 		this.banks = banks;
 		this.account = account;
 		this.name = account?.name ?? '';
 		this.bank = banks.length === 0 ? NEW_BANK : (account?.bank ?? NO_BANK);
-		this.last4 = account?.last4 ?? '';
+		this.bankLast4 = account?.last4 ?? null;
+		this.last4 = this.bankLast4 ?? '';
 		this.isEveryday = account?.everyday ?? false;
 		this.budgetUnder = account?.budget_under ?? OWN_LINE;
 	}
@@ -43,9 +46,8 @@ export class AccountDraft {
 				this.banks.length > 0 && this.bank === NEW_BANK && !this.newBank.trim()
 					? "Enter the bank's name"
 					: undefined,
-			// A bank can supply something other than four digits, which is fine to keep.
 			last4:
-				!last4 || last4 === this.account?.last4 || /^\d{4}$/.test(last4)
+				!last4 || last4 === this.bankLast4 || /^\d{4}$/.test(last4)
 					? undefined
 					: 'Enter only the last 4 digits',
 			kind: this.account || this.kind ? undefined : 'Choose what it is'

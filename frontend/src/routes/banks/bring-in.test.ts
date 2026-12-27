@@ -349,7 +349,7 @@ describe('"Add it"', () => {
 		picker('Joint', section(TWO_BANKS));
 	});
 
-	it('shows a problem of its first sync at the account, which is in all the same', async () => {
+	it('stays out when its first sync has a problem, and says why', async () => {
 		addBanks();
 		await openBanks();
 		await addAs('Joint', 'Savings');
@@ -360,11 +360,14 @@ describe('"Add it"', () => {
 		};
 		await bringIn();
 
-		await waitFor(() => linkTo(pathTo('Assets:Ally Bank:Joint')));
+		await waitFor(() => expect(alertsIn(document.body)).toHaveLength(1));
 		await settle();
-		const place = placeOf(linkTo(pathTo('Assets:Ally Bank:Joint')));
-		expect(alertsIn(place).map(textOf).join()).toContain(problem.message);
-		expect(alertsIn(document.body)).toHaveLength(1);
+		expect(
+			alertsIn(placeOf(picker('Joint')))
+				.map(textOf)
+				.join()
+		).toContain(problem.message);
+		expect(backend.accounts.map(({ name }) => name)).not.toContain('Joint');
 	});
 });
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 	import { formatRecentMoment } from '$lib/format';
 	import { accountAddress } from '$lib/navigation';
@@ -7,23 +7,36 @@
 	import type { Account } from '../accounts/data';
 	import BankBalance from './BankBalance.svelte';
 	import BringInForm from './BringInForm.svelte';
-	import { describeSync, owedAnswer, tellApart, type BankAccount, type Connection } from './data';
+	import {
+		describeBringingIn,
+		nameAtBank,
+		owedAnswer,
+		tellApart,
+		type BankAccount,
+		type Connection,
+		type Result
+	} from './data';
 	import ProblemNotice from './ProblemNotice.svelte';
 	import TokenForm from './TokenForm.svelte';
 
 	interface Props {
 		connection: Connection;
 		accounts: Account[];
-		/** The accounts in the books that no bank keeps. */
+		/** The accounts in the books that no bank lists. */
 		free: Account[];
 		banks: string[];
 		/** What the last thing that was done here led to. */
-		result: string | null;
-		/** Whether anything on the page is running, so that nothing else can start. */
+		result: Result | null;
+		isSyncing: boolean;
+		/** The way to Plaid's page for this connection, while it's open. */
+		plaidForm: Snippet<[string]> | null;
+		/** Whether something is running here, so that nothing else can start. */
 		busy: boolean;
 		/** The page may show what was there before the last change. */
 		isStale: boolean;
 		onstart: () => void;
+		onsync: () => void;
+		onplaid: (isOpen: boolean) => void;
 		/** Something was done, with what to say about it and what the connection is like now. */
 		ondone: (text: string | null, connection: Connection | null) => Promise<void>;
 	}
@@ -34,14 +47,17 @@
 		free,
 		banks,
 		result,
+		isSyncing,
+		plaidForm,
 		busy = $bindable(),
 		isStale,
 		onstart,
+		onsync,
+		onplaid,
 		ondone
 	}: Props = $props();
 
 	let open = $state<'token' | 'disconnect' | null>(null);
-	let running = $state<'sync' | 'disconnect' | null>(null);
 	let error = $state<string | null>(null);
 	/** The answer to what's owed that was given last, and what came of it. */
 	let said = $state.raw<{ id: string; owed: string; state: 'saving' | 'saved' | null } | null>(
@@ -57,11 +73,16 @@
 			.filter((at) => at.account !== null)
 			.map((at) => {
 				const account = accounts.find((known) => known.id === at.account);
-				return { at, account, name: account?.name ?? at.name, bank: account?.bank ?? at.bank };
+				const name = account?.name ?? nameAtBank(at, connection.accounts);
+				return { at, account, name, bank: account?.bank ?? at.bank };
 			})
 	);
 	const names = $derived(tellApart(here));
 	const left = $derived(connection.accounts.filter((at) => at.account === null));
+	const isPlaid = $derived(connection.provider === 'plaid');
+	const atPlaid = $derived(
+		connection.problem?.needs_login ? 'Log in again' : 'Choose accounts at the bank'
+	);
 
 	async function focusOn(selector: string) {
 		await tick();
@@ -81,33 +102,21 @@
 		}
 	}
 
-	async function finishSync(synced: Schemas['SyncOut']) {
-		// If SimpleFIN doesn't let the app in any more, the connection says why.
-		const worked = synced.connection.synced !== connection.synced;
-		await ondone(worked ? describeSync(synced) : null, synced.connection);
-	}
-
 	const path = $derived({ path: { connection_id: connection.id } });
 
-	async function sync() {
-		running = 'sync';
-		try {
-			await run(async () => {
-				await finishSync(
-					await unwrap(api.POST('/api/connections/{connection_id}/sync', { params: path }))
-				);
-			});
-		} catch (err) {
-			error = reasonFor(err);
-		}
-		running = null;
+	function sync() {
+		said = said?.state === 'saved' ? null : said;
+		error = null;
+		onsync();
 	}
 
 	function bring(body: Schemas['BankAccountsIn']): Promise<void> {
+		const before = connection;
 		return run(async () => {
-			await finishSync(
-				await unwrap(api.POST('/api/connections/{connection_id}/accounts', { params: path, body }))
+			const synced = await unwrap(
+				api.POST('/api/connections/{connection_id}/accounts', { params: path, body })
 			);
+			await ondone(describeBringingIn(before, synced, body), synced.connection);
 		});
 	}
 
@@ -125,18 +134,19 @@
 	}
 
 	async function disconnect() {
-		running = 'disconnect';
 		try {
 			await run(async () => {
-				await unwrap(api.DELETE('/api/connections/{connection_id}', { params: path }));
-				await ondone(`Disconnected ${connection.name}.`, null);
+				const answer = await unwrap(
+					api.DELETE('/api/connections/{connection_id}', { params: path })
+				);
+				const note = answer?.note ? ` ${answer.note}` : '';
+				await ondone(`Disconnected ${connection.name}.${note}`, null);
 			});
 		} catch (err) {
 			if (!isGone) {
 				error = reasonFor(err);
 			}
 		}
-		running = null;
 	}
 
 	async function sayOwed(at: BankAccount, owed: string) {
@@ -165,10 +175,18 @@
 	function start(what: 'token' | 'disconnect') {
 		error = null;
 		onstart();
+		onplaid(false);
 		open = what;
 		if (what === 'disconnect') {
 			void focusOn('[data-confirm]');
 		}
+	}
+
+	function goToPlaid() {
+		error = null;
+		onstart();
+		open = null;
+		onplaid(true);
 	}
 
 	function close() {
@@ -182,7 +200,12 @@
 	});
 </script>
 
-<section class="ui-section" aria-labelledby="{id}-name" bind:this={section}>
+<section
+	class="ui-section"
+	aria-labelledby="{id}-name"
+	data-connection={connection.id}
+	bind:this={section}
+>
 	<div class="ui-section__header">
 		<div>
 			<h2 id="{id}-name" class="ui-section__title">{connection.name}</h2>
@@ -192,14 +215,23 @@
 		</div>
 		<div class="ui-form__actions">
 			<Button variant="primary" disabled={busy || isStale} onclick={sync}>
-				{running === 'sync' ? 'Syncing…' : 'Sync'}
+				{isSyncing ? 'Syncing…' : 'Sync'}
 			</Button>
-			<Button
-				data-token
-				aria-expanded={open === 'token' ? 'true' : undefined}
-				disabled={busy || isStale}
-				onclick={() => start('token')}>Use a new token</Button
-			>
+			{#if isPlaid}
+				<Button
+					data-plaid
+					aria-expanded={plaidForm ? 'true' : undefined}
+					disabled={busy || isStale}
+					onclick={goToPlaid}>{atPlaid}</Button
+				>
+			{:else}
+				<Button
+					data-token
+					aria-expanded={open === 'token' ? 'true' : undefined}
+					disabled={busy || isStale}
+					onclick={() => start('token')}>Use a new token</Button
+				>
+			{/if}
 			{#if open !== 'disconnect'}
 				<Button data-disconnect disabled={busy || isStale} onclick={() => start('disconnect')}
 					>Disconnect</Button
@@ -211,15 +243,15 @@
 	{#if connection.problem}
 		<ProblemNotice problem={connection.problem} />
 	{/if}
-	{#if error}
-		<Notice tone="error">{error}</Notice>
-	{/if}
-	{#if result !== null}
+	{#if error ?? result?.failed}
+		<Notice tone="error">{error ?? result?.text}</Notice>
+	{:else if result && !isStale}
 		<div tabindex="-1" data-result>
-			<Notice tone="status">{result}</Notice>
+			<Notice tone="status">{result.text}</Notice>
 		</div>
 	{/if}
 
+	{@render plaidForm?.(atPlaid)}
 	{#if open === 'token'}
 		<TokenForm
 			title="Use a new token"
@@ -238,9 +270,15 @@
 			data-confirm
 		>
 			<p id="{id}-confirm">
-				Disconnect {connection.name}? The app forgets its access. Your accounts and transactions
-				stay, and from then on you keep them by hand.
+				Disconnect {connection.name}? The app {isPlaid ? 'ends' : 'forgets'} its access. Your accounts
+				and transactions stay, and from then on you keep them by hand.
 			</p>
+			{#if isPlaid}
+				<p>
+					The connection stays used up: Plaid's trial plan allows 10 in total, also counting the
+					ones that are gone.
+				</p>
+			{/if}
 			<div class="ui-form__actions">
 				<Button disabled={busy} onclick={disconnect}>Disconnect</Button>
 				<Button disabled={busy} onclick={close}>Keep it</Button>
@@ -288,15 +326,6 @@
 		</ul>
 	{/if}
 	{#if left.length > 0}
-		{#key left.map((at) => at.id).join(' ')}
-			<BringInForm
-				{left}
-				listed={connection.accounts}
-				{free}
-				{banks}
-				busy={busy || isStale}
-				onbring={bring}
-			/>
-		{/key}
+		<BringInForm {left} {connection} {free} {banks} busy={busy || isStale} onbring={bring} />
 	{/if}
 </section>

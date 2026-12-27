@@ -236,35 +236,11 @@ def stack_env(profile: str, *, mode: str) -> dict[str, str]:
     )
     if INSTALLED_HLEDGER.is_file():
         env.setdefault("HLEDGER_BIN", str(INSTALLED_HLEDGER))
-    for env_name, path in ensure_plaid_credentials(profile).items():
-        env[env_name] = str(path.resolve())
     if mode == "spa":
         env["WEB_DIR"] = str((FRONTEND_DIR / "build").resolve())
     else:
         env.pop("WEB_DIR", None)
     return env
-
-
-PLAID_FAKE_CREDENTIALS = {
-    "PLAID_CLIENT_ID_FILE": ("plaid_client_id", "local-fake-client-id"),
-    "PLAID_SECRET_FILE": ("plaid_secret", "local-fake-secret"),
-}
-
-
-def ensure_plaid_credentials(profile: str) -> dict[str, Path]:
-    """Create fake Plaid credential files (accepted by dev/fakes/plaid.py) unless configured."""
-    pdir = profile_dir(profile)
-    paths: dict[str, Path] = {}
-    for env_name, (file_name, value) in PLAID_FAKE_CREDENTIALS.items():
-        if env_name in os.environ:
-            continue
-        path = pdir / file_name
-        if not path.is_file() or not path.read_text(encoding="utf-8").strip():
-            pdir.mkdir(parents=True, exist_ok=True)
-            path.write_text(value + "\n", encoding="utf-8")
-        os.chmod(path, 0o600)
-        paths[env_name] = path
-    return paths
 
 
 def ensure_key(profile: str) -> Path:
@@ -427,7 +403,7 @@ def start_stack(profile: str, seed_profile: str, mode: str) -> None:
 
     run_seed(profile, seed_profile, env)
 
-    # 1. Local boundary fakes (SimpleFIN + Plaid)
+    # 1. What stands in for SimpleFIN, and in front of Plaid's sandbox
     start_service(
         profile,
         "fakes",
@@ -516,7 +492,7 @@ def print_addresses(profile: str, default_mode: str) -> None:
     print(f"API health:     http://127.0.0.1:{ports['backend_port']}/api/health")
     print(f"SimpleFIN fake: http://127.0.0.1:{ports['simplefin_port']}")
     print(f"Setup tokens:   http://127.0.0.1:{ports['simplefin_port']}/simplefin/create")
-    print(f"Plaid fake:     http://127.0.0.1:{ports['plaid_port']}")
+    print(f"Plaid sandbox:  http://127.0.0.1:{ports['plaid_port']}")
     print(f"State dir:      {profile_dir(profile)}")
 
 
