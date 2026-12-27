@@ -502,7 +502,7 @@ def test_replacing_the_text(app: App, books: Folder) -> None:
     # hledger says what is wrong with it.
     head = f"{books.day(-5)} * Shop  ; id:shop\n"
     assert "Foood" in refused(old.replace(FOOD, "Expenses:Foood"))
-    assert "-9" in refused(f"{head}    {FOOD}  10 USD\n    {CARD}  -9 USD")
+    assert "1 USD" in refused(f"{head}    {FOOD}  10 USD\n    {CARD}  -9 USD")
     for text in (
         *("", "Shop", old.replace("USD", "USDX"), f"{old}\n\n{shop(-4, '1', 'x')}"),
         *("include accounts.journal", old.replace("id:shop", "id:other")),
