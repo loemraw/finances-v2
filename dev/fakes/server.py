@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI entrypoint to run local SimpleFIN and Plaid boundary fake servers."""
+"""Runs the stand-in for SimpleFIN, and the one between the app and Plaid's sandbox."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from dev.fakes import plaid, simplefin
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run local SimpleFIN & Plaid HTTP boundary fakes."
+        description="Run what stands in for SimpleFIN, and in front of Plaid's sandbox."
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--simplefin-port", type=int, default=9181)
@@ -26,9 +26,7 @@ def main() -> None:
     sfin_srv = simplefin.make_server(
         args.host, args.simplefin_port, args.state_dir / "simplefin.json"
     )
-    plaid_srv = plaid.make_server(
-        args.host, args.plaid_port, args.state_dir / "plaid.json"
-    )
+    plaid_srv = plaid.make_server(args.host, args.plaid_port)
 
     stop_event = threading.Event()
 

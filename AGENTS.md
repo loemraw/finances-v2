@@ -13,7 +13,7 @@ Operational guide for working in `finances-v2`. Work here follows the `software-
 
 ## Local isolated stack
 
-Run `just install` once in every new checkout or worktree. It also puts hledger in `.local/bin/hledger`; set `HLEDGER_BIN` to use another one. Then run the real FastAPI backend on real hledger books, Vite/SPA unified origin, and local HTTP boundary fakes for SimpleFIN and Plaid:
+Run `just install` once in every new checkout or worktree. It also puts hledger in `.local/bin/hledger`; set `HLEDGER_BIN` to use another one. Then run the real FastAPI backend on real hledger books, Vite/SPA unified origin, a stand-in for SimpleFIN, and one that passes everything on to Plaid's sandbox:
 
 ```sh
 just up                          # Start dev stack and print its addresses
@@ -24,6 +24,8 @@ just seed                        # Make books if there are none yet
 just status                      # Check running services and print their addresses
 just logs                        # Tail recent service logs
 ```
+
+Plaid needs keys, also locally: put those of its sandbox in two files, and name them in `PLAID_CLIENT_ID_FILE` and `PLAID_SECRET_FILE` before `just up`. Without them everything but Plaid works.
 
 Every checkout runs its own stack and explorer, so worktrees can run side by side:
 - **Main checkout:** fixed ports, dev (`5180/8180/9181/9182`) and explore (`8190/9191/9192`). `up` fails if one is taken. A separate clone counts as a main checkout.
@@ -50,6 +52,7 @@ just check
 Targeted runs:
 - `just test-unit` — frontend Vitest + backend `pytest tests/unit`
 - `just test-acceptance` — builds SPA and runs `pytest tests/acceptance`
+- `just test-plaid` — runs `tests/plaid` against Plaid's sandbox. It needs the keys and a network, so it isn't part of `just check`
 - `just gen-client` — regenerate `frontend/src/lib/api/schema.ts` whenever backend routes/schemas change (`just check` fails on contract drift)
 
 Checking one part:
@@ -70,7 +73,8 @@ Drive the live built app in a deterministic Playwright Chromium container agains
 ```sh
 just explore start --device desktop         # or --device phone, --seed-profile empty
 just explore do click link "By asset"
-just explore do simplefin fail 401          # or plaid fail 401 / reset
+just explore do simplefin fail 401          # or reset
+just explore do plaid connect               # or give_up / finish / fail ITEM_LOGIN_REQUIRED / reset
 just explore do audit                       # layout, overflow, touch-target, naming, and contrast audit
 just explore coverage                       # V8 JavaScript coverage report
 just explore stop                           # stop container and tear down explore stack
@@ -95,18 +99,24 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
 - **Transactions (`app/services/transactions.py`, `transaction_edits.py`):** `!` before the payee means to review, `*` reviewed, and what's after a `|` is the note. Lists come from `print -O csv`, which is ten times as fast as JSON and exact. Change a category or a mark with `draft.set_account` and `draft.set_mark`, which leave every other character alone. Never ask about one transaction by `tag:^id$` alone: that also finds postings of others with the same `id:`. A save sends the text that someone saw as `expected`, never one that's loaded for it, and "Mark all" sends the list's `to_review_version`.
 - **What the app keeps in `budget.journal`:** A target is a rule for one account or category: `~ monthly from 2026-12`, with `to 2027-03` if it ends, and one posting such as `(Expenses:Food)  600.00 USD`. The tag `only-this-month:` on the rule marks a month that was set by itself. `app/books/rules.py` reads and changes only rules of this form. Any other rule still counts, and nothing in the app changes it. Comments on a rule stay when its target or its first month changes.
 - **Budget figures (`app/services/budget.py`)** come from two kinds of questions to hledger. What happened is asked without `-M`, because that would stretch the current month to its end and count later transactions. The targets are asked for whole months, because half a month would cut a `~ weekly` one short. Both name the everyday accounts with `acct:`, because `tag:everyday` also finds transactions that someone tagged that way. In, out and unexplained add up the other side of the everyday accounts, which equals their own change only if each transaction balances within the month. `not_shown` is the rest, asked for with `--pivot id`.
-- **Bank sync:** `bank_sync.py` is what the routes call, `simplefin.py` holds everything special about SimpleFIN, and `bank_books.py` brings what a bank says into the books without knowing which service it came through. `bank_moves.py` takes a move apart that a sync recognized.
-  - **`bank.journal`** has a comment line of JSON for each transaction that a bank sent, and for how far each account is. It's what keeps anything from coming in twice, and it's part of the books, so that undoing a sync undoes it too. Its format is described in `bank_journal.py`.
-  - **The tags `synced:` and `owed:`** on an `account` line say which account at the bank it is, and whether the bank gives debt as a positive number. Without `owed:`, nobody has said so yet, and the first positive balance asks. `unopened:yes` says that its opening balance is still to come, with the first sync that works.
-  - **The access to a bank is a password.** It's only in `CONNECTIONS_DIR`, encrypted with the key in `FERNET_KEY_FILE`, and never in the books, an answer, a log or an error. So `simplefin.py` passes no error from below on, and turns the HTTP library's log off.
+- **Bank sync:** `bank_sync.py` is what the routes call. `bank_service.py` says what it needs from a service that reaches banks, and `simplefin.py` and `plaid.py` are the two, with everything special about each (`plaid_answers.py` reads what Plaid says). `bank_books.py` brings what a bank says into the books without knowing which service it came through. `bank_moves.py` takes a move apart that a sync recognized.
+  - **`bank.journal`** has a comment line of JSON for each transaction that a bank sent, and for how far each account is. It's what keeps anything from coming in twice, and it's part of the books, so that undoing a sync undoes it too. Every sync that finds something renews the lines of all its accounts (`saved`), so an older one can only be undone after the newer ones. Its format is described in `bank_journal.py`.
+  - **The tags `synced:` and `owed:`** on an `account` line say which account at the bank it is, and whether the bank gives debt as a positive number. Without `owed:`, nobody has said so yet, and the first positive balance asks. Plaid always gives it the same way, so nobody is asked there.
+  - **The access to a bank is a password.** It's only in `CONNECTIONS_DIR`, encrypted with the key in `FERNET_KEY_FILE`, and never in the books, an answer, a log or an error. So `simplefin.py` and `plaid.py` pass no error from below on, and the HTTP library's log is off. The same goes for Plaid's keys and its public tokens.
   - **What a sync finds in the books stays as it is.** Its line in `bank.journal` names the entry without `written`, so that no later sync rewrites it.
+  - **An account comes in whole or not at all.** If it has a problem in its first sync, it isn't added, because its opening balance would be wrong. It stays among those left out and says why.
+  - **How far an account is** (`synced`) moves no further than the day on which the service last heard from its bank, because the rest may come weeks later.
   - **One account never stops the others.** What can't be read or brought in is that account's `problem`, and nothing of it comes in. If a sync is refused or fails, `find_refused` finds out which accounts it's about, and the rest is tried again without them.
   - **SimpleFIN turns an access off if it's asked too often.** Count every request with `Connection.count_request` before making it. A setup token works once, so whatever can fail is tried before exchanging it.
+  - **Plaid's trial plan allows 10 connections in total**, also counting the ones that are gone. So one that someone made at Plaid is never lost: each page that was opened is kept in `CONNECTIONS_DIR` until its outcome is known, and the access is stored before anything else.
+  - **Plaid first answers with part of the history, without saying so.** Only `transactions_update_status` tells when all of it is there. "Bring in" waits for that, for up to `PLAID_HISTORY_WAIT_SECONDS` (120, and 0 asks once), without holding up the books.
+  - **That's about the time of connecting, so it says nothing about an account that's shared later.** Plaid lists such an account first, then has its last 30 days, and then the rest. `last_successful_update` moves with each part, usually before the person has left Plaid's page. So the account comes in once it has a transaction from before those 30 days, or once nothing has come for `PLAID_HISTORY_QUIET_SECONDS` (600). Until then it stays out, and the others go on. `Shared` in `connections.py` keeps this for each account until its history has been there, whichever way the app found it and whatever was brought in or undone meanwhile. What Plaid still has from before an account was taken back doesn't count.
+  - **Someone is done at Plaid's page as soon as it has shown `CONNECTED`** when they log in again or choose accounts. The visit only gets a `finished_at` after the next question, which many won't answer. Its public token is for the same connection and is never exchanged.
 - **Exact amounts:** hledger's JSON reports round to 10 decimals. Read amounts from CSV reports made with `exactly(...)`, and give them out as strings. The browser never adds or multiplies money. `formatQuantity(amount, asset)` shows every quantity on the pages: a currency gets at least its usual decimals, and anything else stays as recorded.
 - **Net worth, banks, accounts and "by asset" add up the same holdings** (`app/services/overview.py`), so they can't disagree. hledger says how much an account holds and what one is worth, and the app multiplies and adds up exactly. What an account is comes from its `account` line in `accounts.journal`. Never ask hledger by tag for that, because its queries also find the tags of transactions. And never use `--pivot cur`, because it doesn't tell apart the assets of one posting.
 - **Text from people** goes into a journal line only after `checked` in `app/services/accounts.py`, and text from banks through `app/services/bank_text.py`, because a `;`, a line break or two spaces would change what the line means.
 - **Backend layering (`tests/unit/test_layering.py`):** `app/services/` owns business logic and external provider HTTP adapters (no FastAPI imports); `app/routers/` delegates to services. Services get the books from `app/books`, and only from what it exports.
-- **External boundaries:** SimpleFIN and Plaid calls use configurable base URLs (`SIMPLEFIN_BASE_URL`, `PLAID_BASE_URL`) backed locally by `dev/fakes/`. Never mock internal app logic in acceptance tests.
+- **External boundaries:** SimpleFIN and Plaid calls use configurable base URLs (`SIMPLEFIN_BASE_URL`, `PLAID_BASE_URL`). Locally, `dev/fakes/` is behind both. For SimpleFIN it makes everything up, and for Plaid it passes requests on to the sandbox and only stands for the person at Plaid's page. Never mock internal app logic in acceptance tests.
 - **Design baseline & shared UI primitives:** Visual principles and theming conventions live in `DESIGN.md`; code is the source of truth for exact tokens and `.ui-*` / `data-ui` selectors (`frontend/src/lib/design/`, with unlayered overrides in `custom.css`, and canonical UI primitives in `frontend/src/lib/ui/`). Route code must import shared primitives from `$lib/ui`, never import headless UI libraries or raw CSS directly (except `+layout.svelte`), and never use raw hex colors or inline `style=` attributes.
 - **Suppressions and skipped tests:** `tests/unit/test_layering.py` rejects lint and type suppressions and skipped or focused tests unless the same line carries `APPROVED: <reason>`. The approval is the owner's, so ask before adding one.
 

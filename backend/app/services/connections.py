@@ -2,7 +2,8 @@
 
 They live outside the books, so neither the books nor their history ever hold an access. Each
 connection has two files in CONNECTIONS_DIR: `<id>.access`, encrypted with the app's key, and
-`<id>.json` with everything else. A connection is there as soon as its access is.
+`<id>.json` with everything else. A connection is there as soon as its access is. A page at Plaid
+that someone may still be at has one, `<id>.link`, encrypted too.
 """
 
 from __future__ import annotations
@@ -13,8 +14,8 @@ import secrets
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from contextlib import contextmanager, suppress
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
@@ -23,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from ..config import Settings
 from ..crypto import SecretConfigurationError, decrypt_secret, encrypt_secret
+from ..schemas import Kind, Provider
 from .errors import (
     ConflictError,
     NotFoundError,
@@ -34,11 +36,23 @@ _ID_RE = re.compile(r"[0-9a-f]{12}")
 # SimpleFIN allows about 24 a day, and turns the access off when an app goes far over.
 MOST_REQUESTS = 20
 _A_DAY = timedelta(hours=24)
+_KEEP_LINKS = timedelta(hours=6)
 
 
 class Problem(BaseModel):
     message: str
     url: str | None = None
+    needs_login: bool = False  # which the app can ask for, at Plaid
+
+
+class Shared(BaseModel):
+    """How an account came to a connection that was there already."""
+
+    began: datetime  # it was no earlier than this
+    found: datetime  # when the app first saw it there
+    # When the bank had stopped listing it, if it was there before. What Plaid has from until then
+    # says nothing about what came since.
+    gone: date | None = None
 
 
 class KeptAccount(BaseModel):
@@ -52,18 +66,30 @@ class KeptAccount(BaseModel):
     day: str | None
     holdings: int
     problem: Problem | None = None
+    # See `BankAccount`.
+    is_signed: bool = False
+    kind: Kind | None = None
+    last4: str | None = None
     # Whether the bank's last answer had it.
     is_listed: bool = True
+    # The day it turned out that the bank doesn't have it any more.
+    gone: date | None = None
+    # Until all of its history is known to have been there. That's not the same as in the books,
+    # because someone may bring in only some of it, undo that, and bring in more.
+    shared: Shared | None = None
 
 
 class Kept(BaseModel):
     """What's known about a connection, besides its access."""
 
+    provider: Provider = "simplefin"
     name: str = "SimpleFIN"
+    item: str | None = None  # what Plaid calls the connection
     synced: datetime | None = None
     problem: Problem | None = None
     requests: list[datetime] = Field(default_factory=list)
     accounts: dict[str, KeptAccount] = Field(default_factory=dict)  # by the bank's ids
+    listed: datetime | None = None  # when the bank last said which accounts there are
 
 
 class Connection:
@@ -110,6 +136,59 @@ class Connection:
             self._kept_file.unlink(missing_ok=True)
 
 
+class OpenLink(BaseModel):
+    """A page at Plaid that was opened for connecting a bank, or for logging in again."""
+
+    id: str
+    token: str = Field(repr=False)
+    connection: str | None  # which one it's for, if it isn't for a new one
+    expires: datetime
+    given_up: int = 0  # how often that's been told
+    is_given_up: bool = False
+
+    @property
+    def is_waiting(self) -> bool:
+        return not self.is_given_up and datetime.now(UTC) < self.expires
+
+
+class Links:
+    """What's known about those pages, so that nothing is lost if the app restarts meanwhile."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._folder = settings.connections_dir
+        self._key_file = settings.fernet_key_file
+        self.in_use = Lock()  # something only happens once with what comes out
+
+    def add(self, token: str, connection_id: str | None, expires: datetime) -> None:
+        self.save(OpenLink(id=_new_id(), token=token, connection=connection_id, expires=expires))
+
+    def save(self, link: OpenLink) -> None:
+        with _explained():
+            text = encrypt_secret(link.model_dump_json(), self._key_file)
+            _write_private(self._file(link.id), text)
+
+    def remove(self, link: OpenLink) -> None:
+        with _explained():
+            self._file(link.id).unlink(missing_ok=True)
+
+    def open(self) -> list[OpenLink]:
+        """The oldest one first. What's too old to lead to anything is removed."""
+        found = []
+        with _explained():
+            for file in sorted(self._folder.glob("*.link")):
+                if time.time() - file.stat().st_mtime > _KEEP_LINKS.total_seconds():
+                    file.unlink(missing_ok=True)
+                    continue
+                # Without the right key there's nothing to do with it, and it's no reason to fail.
+                with suppress(SecretConfigurationError):
+                    text = decrypt_secret(file.read_text("ascii"), self._key_file)
+                    found.append(OpenLink.model_validate_json(text))
+        return found
+
+    def _file(self, link_id: str) -> Path:
+        return self._folder / f"{link_id}.link"
+
+
 class Connections:
     def __init__(self, settings: Settings) -> None:
         self._folder = settings.connections_dir
@@ -125,10 +204,14 @@ class Connections:
             _write_private(probe, encrypt_secret("x" * 1000, self._key_file))
             probe.unlink()
 
-    def add(self, access: str) -> str:
+    def add(self, access: str, kept: Kept) -> str:
         """Store the access to a new connection, and return the id of that."""
-        connection_id = f"{int(time.time()):08x}{secrets.token_hex(2)}"  # so they sort by age
-        Connection(self._folder, connection_id, self._key_file).store_access(access)
+        connection_id = _new_id()
+        connection = Connection(self._folder, connection_id, self._key_file)
+        # First, because the connection is there as soon as its access is.
+        connection.kept = kept
+        connection.save()
+        connection.store_access(access)
         return connection_id
 
     def ids(self) -> list[str]:
@@ -157,6 +240,10 @@ class Connections:
     def _find(self, connection_id: str) -> None:
         if connection_id not in self.ids():
             raise NotFoundError("There's no such connection.")
+
+
+def _new_id() -> str:
+    return f"{int(time.time()):08x}{secrets.token_hex(2)}"  # so they sort by age
 
 
 def _read_kept(file: Path) -> Kept:

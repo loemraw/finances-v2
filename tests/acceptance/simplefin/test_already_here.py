@@ -7,7 +7,18 @@ from typing import Any
 
 import pytest
 
-from .bank import CARD, CHECKING, EARNED, SPENT, Bank, account, midnight, moved, seen
+from .bank import (
+    CARD,
+    CHECKING,
+    EARNED,
+    SPENT,
+    Bank,
+    account,
+    in_order,
+    midnight,
+    moved,
+    seen,
+)
 
 HAND = "Expenses:Taxi"
 
@@ -254,4 +265,140 @@ def test_an_update_before_it_posts(bank: Bank, continued: bool) -> None:
     assert bank.listed() == [seen(day(0), "Shoes", "-7", CARD, SPENT)]
     assert bank.books.balance(CARD) == {"USD": Decimal(-13)}
     assert not bank.app.account(CARD)["bank_says"]["differs"]
+    assert bank.sync()["added"] == 0
+
+
+@pytest.mark.parametrize(
+    ("latest", "at_the_bank", "added"),
+    [
+        pytest.param("Cab", [(-3, "-15.00")], 1, id="another purchase"),
+        pytest.param("Cab", [(-3, "-7.00")], 0, id="the same purchase"),
+        pytest.param("Cab", [(-3, "-7.00"), (-3, "-7.00")], 1, id="two of them"),
+        pytest.param("update", [(-3, "-15.00")], 0, id="an update has that day"),
+        pytest.param("update", [(-2, "-15.00")], 1, id="the day after an update"),
+    ],
+)
+def test_the_day_of_the_latest(
+    bank: Bank, latest: str, at_the_bank: list[tuple[int, str]], added: int
+) -> None:
+    """The bank lists more on that very day than what was there."""
+    continue_after(bank, *([(-3, "-7")] if latest == "Cab" else []))
+    if latest == "update":
+        bank.app.update(CARD, asset="USD", quantity="-22.00", date=bank.day(-3))
+    before = bank.listed()
+    taxis = [
+        moved(f"t{number}", bank.day(day), amount, "Taxi")
+        for number, (day, amount) in enumerate(at_the_bank)
+    ]
+    dinner = dinner_of(bank)
+    bank.reports(account("Checking", "100"), account("Card", "-37", dinner, *taxis))
+
+    assert bring_in(bank, "Card") == added
+    assert bank.sync()["added"] == 0
+
+    came = [entry for entry in bank.listed() if entry.text == "Taxi"]
+    assert len(came) == added
+    assert [entry for entry in bank.listed() if entry.text != "Taxi"] == before
+
+
+def test_deleted_ones_stay_away_under_new_ids(bank: Bank) -> None:
+    """Although the account continues before the day of the one that was deleted."""
+    day = bank.day
+    dinner, tea = dinner_of(bank), moved("2", day(-3), "-4.00", "Tea")
+    bank.reports(account("Card", "-19.00", dinner, tea))
+    bank.start("Card")
+    entry = bank.entry("Tea")
+    bank.app.delete(entry["id"], expected=entry["text"])
+    before = bank.listed()
+    path = f"/api/connections/{bank.connection()['id']}"
+    bank.app.without_content("DELETE", path, {})
+
+    again = [dinner | {"id": "new-1"}, tea | {"id": "new-2"}]
+    pie = moved("3", day(-1), "-5.00", "Pie")
+    bank.reports(account("Card", "-24.00", *again, pie))
+    assert bring_in(bank, "Card") == 1
+    assert bank.listed() == [*before, seen(day(-1), "Pie", "-5", CARD, SPENT)]
+    assert bank.sync()["added"] == 0
+
+
+@pytest.mark.parametrize("ids", ["the same", "new"])
+def test_nothing_is_done_again_under_another_name(bank: Bank, ids: str) -> None:
+    """A sync was undone, and what it had came in through another connection."""
+    day = bank.day
+    dinner, tea = dinner_of(bank), moved("2", day(-3), "-4.00", "Tea")
+    bank.reports(account("Card", "-15.00", dinner))
+    bank.start("Card")
+    bank.reports(account("Card", "-19.00", dinner, tea))
+    assert bank.sync()["added"] == 1
+    bank.app.undo(bank.app.changes()[0]["id"])
+    undone = bank.app.changes()[0]["id"]
+    path = f"/api/connections/{bank.connection()['id']}"
+    bank.app.without_content("DELETE", path, {})
+    if ids == "new":
+        dinner, tea = dinner | {"id": "new-1"}, tea | {"id": "new-2"}
+    bank.reports(account("Card", "-19.00", dinner, tea))
+    assert bring_in(bank, "Card") == 1
+
+    bank.app.refused("POST", f"/api/history/{undone}/undo", {}, status=409)
+    assert bank.books.balance(CARD) == {"USD": Decimal(-19)}
+
+
+def test_an_account_with_another_id(bank: Bank) -> None:
+    """The bank gave it a new one. It continues, with nothing twice."""
+    day = bank.day
+    dinner, tea = dinner_of(bank), moved("2", day(-3), "-4.00", "Tea")
+    old = account("Card", "-19.00", dinner, tea)
+    bank.reports(account("Checking", "100.00"), old)
+    bank.start("Checking", "Card")
+    entry = bank.entry("Dinner")
+    bank.app.delete(entry["id"], expected=entry["text"])
+
+    pie = moved("3", day(-1), "-5.00", "Pie")
+    again = account("Card", "-24.00", dinner, tea, pie, id="ACT-Another")
+    bank.reports(account("Checking", "100.00"), again)
+    assert bank.sync()["added"] == 0
+    two = {
+        a["account"]: a for a in bank.connection()["accounts"] if a["name"] == "Card"
+    }
+    assert two.keys() == {CARD, None}
+    assert two[CARD]["problem"] is not None
+    assert two[None]["problem"] is None
+
+    assert bank.add([{"id": two[None]["id"], "account": CARD}], since=-30)["added"] == 1
+    assert bank.listed() == [
+        seen(day(-3), "Tea", "-4", CARD, SPENT),
+        seen(day(-1), "Pie", "-5", CARD, SPENT),
+    ]
+    [now] = [a for a in bank.connection()["accounts"] if a["account"] == CARD]
+    assert (now["id"], now["problem"]) == (two[None]["id"], None)
+    assert bank.sync()["added"] == 0
+
+
+def test_only_one_service_says_when_it_happened(bank: Bank) -> None:
+    """The first gave only the day each posted, here all on the account's latest day."""
+    day = bank.day
+    posted = {"posted": midnight(day(-3))}
+    bought = [
+        moved("1", day(-5), "-15.00", "Dinner") | posted,
+        moved("2", day(-4), "-4.00", "Tea") | posted,
+        moved("3", day(-4), "-4.00", "Tea") | posted,
+        moved("4", day(-3), "-9.00", "Lunch") | posted,
+        moved("5", day(-6), "-7.00", "Ticket") | posted,
+    ]
+    first = [{**t, "transacted_at": None, "id": f"old-{t['id']}"} for t in bought]
+    bank.reports(account("Card", "-39.00", *first))
+    bank.start("Card")
+    ticket = bank.entry("Ticket")
+    assert ticket["text"].startswith(day(-3))
+    bank.app.delete(ticket["id"], expected=ticket["text"])
+    before = bank.listed()
+    assert len(before) == 4
+    path = f"/api/connections/{bank.connection()['id']}"
+    bank.app.without_content("DELETE", path, {})
+
+    cake = moved("6", day(-3), "-6.00", "Cake")
+    bank.reports(account("Card", "-45.00", *bought, cake))
+    assert bring_in(bank, "Card") == 1
+    came = seen(day(-3), "Cake", "-6", CARD, SPENT)
+    assert bank.listed() == in_order([*before, came])
     assert bank.sync()["added"] == 0

@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from ..books import Books, Draft, posted_accounts
 from .accounts import accounts_in
-from .bank_books import REVIEWED, compose, days_to_write, last_categories
+from .bank_books import compose, days_to_write, last_categories, reviewed_command
 from .bank_journal import FILE, BankJournal, fingerprint
 from .errors import ConflictError
 from .overview import is_owned
@@ -27,14 +27,14 @@ def take_apart(books: Books, entry_id: str) -> None:
         if not halves or not _is_between_two(text):
             raise ConflictError("This isn't a move that a sync made out of two transactions.")
         commands = transaction_commands(draft.names().assets, entry_id)
-        *answers, reviewed = draft.outputs(*commands, REVIEWED)
+        accounts = accounts_in(draft)
+        *answers, reviewed = draft.outputs(*commands, reviewed_command(accounts))
         move = read_transaction(answers, entry_id, text)
         # The accounts may have other names than when it came in.
         account_of = {
             (Decimal(posting.amount.quantity), posting.amount.asset): posting.account
             for posting in move.postings
         }
-        accounts = accounts_in(draft)
         if (
             len(move.postings) != 2
             or account_of.keys() != {(half.amount, half.asset) for half in halves}
@@ -44,7 +44,7 @@ def take_apart(books: Books, entry_id: str) -> None:
                 "This move was changed since the sync made it. Change its text instead."
             )
 
-        categories = last_categories(reviewed)
+        categories = last_categories(reviewed, accounts)
         account_ids = [account_of[half.amount, half.asset] for half in halves]
         days = days_to_write(draft, [[pair] for pair in zip(halves, account_ids, strict=True)])
         is_replaced = False

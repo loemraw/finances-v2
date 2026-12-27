@@ -56,7 +56,7 @@ def _stack_urls_in_docker() -> dict[str, str]:
     status = subprocess.run(
         [STACK, "status", "--profile", "explore"], text=True, capture_output=True, check=True
     ).stdout
-    urls = re.findall(r"^(App origin|SimpleFIN fake|Plaid fake):\s+(\S+)$", status, re.MULTILINE)
+    urls = re.findall(r"^(App origin|SimpleFIN fake|Plaid sandbox):\s+(\S+)$", status, re.MULTILINE)
     return {name: url.replace("127.0.0.1", "host.docker.internal") for name, url in urls}
 
 
@@ -115,7 +115,7 @@ def cmd_start(device: str, seed_profile: str, output_dir: Path) -> int:
             "-e",
             f"SIMPLEFIN_FAKE_URL={urls['SimpleFIN fake']}",
             "-e",
-            f"PLAID_FAKE_URL={urls['Plaid fake']}",
+            f"PLAID_FAKE_URL={urls['Plaid sandbox']}",
             EXPLORER_IMAGE,
             "python3",
             "/work/tests/explore/explore.py",

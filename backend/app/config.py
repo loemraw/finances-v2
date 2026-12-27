@@ -21,27 +21,22 @@ class Settings(BaseSettings):
     # The hledger program behind app.books: a name on the PATH, or a path.
     hledger_bin: str = "hledger"
 
-    # Configurable external provider endpoints so local stacks and tests hit thin boundary fakes.
+    # Configurable external provider endpoints so that local stacks and tests can stand in between.
     simplefin_base_url: str = "https://beta-bridge.simplefin.org/simplefin"
-    plaid_base_url: str = "https://sandbox.plaid.com"
+    plaid_base_url: str = "https://production.plaid.com"
     plaid_client_id_file: Path | None = None
     plaid_secret_file: Path | None = None
-    plaid_client_name: str = "finances-v2"
-    plaid_country_codes: str = "US"
-    plaid_language: str = "en"
-    plaid_redirect_uri: str | None = None
-    plaid_client_user_id: str = "local-owner"
-    plaid_timeout_seconds: float = 30.0
+    # How long bringing accounts in waits for a bank that's still sending its history.
+    plaid_history_wait_seconds: float = 120
+    # An account that's shared later has all of its history, even if it's short, once Plaid has got
+    # nothing new for so long.
+    plaid_history_quiet_seconds: float = 600
 
     cors_origins: str = "http://127.0.0.1:5180,http://localhost:5180"
     web_dir: Path | None = None
 
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
-
-    def plaid_country_code_list(self) -> list[str]:
-        codes = self.plaid_country_codes.split(",")
-        return [code.strip().upper() for code in codes if code.strip()]
 
 
 @lru_cache(maxsize=1)

@@ -7,8 +7,17 @@ export type BankAccount = Schemas['BankAccountOut'];
 export type Problem = Schemas['ProblemOut'];
 export type SyncResult = Schemas['SyncOut'];
 
+/** What something that was done led to. */
+export interface Result {
+	/** The connection it's about, or null if it's about the page. */
+	at: string | null;
+	text: string;
+	failed?: boolean;
+}
+
 export interface Banks {
 	connections: Connection[];
+	plaid: Schemas['PlaidOut'];
 	/** Every account in the books. */
 	accounts: Account[];
 	/** The banks that accounts are at already. */
@@ -21,19 +30,23 @@ export type BanksPage = { problem: string | null } & (
 
 export async function loadBanksPage(fetch?: Fetch): Promise<BanksPage> {
 	try {
-		const [{ connections }, { accounts }, { banks, problem }] = await Promise.all([
+		const [{ connections, plaid }, { accounts }, { banks, problem }] = await Promise.all([
 			unwrap(api.GET('/api/connections', { fetch })),
 			loadAccounts(fetch),
 			loadBook(fetch)
 		]);
-		return { state: 'ready', problem, connections, accounts, banks };
+		return { state: 'ready', problem, connections, plaid, accounts, banks };
 	} catch (err) {
 		return { state: 'failed', problem: await loadProblem(fetch), reason: reasonFor(err) };
 	}
 }
 
-/** What a sync did, "1 new transaction, 3 balances". */
-export function describeSync({ added, moves, balances }: SyncResult): string {
+/** What a sync did, "1 new transaction, 3 balances". Null if the connection says why it didn't. */
+export function describeSync(before: Connection, synced: SyncResult): string | null {
+	if (synced.connection.synced === before.synced) {
+		return null;
+	}
+	const { added, moves, balances } = synced;
 	const parts = [
 		[added, 'new transaction'],
 		[moves, 'move'],
@@ -44,6 +57,73 @@ export function describeSync({ added, moves, balances }: SyncResult): string {
 		.map(([count, what]) => `${count} ${what}${count === 1 ? '' : 's'}`)
 		.join(', ');
 	return text || 'Nothing new';
+}
+
+/** The same for a sync that was to bring accounts in. Those that didn't come in say why. */
+export function describeBringingIn(
+	before: Connection,
+	synced: SyncResult,
+	{ accounts }: Schemas['BankAccountsIn']
+): string | null {
+	const { added, moves, balances, connection } = synced;
+	const isIn = connection.accounts.some(
+		(at) => at.account !== null && accounts.some(({ id }) => id === at.id)
+	);
+	return isIn || added + moves + balances > 0
+		? describeSync(before, synced)
+		: 'Nothing was brought in.';
+}
+
+/** What came of someone's visit to Plaid's page. */
+export function describeVisit(before: Connection | undefined, now: Connection): string {
+	if (before) {
+		if (now.problem) {
+			return "You're done at Plaid.";
+		}
+		return before.problem?.needs_login
+			? `${now.name} works again.`
+			: `The accounts at ${now.name} are up to date.`;
+	}
+	const isLeft = now.accounts.some((at) => at.account === null);
+	return `${now.name} is connected.${isLeft ? ' Choose what to bring in.' : ''}`;
+}
+
+/** A name as an account or a bank can have it here, without ®, ™ and broken characters. */
+export function withoutMarks(text: string, marks: RegExp): string {
+	return text
+		.replace(/[®™\uFFFD]/g, '')
+		.replace(marks, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/** The name without the last digits, which some banks put at its end and others say apart. */
+function split(at: BankAccount): { name: string; last4: string } {
+	const name = withoutMarks(at.name, /[:;]/g);
+	const [, start, last4] = /^(.+?) ?\((\d{4})\)$/.exec(name) ?? [];
+	return { name: start ?? name, last4: at.last4 ?? last4 ?? '' };
+}
+
+function hasTwin(at: BankAccount, listed: BankAccount[]): boolean {
+	const name = split(at).name.toLowerCase();
+	return listed.some(
+		(other) =>
+			other.id !== at.id && other.bank === at.bank && split(other).name.toLowerCase() === name
+	);
+}
+
+/**
+ * What to call a bank's account here, and its last digits. Two of a bank can't have the same name,
+ * so the digits go into it then. `listed` is all that the bank has.
+ */
+export function nameOf(at: BankAccount, listed: BankAccount[]): { name: string; last4: string } {
+	const { name, last4 } = split(at);
+	return last4 && hasTwin(at, listed) ? { name: `${name} (${last4})`, last4: '' } : { name, last4 };
+}
+
+/** The name as the bank gives it, with its last digits if another one has the same. */
+export function nameAtBank(at: BankAccount, listed: BankAccount[]): string {
+	return hasTwin(at, listed) ? nameOf(at, listed).name : at.name;
 }
 
 interface Named {
