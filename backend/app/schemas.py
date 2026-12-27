@@ -585,14 +585,19 @@ class DaysOut(BaseModel):
     days: list[DayOut]
 
 
+class LaterTransactionOut(TransactionOut):
+    since: Literal["added", "changed", "deleted"]
+
+
 class LaterOut(BaseModel):
     """What the books said that day, and say now. `effect` is what the transactions make of it,
-    and `others` the rest, such as a price that came later. `counted` is how much more a
-    transaction is now, so less than all of it if it was there before."""
+    and `others` the rest, such as a price that came later or an account that was archived.
+    `counted` is how much more a transaction is now, so less than all of it if it was there
+    before."""
 
     said: str
     says: str
-    transactions: list[TransactionOut]
+    transactions: list[LaterTransactionOut]
     effect: str
     others: str
 

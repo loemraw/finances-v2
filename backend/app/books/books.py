@@ -38,6 +38,7 @@ include transactions/*.journal
 """
 _FIRST_MESSAGE = "New books"
 _ATTEMPTS = 5
+_KEEP_CHANGING = "The files of the books keep changing. Try again in a moment."
 # In bytes. A list of every transaction can take 2 kB for each.
 _MOST_KEPT = 16 * 2**20
 _MOST_KEPT_OF_ONE = 2 * 2**20
@@ -162,6 +163,25 @@ class Books:
                 lambda: self._hledger.outputs_at_once(self._store.folder, commands, also),
             )
         )
+
+    def at_once[T](self, read: Callable[[], T]) -> T:
+        """What `read` gives, all of it about the same state of the books.
+
+        For an answer that takes several questions. If something is saved in between, they're all
+        asked again.
+        """
+        for _ in range(_ATTEMPTS):
+            start = self._state()
+            try:
+                answer = read()
+            except Exception:
+                # It may only have failed because one part of it no longer fits another.
+                if self._state() == start:
+                    raise
+                continue
+            if self._state() == start:
+                return answer
+        raise ConflictError(_KEEP_CHANGING)
 
     def names(self) -> Names:
         """The names of the accounts and assets. The last check has listed them already."""
@@ -386,7 +406,7 @@ class Books:
                 return self._settle_once()
             except ConflictError:
                 continue  # someone is saving files right now
-        raise ConflictError("The files of the books keep changing. Try again in a moment.")
+        raise ConflictError(_KEEP_CHANGING)
 
     def _settle_once(self) -> _Seen:
         store = self._store
@@ -420,6 +440,12 @@ class Books:
                 return _Seen(files, None, str(exc))
 
     # Details
+
+    def _state(self) -> tuple[Snapshot, date]:
+        """All that an answer depends on: many are only about what has happened until today."""
+        self._notice_changes()
+        with self._store.reading() as files:
+            return files, date.today()
 
     def _documents(self) -> dict[str, Document]:
         self._notice_changes()

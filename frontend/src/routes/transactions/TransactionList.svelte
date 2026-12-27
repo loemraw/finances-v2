@@ -153,7 +153,12 @@
 		marking = true;
 		markError = null;
 		try {
-			await unwrap(api.POST('/api/transactions/review', { body: { q, version } }));
+			await unwrap(
+				api.POST('/api/transactions/review', {
+					params: { query: { counted: figure !== null || undefined } },
+					body: { q, version }
+				})
+			);
 			await refreshAfter({ text: `Marked ${count} as reviewed`, isSaved: true, canUndo: true });
 			await tick();
 			// The button is gone, unless someone went on while it was saved.

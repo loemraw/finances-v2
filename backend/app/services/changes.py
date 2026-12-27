@@ -8,7 +8,7 @@ what was paid, and everything else at the price of its day. So both together are
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
@@ -75,6 +75,10 @@ def read_changes(books: Books, since: date, until: date, account: str | None) ->
     """What happened between the ends of two days."""
     if since >= until:
         raise DomainValidationError("The first day has to be before the last one.")
+    return books.at_once(lambda: _read_changes(books, since, until, account))
+
+
+def _read_changes(books: Books, since: date, until: date, account: str | None) -> ChangesOut:
     with localcontext(prec=_DIGITS):
         found = _Changes(books, [since, until], account)
         [change] = found.changes()
@@ -106,6 +110,10 @@ def read_days(books: Books, until: date, count: int, account: str | None) -> Day
     """The same for each of so many days, the latest first."""
     if (until - date.min).days < count:
         raise DomainValidationError("There aren't that many days before that one.")
+    return books.at_once(lambda: _read_days(books, until, count, account))
+
+
+def _read_days(books: Books, until: date, count: int, account: str | None) -> DaysOut:
     with localcontext(prec=_DIGITS):
         bounds = [until - _ONE_DAY * back for back in range(count, -1, -1)]
         changes = _Changes(books, bounds, account).changes()
@@ -207,23 +215,16 @@ def kind_of(account: str) -> ReasonKind:
     return _KINDS.get(root, ReasonKind.ACCOUNT)
 
 
-@dataclass(frozen=True)
-class NetWorth:
-    """The accounts that count for it."""
-
-    accounts: Set[str]
-    pattern: str
-
-
 def owned_accounts(books: Books | PastBooks) -> dict[str, Identity]:
     accounts = identities(books.names().accounts, books.accounts())
     return {name: account for name, account in accounts.items() if is_owned(name)}
 
 
-def net_worth_accounts(books: Books | PastBooks, today: date) -> NetWorth:
-    """All own ones, as on Accounts, except a closed one that still holds something.
+def net_worth_accounts(books: Books | PastBooks, today: date) -> str:
+    """A pattern for those that count for it, as on Accounts.
 
-    What's moved there is gone, as if it were someone else's.
+    That's all own ones, except a closed one that still holds something. What's moved there is gone,
+    as if it were someone else's.
     """
     owned = owned_accounts(books)
     left_out: set[str] = set()
@@ -232,8 +233,7 @@ def net_worth_accounts(books: Books | PastBooks, today: date) -> NetWorth:
         for row in table(books.outputs(*commands)[0]):
             if Decimal(row["balance"]):
                 left_out.add(without_lot(row["account"]))
-    accounts = owned.keys() - left_out
-    return NetWorth(accounts, exact_accounts(sorted(accounts)) if left_out else OWNED)
+    return exact_accounts(sorted(owned.keys() - left_out)) if left_out else OWNED
 
 
 def read_worth(books: Books | PastBooks, own: str, day: date, main: str, order: Order) -> Holdings:
@@ -295,7 +295,7 @@ class _Changes:
         self._order = by_name(assets, self._main)
         self._symbols = books.names().assets
         if account is None:
-            self._own = net_worth_accounts(books, date.today()).pattern
+            self._own = net_worth_accounts(books, date.today())
         elif account in owned_accounts(books):
             self._own = exact_account(account)
         else:

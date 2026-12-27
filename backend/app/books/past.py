@@ -33,5 +33,10 @@ class PastBooks:
     def texts(self) -> dict[str, str]:
         return texts_of(self._documents)
 
+    def has_ids(self) -> bool:
+        """Whether every transaction has one. The app adds those that are missing."""
+        blocks = (block for document in self._documents.values() for block in document.blocks)
+        return all(block.id for block in blocks if block.is_transaction)
+
     def accounts(self) -> dict[str, dict[str, str]]:
         return declared(self._documents, "account")

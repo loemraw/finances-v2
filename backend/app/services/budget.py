@@ -64,7 +64,8 @@ def read_budget(books: Books, month: str | None) -> BudgetOut:
         month = today.strftime("%Y-%m")
     elif not MONTH_RE.fullmatch(month):
         raise DomainValidationError("The month must be one like 2026-12")
-    return _Month(books, month_number(month)).read()
+    number = month_number(month)
+    return books.at_once(lambda: _Month(books, number).read())
 
 
 class _Month:

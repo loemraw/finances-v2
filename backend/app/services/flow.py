@@ -27,6 +27,10 @@ def read_flow(books: Books, since: date, until: date) -> FlowOut:
     """Both days are included."""
     if since > until:
         raise DomainValidationError("The first day can't be after the last one.")
+    return books.at_once(lambda: _read(books, since, until))
+
+
+def _read(books: Books, since: date, until: date) -> FlowOut:
     # Later transactions don't count yet, and there may be no day after the last one.
     tally = Tally(books, since, min(until, date.today()) + timedelta(days=1))
     questions = tally.questions

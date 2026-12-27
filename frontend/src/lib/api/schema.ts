@@ -942,8 +942,9 @@ export interface components {
         /**
          * LaterOut
          * @description What the books said that day, and say now. `effect` is what the transactions make of it,
-         *     and `others` the rest, such as a price that came later. `counted` is how much more a
-         *     transaction is now, so less than all of it if it was there before.
+         *     and `others` the rest, such as a price that came later or an account that was archived.
+         *     `counted` is how much more a transaction is now, so less than all of it if it was there
+         *     before.
          */
         LaterOut: {
             /** Effect */
@@ -955,7 +956,39 @@ export interface components {
             /** Says */
             says: string;
             /** Transactions */
-            transactions: components["schemas"]["TransactionOut"][];
+            transactions: components["schemas"]["LaterTransactionOut"][];
+        };
+        /** LaterTransactionOut */
+        LaterTransactionOut: {
+            /** Accounts */
+            accounts: string[];
+            /** Categories */
+            categories: string[];
+            /** Change */
+            change: components["schemas"]["AmountOut"][];
+            /** Counted */
+            counted?: string | null;
+            /** Date */
+            date: string;
+            /** Id */
+            id: string;
+            kind: components["schemas"]["TransactionKind"];
+            /** Note */
+            note: string | null;
+            /** Payee */
+            payee: string;
+            /** Postings */
+            postings: components["schemas"]["PostingOut"][];
+            review: components["schemas"]["Review"] | null;
+            /**
+             * Since
+             * @enum {string}
+             */
+            since: "added" | "changed" | "deleted";
+            /** Text */
+            text: string;
+            /** Upcoming */
+            upcoming: boolean;
         };
         /** LineOut */
         LineOut: {
@@ -2132,7 +2165,7 @@ export interface operations {
                 /** @description The `next` of the page before */
                 before?: string | null;
                 limit?: number;
-                /** @description Say what a figure counts of each */
+                /** @description Go by the day of each part, as a figure does, and say what it counts */
                 counted?: boolean;
             };
             header?: never;
@@ -2196,7 +2229,10 @@ export interface operations {
     };
     review_all_api_transactions_review_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Go by the day of each part, as a figure does, and say what it counts */
+                counted?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

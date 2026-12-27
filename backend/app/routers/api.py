@@ -63,6 +63,9 @@ AccountId = Annotated[str, Query(alias="id")]
 Since = Annotated[Day, Query(alias="from")]
 Until = Annotated[Day, Query(alias="to")]
 OfAccount = Annotated[str | None, Query(description="The net worth if left out")]
+Counted = Annotated[
+    bool, Query(description="Go by the day of each part, as a figure does, and say what it counts")
+]
 Before = Annotated[str | None, Query(description="The `next` of the page before")]
 
 
@@ -127,7 +130,7 @@ def list_transactions(
     q: Annotated[str, Query(description="Words, and hledger's own terms")] = "",
     before: Before = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
-    counted: Annotated[bool, Query(description="Say what a figure counts of each")] = False,
+    counted: Counted = False,
 ) -> TransactionsOut:
     return transactions.read_transactions(books, q, before=before, limit=limit, counted=counted)
 
@@ -138,8 +141,8 @@ def add_transaction(books: OpenBooks, body: TransactionCreateIn) -> TransactionO
 
 
 @router.post("/transactions/review", status_code=status.HTTP_204_NO_CONTENT, tags=["transactions"])
-def review_all(books: OpenBooks, body: ReviewAllIn) -> Response:
-    transaction_edits.review_all(books, q=body.q, version=body.version)
+def review_all(books: OpenBooks, body: ReviewAllIn, counted: Counted = False) -> Response:
+    transaction_edits.review_all(books, q=body.q, version=body.version, counted=counted)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
