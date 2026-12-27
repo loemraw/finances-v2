@@ -15,6 +15,7 @@ import {
 } from '../accounts/testing/harness';
 import {
 	addBooks,
+	askToDelete,
 	inBooks,
 	backInList,
 	click,
@@ -329,6 +330,20 @@ describe('a text whose transaction is gone', () => {
 		await visit('/accounts');
 		await visit(LIST);
 		await expectNotice(id, typed);
+	});
+
+	it('has nothing left but to close it when deleting finds out', async () => {
+		const { wholeFoods: id } = addBooks();
+		await visit(LIST);
+		await openText(WHOLE_FOODS, id);
+		await askToDelete();
+		transactions.drop(id);
+		await press('Delete');
+
+		await findAlert(`${WHOLE_FOODS} isn't in your books any more`);
+		await settle();
+		expect(alerts()).toHaveLength(1);
+		expect(inDetails()).toEqual(['Close']);
 	});
 
 	it('is not called gone when only the search does not find it', async () => {
