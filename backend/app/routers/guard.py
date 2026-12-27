@@ -15,7 +15,9 @@ _READING = {"GET", "HEAD", "OPTIONS"}
 class WriteGuard:
     """Refuses writes that come from another site's page, or that aren't JSON.
 
-    A browser says which site a write comes from, and a page elsewhere can't change that.
+    A browser says which site a write comes from, and a page elsewhere can't change that. Over HTTPS
+    it also says whether that's the site it goes to. That holds behind a proxy too, which may change
+    the host. Without it, the two addresses are compared.
     """
 
     def __init__(self, app: ASGIApp, *, allowed_origins: Collection[str]) -> None:
@@ -31,9 +33,7 @@ class WriteGuard:
         await self._app(scope, receive, send)
 
     def _refusal(self, headers: Headers) -> JSONResponse | None:
-        origin = headers.get("origin")
-        is_ours = origin is None or origin in self._allowed
-        if origin is not None and not is_ours and urlsplit(origin).netloc != headers.get("host"):
+        if not self._is_ours(headers):
             detail = "Changes can only be made from the app's own pages."
             return JSONResponse({"detail": detail}, 403)
         content_type = headers.get("content-type", "")
@@ -42,3 +42,12 @@ class WriteGuard:
         if (content_type or has_body) and not is_json:
             return JSONResponse({"detail": "Changes have to be sent as JSON."}, 415)
         return None
+
+    def _is_ours(self, headers: Headers) -> bool:
+        origin = headers.get("origin")
+        return (
+            origin is None
+            or headers.get("sec-fetch-site") == "same-origin"
+            or origin in self._allowed
+            or urlsplit(origin).netloc == headers.get("host")
+        )

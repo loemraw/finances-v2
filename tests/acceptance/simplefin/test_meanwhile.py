@@ -21,6 +21,7 @@ from .bank import (
     Seen,
     account,
     in_order,
+    midnight,
     moved,
     seen,
 )
@@ -151,9 +152,8 @@ def test_undoing_the_sync_before(bank: Bank) -> None:
     """The bank was asked for less than what's missing after that. Nothing gets lost."""
     day = bank.day
     has = [moved("1", day(-55), "-20", "Cinema"), moved("2", day(-2), "-5", "Tea")]
-    # The card has a problem at first, so all of it comes with the second sync.
-    problem = {"code": "act.failed", "msg": "Try later", "account_id": "ACT-Card"}
-    bank.reports(account("Card", "-25"), errors=[problem | {"conn_id": "CON-river"}])
+    # The card is behind at first, so all of it comes with the second sync.
+    bank.reports(account("Card", "0", **{"balance-date": midnight(day(-58))}))
     bank.start("Card", since=-60)
     bank.reports(account("Card", "-25", *has))
     assert bank.sync()["added"] == 2

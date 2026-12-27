@@ -9,8 +9,8 @@ step() {
 }
 
 step "Backend lint & formatting (ruff)"
-uv run --project backend ruff check backend/app dev tests/unit tests/acceptance
-uv run --project backend ruff format --check backend/app dev tests/unit tests/acceptance
+uv run --project backend ruff check backend/app dev tests/unit tests/acceptance tests/plaid
+uv run --project backend ruff format --check backend/app dev tests/unit tests/acceptance tests/plaid
 
 step "Backend strict typecheck (mypy)"
 uv run --project backend mypy --config-file backend/pyproject.toml backend/app

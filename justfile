@@ -51,8 +51,8 @@ gen-client:
 
 # Format backend and frontend code
 fmt:
-    uv run --project backend ruff check --fix backend/app dev tests/unit tests/acceptance
-    uv run --project backend ruff format backend/app dev tests/unit tests/acceptance
+    uv run --project backend ruff check --fix backend/app dev tests/unit tests/acceptance tests/plaid
+    uv run --project backend ruff format backend/app dev tests/unit tests/acceptance tests/plaid
     npm --prefix frontend run format
 
 # Run fast unit tests only

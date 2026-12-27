@@ -25,8 +25,11 @@ PYTHON_SUPPRESSION_DIRS = (
     ROOT / "scripts",
     ROOT / "tests" / "unit",
     ROOT / "tests" / "acceptance",
+    ROOT / "tests" / "plaid",
 )
-PYTHON_TEST_DIRS = (ROOT / "tests" / "unit", ROOT / "tests" / "acceptance")
+PYTHON_TEST_DIRS = tuple(
+    ROOT / "tests" / name for name in ("unit", "acceptance", "plaid")
+)
 GENERATED_FRONTEND_FILES = frozenset({FRONTEND_SRC / "lib" / "api" / "schema.ts"})
 APPROVED_MARKER = "APPROVED:"
 

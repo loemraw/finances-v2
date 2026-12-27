@@ -1,14 +1,16 @@
-"""Unit tests for the local SimpleFIN and Plaid HTTP boundary fake harnesses."""
+"""The stand-in for SimpleFIN, and the one between the app and Plaid's sandbox."""
 
 from __future__ import annotations
 
 import base64
+import json
 import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -141,192 +143,186 @@ def test_simplefin_starts_with_accounts_that_add_up(bridge: httpx.Client) -> Non
         assert Decimal(old["balance"]) + change == Decimal(account["balance"])
 
 
-def test_plaid_fake_state_and_failure_injection(tmp_path: Path) -> None:
-    srv = plaid.make_server("127.0.0.1", 0, tmp_path / "plaid.json")
-    port = srv.server_address[1]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
+# --- Between the app and Plaid ----------------------------------------------------------------
+
+KEYS = {"client_id": "the-id", "secret": "the-secret"}
+
+
+@pytest.fixture
+def sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """Answers in place of Plaid's sandbox, by path. It never leaves this computer."""
+    answers: dict[str, Any] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            answer = answers.get(self.path, {"asked": body})
+            answer = answer(body) if callable(answer) else answer
+            raw = json.dumps(answer).encode()
+            self.send_response(400 if "error_code" in answer else 200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(plaid, "SANDBOX", f"http://127.0.0.1:{server.server_port}")
     try:
-        base = f"http://127.0.0.1:{port}"
-        assert httpx.get(f"{base}/_health").status_code == 200
-        assert httpx.post(f"{base}/accounts/get", json={}).json()["accounts"] == []
-
-        httpx.post(
-            f"{base}/_control/set-state",
-            json={"accounts": [{"account_id": "p-1", "name": "Brokerage"}]},
-        )
-        assert len(httpx.post(f"{base}/accounts/get", json={}).json()["accounts"]) == 1
-
-        httpx.post(f"{base}/_control/fail", json={"mode": "500"})
-        assert httpx.post(f"{base}/accounts/get", json={}).status_code == 500
-
-        httpx.post(f"{base}/_control/reset", json={})
-        assert httpx.post(f"{base}/accounts/get", json={}).status_code == 200
+        yield answers
     finally:
-        srv.shutdown()
-        srv.server_close()
+        server.shutdown()
+        server.server_close()
 
 
-def test_plaid_fake_multi_item_state_errors_pages_and_request_log(
-    tmp_path: Path,
+@pytest.fixture
+def between(sandbox: dict[str, Any]) -> Iterator[httpx.Client]:
+    server = plaid.make_server("127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with httpx.Client(base_url=url) as http:
+            for access in ("access-0", "access-1"):
+                sandbox["/item/public_token/exchange"] = {"access_token": access}
+                http.post("/item/public_token/exchange", json=KEYS)
+            yield http
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_plaid_passes_on_and_fails_as_told(
+    between: httpx.Client, sandbox: dict[str, Any]
 ) -> None:
-    srv = plaid.make_server("127.0.0.1", 0, tmp_path / "plaid.json")
-    port = srv.server_address[1]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    try:
-        base = f"http://127.0.0.1:{port}"
-        creds = {"client_id": "cid", "secret": "sec"}
+    first, second = (KEYS | {"access_token": f"access-{n}"} for n in range(2))
+    assert between.post("/accounts/get", json=first).json() == {"asked": first}
+    sandbox["/item/get"] = {"error_code": "ITEM_NOT_FOUND"}
+    answer = between.post("/item/get", json=first)
+    assert (answer.status_code, answer.json()) == (400, sandbox["/item/get"])
 
-        assert httpx.post(f"{base}/link/token/create", json={}).status_code == 400
-        link = httpx.post(f"{base}/link/token/create", json=creds).json()
-        assert link["link_token"].startswith("link-sandbox-")
+    def fail(**how: Any) -> None:
+        assert between.post("/_control/fail", json=how).status_code == 200
 
-        exchanged = httpx.post(
-            f"{base}/item/public_token/exchange",
-            json={**creds, "public_token": "pub-1"},
-        ).json()
-        assert exchanged["access_token"] == "access-sandbox-pub-1"
-        assert exchanged["item_id"] == "item-pub-1"
+    def status(path: str, body: dict[str, Any]) -> int:
+        return between.post(path, json=body).status_code
 
-        token = "access-sandbox-a"
-        httpx.post(
-            f"{base}/_control/set-state",
-            json={
-                "institutions": {
-                    "ins_1": {"institution_id": "ins_1", "name": "Bank One"}
-                },
-                "items": {
-                    token: {
-                        "item": {"item_id": "item-a", "products": ["transactions"]},
-                        "accounts": [{"account_id": "acc-a"}],
-                        "sync_pages": {
-                            "": {
-                                "added": [{"transaction_id": "t1"}],
-                                "next_cursor": "c1",
-                                "has_more": True,
-                                "mutation_fail_times": 1,
-                            },
-                            "c1": {
-                                "added": [{"transaction_id": "t2"}],
-                                "next_cursor": "c2",
-                            },
-                        },
-                        "endpoint_errors": {
-                            "/accounts/balance/get": {
-                                "status": 400,
-                                "error_type": "ITEM_ERROR",
-                                "error_code": "ITEM_LOGIN_REQUIRED",
-                                "error_message": "login required",
-                                "once": True,
-                            }
-                        },
-                    }
-                },
-            },
-        )
-        httpx.post(f"{base}/_control/clear-requests", json={})
+    fail(code="ITEM_LOGIN_REQUIRED", bank=0)
+    answer = between.post("/accounts/get", json=first).json()
+    assert (answer["error_type"], answer["error_code"]) == (
+        "ITEM_ERROR",
+        "ITEM_LOGIN_REQUIRED",
+    )
+    assert status("/accounts/get", second) == 200
+    fail(code="RATE_LIMIT", status=429, path="/accounts/get", after=1)
+    assert between.post("/_control/count", json={}).json() == {"count": 0}
+    assert [status("/accounts/get", first) for _ in range(3)] == [200, 429, 429]
+    assert between.post("/_control/count", json={}).json() == {"count": 2}
+    assert status("/transactions/get", first) == 200
+    fail(code="network")
+    with pytest.raises(httpx.RemoteProtocolError):
+        between.post("/accounts/get", json=first)
+    assert status("/link/token/get", KEYS | {"link_token": "x"}) == 200
+    between.post("/_control/reset", json={})
+    assert status("/accounts/get", first) == 200
 
-        inst = httpx.post(
-            f"{base}/institutions/get_by_id", json={"institution_id": "ins_1"}
-        )
-        assert inst.json()["institution"]["name"] == "Bank One"
-        unknown_inst = httpx.post(
-            f"{base}/institutions/get_by_id", json={"institution_id": "x"}
-        )
-        assert unknown_inst.json()["error_code"] == "INVALID_INSTITUTION"
+    ask = {"path": "/x", "bank": 0, "body": {"count": 1}}
+    asked = between.post("/_control/ask", json=ask).json()["asked"]
+    assert asked == first | {"count": 1}
+    ask["bank"] = 7
+    assert between.post("/_control/ask", json=ask).status_code == 502
 
-        item_body = {"access_token": token}
-        assert (
-            httpx.post(f"{base}/item/get", json=item_body).json()["item"]["item_id"]
-            == "item-a"
-        )
-        accounts = httpx.post(f"{base}/accounts/get", json=item_body).json()
-        assert accounts["accounts"] == [{"account_id": "acc-a"}]
 
-        failed = httpx.post(f"{base}/accounts/balance/get", json=item_body)
-        assert failed.status_code == 400
-        assert failed.json()["error_code"] == "ITEM_LOGIN_REQUIRED"
-        assert (
-            httpx.post(f"{base}/accounts/balance/get", json=item_body).status_code
-            == 200
-        )
+def test_plaid_has_someone_at_its_page(
+    between: httpx.Client, sandbox: dict[str, Any]
+) -> None:
+    page = {"hosted_link_url": "https://plaid.example/1", "link_token": "link-1"}
+    sandbox["/link/token/create"] = page
+    sandbox["/link/token/get"] = {"link_token": "link-1"}
+    sandbox["/sandbox/public_token/create"] = {"public_token": "public-1"}
+    sandbox["/institutions/get_by_id"] = {"institution": {"name": "Some Bank"}}
+    between.post("/link/token/create", json=KEYS)
 
-        mutated = httpx.post(f"{base}/transactions/sync", json=item_body)
-        assert (
-            mutated.json()["error_code"]
-            == "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
-        )
-        page1 = httpx.post(
-            f"{base}/transactions/sync", json={**item_body, "cursor": None}
-        ).json()
-        assert (page1["next_cursor"], page1["has_more"]) == ("c1", True)
-        page2 = httpx.post(
-            f"{base}/transactions/sync", json={**item_body, "cursor": "c1"}
-        ).json()
-        assert [t["transaction_id"] for t in page2["added"]] == ["t2"]
-        idle = httpx.post(
-            f"{base}/transactions/sync", json={**item_body, "cursor": "c2"}
-        ).json()
-        assert (idle["added"], idle["next_cursor"], idle["has_more"]) == (
-            [],
-            "c2",
-            False,
-        )
+    def visits() -> list[Any]:
+        body = KEYS | {"link_token": "link-1"}
+        answer = between.post("/link/token/get", json=body).json()
+        found: list[Any] = answer.get("link_sessions", [])
+        return found
 
-        httpx.post(
-            f"{base}/_control/set-state",
-            json={
-                "endpoint_errors": {"/item/public_token/exchange": {"mode": "network"}}
-            },
-        )
-        with pytest.raises(httpx.TransportError):
-            httpx.post(f"{base}/item/public_token/exchange", json={"public_token": "p"})
+    assert visits() == []
+    between.post("/_control/person", json={"does": "open"})
+    assert "finished_at" not in visits()[0]
+    between.post("/_control/person", json={"does": "give_up"})
+    [left] = visits()
+    assert left["exit"] and left["finished_at"] and not left["results"]
+    between.post("/_control/person", json={"does": "connect"})
+    [result] = visits()[1]["results"]["item_add_results"]
+    assert (result["public_token"], result["institution"]["name"]) == (
+        "public-1",
+        "Some Bank",
+    )
 
-        assert httpx.post(f"{base}/item/remove", json=item_body).status_code == 200
-        revoked = httpx.post(f"{base}/accounts/get", json=item_body)
-        assert revoked.json()["error_code"] == "ITEM_NOT_FOUND"
+    def holds(text: str) -> list[str]:
+        found: list[str] = between.post("/_control/holds", json={"text": text}).json()
+        return found["found"]
 
-        recorded = httpx.get(f"{base}/_control/requests").json()["requests"]
-        assert recorded[0] == {
-            "method": "POST",
-            "path": "/institutions/get_by_id",
-            "body": {"institution_id": "ins_1"},
+    assert holds("nothing to see") == []
+    text = "the-secret, access-1, public-1 and link-1"
+    assert holds(text) == ["a key", "access", "public token", "link token"]
+
+
+def test_plaid_changes_what_it_was_told(
+    between: httpx.Client, sandbox: dict[str, Any]
+) -> None:
+    listed = [
+        {"transaction_id": f"t{n}", "account_id": "a", "amount": n} for n in range(5)
+    ]
+
+    def page(body: dict[str, Any]) -> dict[str, Any]:
+        start, count = body["options"]["offset"], body["options"]["count"]
+        return {
+            "transactions": listed[start : start + count],
+            "total_transactions": len(listed),
         }
-        assert [r["path"] for r in recorded][-2:] == ["/item/remove", "/accounts/get"]
-        assert httpx.post(f"{base}/_control/clear-requests", json={}).json() == {
-            "status": "cleared"
-        }
-        assert httpx.get(f"{base}/_control/requests").json() == {"requests": []}
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
+    sandbox["/transactions/get"] = page
+    body = KEYS | {"access_token": "access-0"}
 
-def test_plaid_fake_delays_one_answer_and_keeps_serving_others(tmp_path: Path) -> None:
-    srv = plaid.make_server("127.0.0.1", 0, tmp_path / "plaid.json")
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        base = f"http://127.0.0.1:{srv.server_address[1]}"
-        body = {"access_token": "access-sandbox-slow"}
-        delay = 0.5
-        item = {"item": {"item_id": "slow"}, "endpoint_delays": {"/item/get": delay}}
-        httpx.post(
-            f"{base}/_control/set-state", json={"items": {body["access_token"]: item}}
-        )
+    def ask(offset: int) -> tuple[list[tuple[str, int]], int]:
+        options = {"offset": offset, "count": 2}
+        answer = between.post("/transactions/get", json=body | {"options": options})
+        found = answer.json()
+        sent = [(t["transaction_id"], t["amount"]) for t in found["transactions"]]
+        return sent, found["total_transactions"]
 
-        with ThreadPoolExecutor() as pool:
-            started = time.monotonic()
-            slow = pool.submit(httpx.post, f"{base}/item/get", json=body)
-            recorded: list[str] = []
-            while not recorded and time.monotonic() - started < 5:
-                log = httpx.get(f"{base}/_control/requests").json()["requests"]
-                recorded = [r["path"] for r in log]
-            assert httpx.post(f"{base}/accounts/get", json=body).status_code == 200
-            assert not slow.done()
-            assert recorded == ["/item/get"]
-            assert slow.result().json()["item"]["item_id"] == "slow"
-            assert time.monotonic() - started >= delay
-    finally:
-        srv.shutdown()
-        srv.server_close()
+    change = {"t2": {"transaction_id": "other", "amount": 9}}
+    told = {"leave_out": ["t0"], "change": change, "answers": 1}
+    between.post("/_control/transactions", json=told)
+    assert ask(0) == ([("t1", 1), ("other", 9)], 4)
+    assert ask(0) == ([("t0", 0), ("t1", 1)], 5)  # the next one is as it was
+
+    old = {"account_id": "a", "balances": {"current": 5}}
+    heard = {"transactions": {"last_successful_update": "today"}}
+    sandbox["/accounts/get"] = {"accounts": [old]}
+    sandbox["/item/get"] = {"status": heard}
+    behind = {"heard": None, "balances": {"a": 3}}
+    between.post("/_control/behind", json=behind)
+    between.post("/_control/ids", json={"a": "b"})
+    [account] = between.post("/accounts/get", json=body).json()["accounts"]
+    assert account == {"account_id": "b", "balances": {"current": 3}}
+    status = between.post("/item/get", json=body).json()["status"]
+    assert status == {"transactions": {"last_successful_update": None}}
+    sandbox["/transactions/sync"] = {"transactions_update_status": "COMPLETE"}
+    between.post("/_control/behind", json={"history": "PART"})
+    found = between.post("/transactions/sync", json=body).json()
+    assert found == {"transactions_update_status": "PART"}
+    assert between.post("/_control/count", json={}).json() == {"count": 1}
+    between.post("/_control/hide", json={"accounts": ["a"]})
+    assert between.post("/accounts/get", json=body).json() == {"accounts": []}
+    assert ask(0) == ([], 0)
+    # The app knows the new id, and the sandbox the old one.
+    asked: list[Any] = []
+    sandbox["/x"] = lambda body: asked.append(body["options"]) or {}
+    between.post("/x", json=body | {"options": {"account_ids": ["b"]}})
+    assert asked == [{"account_ids": ["a"]}]

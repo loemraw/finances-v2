@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import base64
 import re
-import subprocess
-from pathlib import Path
 
 import httpx
 from cryptography.fernet import Fernet
@@ -15,6 +13,11 @@ from ..driver import number
 from .bank import CHECKING, Bank, SimpleFIN, account, midnight, moved, shares
 
 CONNECT = "/api/connections/simplefin"
+NONE_YET = {
+    "connections": [],
+    # Its address here isn't that of the real one.
+    "plaid": {"ready": False, "sandbox": True, "waiting": False},
+}
 
 
 def encoded(address: str) -> str:
@@ -88,7 +91,7 @@ def test_what_isnt_a_token_is_refused(bank: Bank, elsewhere: SimpleFIN) -> None:
         bank.app.refused("POST", CONNECT, {"token": token}, status=422)
 
     assert bank.asked("/claim") == elsewhere.asked("/claim") == []
-    assert bank.app.get("/api/connections") == {"connections": []}
+    assert bank.app.get("/api/connections") == NONE_YET
 
 
 def test_the_access_is_never_sent_elsewhere(bank: Bank, elsewhere: SimpleFIN) -> None:
@@ -143,7 +146,7 @@ def test_disconnecting(bank: Bank, live_stack: LiveStack) -> None:
 
     bank.app.without_content("DELETE", gone, {})
 
-    assert bank.app.get("/api/connections") == {"connections": []}
+    assert bank.app.get("/api/connections") == NONE_YET
     assert kept(live_stack, bank.given()) == set()
     assert (bank.books.balances(), bank.listed()) == (held, listed)
     assert bank.app.account(CHECKING)["bank_says"] is None  # by hand from now on
@@ -223,7 +226,7 @@ def test_the_access_never_shows(bank: Bank, live_stack: LiveStack) -> None:
     places = {
         "an answer": "\n".join(answers).encode(),
         "the log": live_stack.log_path.read_bytes(),
-        "the history": everything_in_git(bank.books.path),
+        "the history": bank.books.everything_in_git(),
     } | {
         str(path): path.read_bytes()
         for path in live_stack.workdir.rglob("*")
@@ -237,12 +240,6 @@ def test_the_access_never_shows(bank: Bank, live_stack: LiveStack) -> None:
         if any(each.encode() in content for each in secret)
     }
     assert shown == set()
-
-
-def everything_in_git(folder: Path) -> bytes:
-    """Every object, also those that no commit has any more."""
-    command = ["git", "-C", str(folder), "cat-file", "--batch-all-objects", "--batch"]
-    return subprocess.run(command, check=True, capture_output=True).stdout
 
 
 def kept(stack: LiveStack, given: dict[str, str]) -> set[str]:
