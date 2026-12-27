@@ -18,6 +18,7 @@ from .test_composer import (
     FOOD,
     FUN,
     GROCERIES,
+    PETS,
     START,
     WALLET,
     read,
@@ -26,6 +27,7 @@ from .test_composer import (
     save,
 )
 
+PET_FOOD = "Expenses:Pet food"  # not in the books, and neither is PETS
 ONLY_ONE = "This has only one account, so no money moves. Add the other one."
 
 
@@ -57,11 +59,11 @@ def shop(app: App, books: Folder) -> App:
     return app
 
 
-def refused(app: App, new: str) -> dict[str, Any]:
+def refused(app: App, new: str, **more: Any) -> dict[str, Any]:
     """The problem with a text. Saving it is refused for the same reason, and changes nothing."""
     problem: dict[str, Any] | None = read(app, new, "shop")["problem"]
     assert problem is not None, f"nothing is wrong with this:\n{new}"
-    body = {"expected": app.text("shop"), "text": new}
+    body = {"expected": app.text("shop"), "text": new, **more}
     said = app.refused("PUT", "/api/entries/shop", body, status=422)
     assert said == problem["message"]
     return problem
@@ -123,6 +125,46 @@ def test_an_account_in_a_comment(shop: App, new: str, line: int, card: str) -> N
     assert problem == {"message": part_of("a comment"), "line": line}
 
 
+@pytest.mark.parametrize("space", ["    ", ""], ids=["behind", "no space"])
+@pytest.mark.parametrize("category", [PETS, PET_FOOD])
+@pytest.mark.parametrize(
+    ("new", "what", "line"),
+    [
+        (text(f"{FOOD}  15 USD  ; for Sam<new>", CARD), "a comment", 2),
+        (text(f"{FOOD}  15 USD", CARD, first="Shop  ; for Sam<new>"), "a comment", 1),
+        (text(f"{FOOD}  15 USD", CARD, first="Shop<new>  ; id:shop"), "the payee", 1),
+        (text(f"{FOOD}  15 USD", CARD, first="Shop | Sam<new>"), "the note", 1),
+    ],
+    ids=["after an amount", "first line", "payee", "note"],
+)
+def test_a_category_that_is_not_in_the_books_yet(
+    shop: App, new: str, what: str, line: int, category: str, space: str
+) -> None:
+    new = new.replace("<new>", f"{space}{category}  5 USD")
+    problem = refused(shop, new)
+
+    assert problem == {"message": part_of(what, category), "line": line}
+    # It's what the page sends if it was taken as a new one before the line break was deleted.
+    assert refused(shop, new, new_categories=[category]) == problem
+
+
+@pytest.mark.parametrize("account", [f"({WALLET})", f"[{WALLET}]"])
+@pytest.mark.parametrize(
+    ("new", "line"),
+    [
+        (text(f"{FOOD}  20 USD  ; for Sam    <virtual>", CARD), 2),
+        (text(f"{FOOD}  20 USD", CARD, first="Shop  ; for Sam    <virtual>"), 1),
+    ],
+    ids=["after an amount", "first line"],
+)
+def test_a_virtual_account_in_a_comment(
+    shop: App, new: str, line: int, account: str
+) -> None:
+    problem = refused(shop, new.replace("<virtual>", f"{account}  5 USD"))
+
+    assert problem == {"message": part_of("a comment", WALLET), "line": line}
+
+
 # --- Only one account ------------------------------------------------------------------------
 
 
@@ -168,6 +210,9 @@ PAID = (f"{FOOD}  20 USD", CARD)
         text(*PAID, first=f"Shop  ; paid back from {WALLET}, id:shop"),
         text(f"; half of it is in {WALLET}", *PAID),
         text(f"{FOOD}  20 USD  ; not {FUN}", CARD),
+        text(f"{FOOD}  20 USD  ; not {PET_FOOD}", CARD),
+        text(*PAID, first=f"Shop  ; not {PETS}, id:shop"),
+        text(f"{FOOD}  20 USD  ; at 12:30  5 USD", CARD),
         text(f"{FOOD}  20 USD", f"{CARD}  ; from:{WALLET}"),
         text(f"{FOOD}  20 USD", f"; {FUN}  5 USD", CARD),
         text(*PAID, f";{FUN}  5 USD"),
@@ -178,7 +223,9 @@ PAID = (f"{FOOD}  20 USD", CARD)
     ],
     ids=[
         *("mentioned on the first line", "mentioned on its own line"),
-        *("mentioned after an amount", "tag", "taken out", "taken out at the end"),
+        *("mentioned after an amount", "a new one mentioned after an amount"),
+        *("a new one mentioned on the first line", "a time and an amount"),
+        *("tag", "taken out", "taken out at the end"),
         *("update", "update that changes nothing"),
         *("what one account has", "what one account has, with a zero"),
     ],
@@ -200,6 +247,7 @@ def test_what_is_allowed(shop: App, new: str) -> None:
         text(*PAID, first=f"! Sam | from {CHECKING}  ; id:shop"),
         text(*PAID, first=f"! Shop  ; id:shop, for Sam  {CARD}  -20 USD"),
         text(f"; for Sam  {CARD}  -20 USD", *PAID, first="! Shop  ; id:shop"),
+        text(f"; for Sam  {PET_FOOD}  5 USD", *PAID, first="! Shop  ; id:shop"),
         text(
             f"{FOOD}  20 USD  ; for Sam  {WALLET}  -5 USD",
             CARD,
@@ -208,7 +256,8 @@ def test_what_is_allowed(shop: App, new: str) -> None:
     ],
     ids=[
         *("payee", "payee with an amount", "note"),
-        *("first line's comment", "comment", "comment after an amount"),
+        *("first line's comment", "comment", "comment with a new one"),
+        "comment after an amount",
     ],
 )
 def test_what_the_books_have_stays_editable(app: App, books: Folder, old: str) -> None:
@@ -224,6 +273,17 @@ def test_what_the_books_have_stays_editable(app: App, books: Folder, old: str) -
     app.send("PATCH", "/api/transactions/shop", body)
 
     assert app.text("shop") == new.replace(FUN, GROCERIES).replace(" ! ", " * ")
+
+
+def test_a_note_that_starts_with_a_number(app: App, books: Folder) -> None:
+    """With the two spaces that the bank left there, it isn't an amount of the account either."""
+    old = text(*PAID, first=f"Transfer to {WALLET}  | May  ; id:shop")
+    books.fill(accounts=ACCOUNTS, entries=old)
+    app.changes()
+
+    saved_as_read(app, old.replace("May", "2 of 3"))
+
+    assert app.transaction("shop")["note"] == "2 of 3"
 
 
 @pytest.mark.parametrize(
