@@ -131,6 +131,7 @@ def connected(
                 ),
                 account(
                     *("Savings", "depository", 5000.01),
+                    left(-100, "Old gift", day(-45)),
                     left(-200, "From checking", day(-5)),
                     left(-1.01, "Thanks", day(-3)),
                     subtype="savings",

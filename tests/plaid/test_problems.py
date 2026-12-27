@@ -112,8 +112,19 @@ def test_logging_in_again(banks: Banks) -> None:
 
     banks.open_page(connection["id"])
     assert banks.waiting()
-    assert banks.finish()["connections"] == []
-    banks.plaid.person("finish")
+    banks.plaid.person("give_up")
+    nothing = {"connections": [], "gave_up": False, "waiting": False}
+    gave_up = {"gave_up": True, "gave_up_on": connection["id"]}
+    assert banks.finish() == nothing | gave_up
+    assert banks.finish() == nothing | {"gave_up_on": None}
+    assert banks.at(PLATYPUS) == connection
+
+    banks.open_page(connection["id"])
+    banks.plaid.person("finish", until="at_bank")
+    answer = banks.finish()
+    assert (answer["connections"], answer["waiting"]) == ([], True)
+    # Plaid's page says that it worked, and asks for a phone number. Many close it there.
+    banks.plaid.person("finish", until="connected")
     answer = banks.finish()
 
     assert [c["id"] for c in answer["connections"]] == [connection["id"]]
