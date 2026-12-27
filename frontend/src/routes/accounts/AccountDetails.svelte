@@ -411,6 +411,10 @@
 			{/if}
 			<p><a href={changesAddress({ of: account.id })}>What changed</a></p>
 		</Figure>
+	{:else if main !== null}
+		<div class="ui-section">
+			<p><a class="ui-inline-link" href={changesAddress({ of: account.id })}>What changed</a></p>
+		</div>
 	{/if}
 
 	{#if account.bank_problem && !isArchived}

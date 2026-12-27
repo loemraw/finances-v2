@@ -32,7 +32,7 @@ import { MONTH, openFlow, queryOf } from '../flow/testing/helpers';
 import { listed, picker, search, searched, wordsAt } from './testing/helpers';
 
 /** Which part of a transaction counted, as its row says it. One that counted in full doesn't. */
-const PART = /(\S+) of it here/;
+const PART = /counts as (\S+) here/;
 const partOf = (who: string) => PART.exec(wordsAt(who))?.[1];
 
 /** What the list says it was opened for, up to the name. */
@@ -82,7 +82,7 @@ function askedList(): { q: string; isCounted: boolean } {
 /** That the list is one that anyone could have searched for. */
 function expectOrdinary(): void {
 	expect(heading()).toBeUndefined();
-	expect(document.body).not.toHaveTextContent(/of it here|Show without this/);
+	expect(document.body).not.toHaveTextContent(/counts as|Show without this/);
 	expect(askedList().isCounted).toBe(false);
 	expect(document.body).not.toHaveTextContent(/null|undefined/);
 }

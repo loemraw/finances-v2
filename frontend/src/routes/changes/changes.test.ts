@@ -517,6 +517,14 @@ describe('getting there', () => {
 		expect(ofField()).toHaveDisplayValue(name);
 		expectAmount(said(), '−$0.50');
 	});
+
+	it('is on the page of an account that holds nothing', async () => {
+		addTwoDays();
+		const id = 'Assets:Ally Bank:Savings';
+		await open(pathTo(id));
+		const link = await screen.findByRole('link', { name: /what changed/i });
+		expect(hrefOf(link)).toBe(`/changes?${new URLSearchParams({ of: id })}`);
+	});
 });
 
 describe('when something is missing', () => {

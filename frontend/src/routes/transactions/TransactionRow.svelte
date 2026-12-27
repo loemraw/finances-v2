@@ -271,7 +271,7 @@
 		{/each}
 		{#if part !== null}
 			<span class="ui-table__note">
-				<span class="ui-amount">{part}</span> of it here
+				counts as <span class="ui-amount">{part}</span> here
 			</span>
 		{/if}
 	</td>
