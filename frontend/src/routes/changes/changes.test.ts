@@ -254,6 +254,19 @@ describe('why the net worth changed', () => {
 		expect(said()).not.toMatch(/\$0\.00|null|NaN/);
 	});
 
+	it.each([
+		['is all that moved', ['XAU'], /Nothing that has a price came in or went out/],
+		['is not there', [], /No money came in or went out/]
+	])('says what is true of money when something without a price %s', async (_, missing, words) => {
+		addAccounts();
+		backend.addAsset('XAU', 'Gold');
+		changes.between(TWO_DAYS_AGO, TODAY, { change: worth('0', missing) });
+		await openChanges();
+
+		expect(said()).toMatch(words);
+		if (missing.length > 0) expect(said()).not.toMatch(/no money/i);
+	});
+
 	it('is no failure when nothing happened, and has no sign', async () => {
 		addAccounts();
 		await openChanges();

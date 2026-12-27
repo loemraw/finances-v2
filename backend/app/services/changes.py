@@ -449,6 +449,9 @@ class _Changes:
                 rest = Decimal(0)
         nothing_known = start.total.value is None and end.total.value is None
         missing = {*start.total.missing, *end.total.missing}
+        # What came and went in between, such as cash from a trip, isn't there at either end.
+        moved = {asset for posting in elsewhere for asset in posting.amounts}
+        missing |= {a for a in moved if value_of(a, Decimal(1), self._main, end.prices) is None}
         return _Change(
             since=since,
             until=until,

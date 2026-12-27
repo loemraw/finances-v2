@@ -66,7 +66,11 @@
 		{#if change.money.reasons.length > 0}
 			<MoneyTable reasons={change.money.reasons} {main} {accounts} />
 		{:else}
-			<p>No money came in or went out.</p>
+			<p>
+				{unpriced.length > 0
+					? 'Nothing that has a price came in or went out.'
+					: 'No money came in or went out.'}
+			</p>
 		{/if}
 	</section>
 
