@@ -9,6 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from .banks import (
@@ -19,6 +20,7 @@ from .banks import (
     PLATYPUS,
     SAVINGS,
     STILL_COMING,
+    TARTAN,
     WAIT,
     Banks,
     account,
@@ -241,11 +243,25 @@ def test_history_that_takes_a_while(new_app: Banks) -> None:
     assert banks.sync_at(PLATYPUS)["added"] == 0
 
 
+def state(banks: Banks, bank: str = PLATYPUS) -> tuple[bool, bool]:
+    """Whether it says that it syncs, and that it waits for the history."""
+    connection = banks.at(bank)
+    return connection["syncing"], connection["waiting_for_history"]
+
+
+def wait_until_it_waits(banks: Banks) -> None:
+    deadline = time.monotonic() + 30
+    while state(banks) != (True, True):
+        assert time.monotonic() < deadline, "It never said that it waits."
+        time.sleep(0.1)
+
+
 @pytest.mark.parametrize("has", ["nothing yet", "only a part"])
 def test_the_books_while_it_waits_for_history(banks: Banks, has: str) -> None:
     """They can be read and changed, and what changed is still there afterwards."""
     banks.bring_in(PLATYPUS, new("Savings"))
     before = banks.listed()
+    assert state(banks) == (False, False)
     if has == "nothing yet":
         banks.plaid.fails("PRODUCT_NOT_READY", path="/transactions/sync")
     else:
@@ -258,12 +274,23 @@ def test_the_books_while_it_waits_for_history(banks: Banks, has: str) -> None:
         while not banks.plaid.tell("count")["count"]:
             assert time.monotonic() < until, "It never asked whether all is there."
             time.sleep(0.1)
+        wait_until_it_waits(banks)
+        assert state(banks, TARTAN) == (False, False)
         assert banks.listed() == before
         assert banks.app.accounts().keys() >= {SAVINGS}
         banks.app.update(SAVINGS, asset="USD", quantity="4999.00")
         assert not waiting.done()
         banks.plaid.works()
         answer = waiting.result()
+        assert state(banks) == (False, False)
+
+        # An ordinary sync never waits for that.
+        banks.plaid.fails("PRODUCT_NOT_READY", path="/transactions/sync")
+        sync = pool.submit(banks.sync_at, PLATYPUS)
+        while not sync.done():
+            assert not state(banks)[1]
+            time.sleep(0.05)
+        assert sync.result()["added"] == 0
 
     # One of the nine was the other half of what Savings had already.
     assert (answer["added"], answer["moves"]) == (8, 1)
@@ -284,6 +311,8 @@ def test_history_that_doesnt_come(banks: Banks) -> None:
     problems = {a["name"]: a["problem"] for a in banks.at(PLATYPUS)["accounts"]}
     for name in ("Checking", "Card"):
         assert problems[name]["message"] == STILL_COMING
+    assert banks.at(PLATYPUS)["problem"]["message"] == STILL_COMING
+    assert state(banks) == (False, False)
 
     banks.plaid.works()
     banks.bring_in(PLATYPUS, new("Checking", "Card"))
@@ -291,7 +320,38 @@ def test_history_that_doesnt_come(banks: Banks) -> None:
     assert banks.listed() == in_order(expected)
     assert banks.books.balance(CHECKING) == {"USD": Decimal("1000.10")}
     assert opening(banks, CHECKING) == (day_before(banks), Decimal("265.49"))
-    assert not any(a["problem"] for a in banks.at(PLATYPUS)["accounts"])
+    connection = banks.at(PLATYPUS)
+    assert connection["problem"] is None
+    assert not any(a["problem"] for a in connection["accounts"])
+
+
+def test_the_request_is_cut_off_while_it_waits(banks: Banks) -> None:
+    """As by a proxy that doesn't wait that long. It goes on, and brings in everything once."""
+    banks.plaid.fails("PRODUCT_NOT_READY", path="/transactions/sync")
+    body = {
+        "since": banks.day(-30),
+        "accounts": banks.chosen(PLATYPUS, new("Checking", "Card")),
+    }
+    path = f"/api/connections/{banks.at(PLATYPUS)['id']}/accounts"
+    with (
+        httpx.Client(base_url=banks.stack.app_url, timeout=2) as impatient,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        impatient.post(path, json=body)
+    wait_until_it_waits(banks)
+    banks.plaid.works()
+    deadline = time.monotonic() + 60
+    while state(banks)[0]:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+
+    connection = banks.at(PLATYPUS)
+    assert (connection["problem"], state(banks)) == (None, (False, False))
+    expected = banks.expected({"Checking": CHECKING, "Card": CARD}, 0)
+    assert connection["last_sync"]["added"] == len(expected)
+    assert banks.listed() == in_order(expected)
+    assert banks.books.balance(CHECKING) == {"USD": Decimal("1000.10")}
+    assert banks.sync_at(PLATYPUS)["added"] == 0
 
 
 def test_another_problem_isnt_waited_for(banks: Banks) -> None:
@@ -300,6 +360,19 @@ def test_another_problem_isnt_waited_for(banks: Banks) -> None:
     answer = banks.bring_in(PLATYPUS, new("Checking", "Card"))
     assert time.monotonic() - start < 60, "It would have waited two minutes."
     assert answer["connection"]["problem"]["needs_login"]
+    is_out(banks, "Checking", "Card")
+
+    # Nor is it if it comes up during the wait.
+    banks.plaid.fails("PRODUCT_NOT_READY", path="/transactions/sync")
+    start = time.monotonic()
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(banks.bring_in, PLATYPUS, new("Checking", "Card"))
+        wait_until_it_waits(banks)
+        banks.plaid.fails("ITEM_LOGIN_REQUIRED", bank=0)
+        answer = waiting.result()
+    assert time.monotonic() - start < 60
+    assert answer["connection"]["problem"]["needs_login"]
+    assert state(banks) == (False, False)
     is_out(banks, "Checking", "Card")
 
     banks.plaid.works()
