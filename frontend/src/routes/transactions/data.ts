@@ -280,19 +280,9 @@ export function describeHalf(half: Transaction, names: Names): string {
 	return `${titleOf(half)}, ${own ? withBank(own) : nameOf(id, names)}`;
 }
 
-/** The only category, if that is something to choose. Not for a split, a move or a trade. */
-export function categoryToChoose({ kind, categories, postings }: Transaction): string | null {
-	const [only] = categories;
-	const parts = postings.filter((part) => part.account === only);
-	return kind !== 'move' && kind !== 'trade' && categories.length === 1 && parts.length === 1
-		? (only ?? null)
-		: null;
-}
-
-/** Even two postings to the same category are two parts of a split. */
-export function splitParts({ categories, postings }: Transaction) {
-	const parts = postings.filter((part) => categories.includes(part.account));
-	return parts.length > 1 ? parts : [];
+/** The category side of each posting, in order. A repeated category still gets its own line. */
+export function categoryPostings({ categories, postings }: Transaction) {
+	return postings.filter((part) => categories.includes(part.account));
 }
 
 /** Keep every digit of a posting, including fractions smaller than a cent. */
