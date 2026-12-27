@@ -49,7 +49,12 @@ def test_a_problem_at_one_bank(banks: Banks) -> None:
         assert (answer["added"], answer["moves"], answer["balances"]) == (0, 0, 0), code
         problem = banks.at(PLATYPUS)["problem"]
         assert answer["connection"]["problem"] == problem
-        expected = {"message": message, "url": None, "needs_login": needs_login}
+        expected = {
+            "message": message,
+            "url": None,
+            "needs_login": needs_login,
+            "needs_token": False,
+        }
         if problem != expected:
             wrong[code] = problem
         if message not in seen:
@@ -72,9 +77,9 @@ def test_a_problem_at_one_bank(banks: Banks) -> None:
 
 
 def test_a_problem_at_plaid(banks: Banks) -> None:
-    """The sync is refused, and what was wrong at the bank before still shows."""
+    """The sync is refused and the connection says why. A login that was needed before
+    still is, and every page goes on saying so."""
     banks.bring_in(PLATYPUS, new("Checking"))
-    path = f"/api/connections/{banks.at(PLATYPUS)['id']}/sync"
     failures = [
         ({"code": "network"}, 502),
         ({"code": "network", "after": 1}, 502),
@@ -87,13 +92,14 @@ def test_a_problem_at_plaid(banks: Banks) -> None:
         if before:
             banks.plaid.fails("ITEM_LOGIN_REQUIRED")
             banks.sync_at(PLATYPUS)
-        connection = banks.at(PLATYPUS)
-        assert (connection["problem"] or {}).get("message") == before
+        assert (banks.at(PLATYPUS)["problem"] or {}).get("message") == before
+        alerts = banks.app.get("/api/alerts")["alerts"]
+        assert [alert["kind"] for alert in alerts] == (["login"] if before else [])
         for failure, status in failures:
             banks.plaid.tell("fail", **failure)
-            says = banks.app.refused("POST", path, {}, status=status)
+            says = banks.sync_refused(PLATYPUS, status)
             assert (says == UNKNOWN) == (failure["code"] == "INVALID_ACCESS_TOKEN")
-            assert banks.at(PLATYPUS) == connection
+            assert banks.app.get("/api/alerts")["alerts"] == alerts
         banks.plaid.works()
     assert banks.sync_at(PLATYPUS)["connection"]["problem"] is None
 

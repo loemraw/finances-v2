@@ -52,7 +52,7 @@
 {#snippet quantities(account: Account)}
 	{#each account.holdings as { asset, quantity } (asset)}
 		{#if !isZero(quantity) || account.holdings.length === 1}
-			<div>{formatQuantity(quantity, asset)} {asset}</div>
+			<div class="ui-table__holding">{formatQuantity(quantity, asset)} {asset}</div>
 		{/if}
 	{/each}
 {/snippet}

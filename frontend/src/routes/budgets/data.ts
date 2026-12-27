@@ -2,6 +2,7 @@ import { api, unwrap, type Schemas } from '$lib/api/client';
 import { withBook, type Asset, type Failed, type Fetch, type Ready } from '$lib/books/book';
 import { parseAmount, today } from '$lib/input';
 import type { SelectGroup } from '$lib/ui';
+import { unknownName } from '$lib/unknown';
 import { loadAccounts, type Account } from '../accounts/data';
 
 export type Budget = Schemas['BudgetOut'];
@@ -103,7 +104,7 @@ export function addUp(one: string, other: string): boolean {
 export function placeName(id: string, accounts: Account[]): string {
 	const account = isCategory(id) ? undefined : accounts.find((account) => account.id === id);
 	if (!account) {
-		return id.slice(id.indexOf(':') + 1).replaceAll(':', ': ');
+		return unknownName(id) ?? id.slice(id.indexOf(':') + 1).replaceAll(':', ': ');
 	}
 	const isShared = accounts.some(({ id, name }) => id !== account.id && name === account.name);
 	return isShared && account.bank ? `${account.name} at ${account.bank}` : account.name;

@@ -730,6 +730,13 @@
 		max-width: var(--form-max-width);
 	}
 
+	fieldset.ui-form {
+		min-width: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+
 	.ui-form__row {
 		display: flex;
 		flex-wrap: wrap;
@@ -739,6 +746,21 @@
 
 	.ui-form__row > * {
 		flex: 1 1 100%;
+	}
+
+	/* The digits next to the bank, also on a phone. Their longer label takes two lines there. */
+	@media (max-width: 767.98px) {
+		.ui-form__row--bank {
+			align-items: flex-end;
+		}
+
+		.ui-form__row--bank > .ui-field--grow {
+			flex: 1 1 10rem;
+		}
+
+		.ui-form__row--bank > .ui-field--short {
+			flex: 0 1 7.5rem;
+		}
 	}
 
 	.ui-form__actions {
@@ -852,6 +874,13 @@
 	.ui-table--accounts td[data-fold='figure'] {
 		font-family: var(--font-mono);
 		font-variant-numeric: tabular-nums;
+	}
+
+	/* A name can be a whole sentence. */
+	.ui-table__holding {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.ui-table__aside {
@@ -1579,6 +1608,7 @@
 		flex-direction: column;
 		gap: var(--space-3);
 		margin-bottom: var(--space-5);
+		scroll-margin-top: var(--space-5);
 	}
 
 	:is(.ui-table, .ui-panel, .ui-table-footer) + .ui-section {
@@ -2359,6 +2389,12 @@
 	/* A bank or account can have a name of two letters. */
 	.ui-page-back a {
 		min-width: var(--layout-touch-min);
+	}
+
+	/* In a sentence. A full touch target that takes no more room than its text. */
+	.ui-text-link {
+		padding-block: 0.75rem;
+		font-weight: var(--font-weight-semibold);
 	}
 
 	.ui-inline-link {

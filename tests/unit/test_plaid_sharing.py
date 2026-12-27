@@ -300,6 +300,7 @@ def fetch(home: Home, shared: Shared, *, days: int) -> str | None:
         known={"checking"},
         unlikely=(),
         count_request=lambda _: None,
+        note_waiting=lambda: None,
     )
     answer = Plaid(home.settings).fetch("access", asked)
     problem = answer.accounts["checking"].problem

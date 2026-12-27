@@ -22,7 +22,7 @@ const UNREACHABLE = "Couldn't reach the app. Check that it's running, then try a
 /** Whether a proxy answered because the backend couldn't, rather than the backend itself. */
 function isUnreachable(error: unknown, detail: unknown, status: number): boolean {
 	const isEmpty = error === undefined || (typeof error === 'string' && error.trim() === '');
-	return (status >= 500 && isEmpty) || (status >= 502 && status <= 504 && !detail);
+	return (status >= 500 && isEmpty) || (status >= 502 && !detail);
 }
 
 /** Seconds aren't shown, and it wouldn't work yet at the minute that it's in. */

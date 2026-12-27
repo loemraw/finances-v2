@@ -12,6 +12,7 @@ import {
 import { formatChange, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import { parseQuantity } from '$lib/input';
 import type { SelectGroup } from '$lib/ui';
+import { unknownName } from '$lib/unknown';
 import { isZero, loadAccounts, type Account } from '../accounts/data';
 import type { Outcome } from './shown';
 
@@ -242,6 +243,7 @@ export function nameAccounts(accounts: Account[]): Names['accounts'] {
 export function nameOf(id: string, names: Names): string {
 	return (
 		names.accounts.get(id)?.title ??
+		unknownName(id) ??
 		id.replace(/^(?:Income|Expenses|Assets|Liabilities):/, '').replaceAll(':', ': ')
 	);
 }
