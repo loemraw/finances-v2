@@ -280,18 +280,24 @@ export function describeHalf(half: Transaction, names: Names): string {
 	return `${titleOf(half)}, ${own ? withBank(own) : nameOf(id, names)}`;
 }
 
-/** The only category, if that is something to choose. Not for a split, a move or a trade. */
-export function categoryToChoose({ kind, categories, postings }: Transaction): string | null {
-	const [only] = categories;
-	const parts = postings.filter((part) => part.account === only);
-	return kind !== 'move' && kind !== 'trade' && categories.length === 1 && parts.length === 1
-		? (only ?? null)
-		: null;
+/** The category side of each posting, in order. A repeated category still gets its own line. */
+export function categoryPostings({ categories, postings }: Transaction) {
+	return postings.filter((part) => categories.includes(part.account));
 }
 
-/** How many parts a split has outside own accounts. */
-export function countParts({ categories, postings }: Transaction): number {
-	return postings.filter((part) => categories.includes(part.account)).length;
+/** Keep every digit of a posting, including fractions smaller than a cent. */
+export function exactChange({ quantity, asset }: Amount): string {
+	return formatChange(quantity, asset, quantity.split('.')[1]?.length);
+}
+
+/** The change on our side has the opposite sign to the category posting. */
+export function describePart({ quantity, asset }: Amount): string {
+	const signed = isZero(quantity)
+		? '0'
+		: quantity.startsWith('-')
+			? quantity.slice(1)
+			: `-${quantity}`;
+	return exactChange({ quantity: signed, asset });
 }
 
 const isLess = ({ quantity }: Amount) => quantity.startsWith('-');

@@ -28,11 +28,9 @@
 		initial: Extract<ListPage, { state: 'ready' }>;
 		/** What own accounts are called. */
 		accounts: Names['accounts'];
-		/** The list says so itself, and what to do about it. */
-		isNothingFound: boolean;
 	}
 
-	let { initial, accounts, isNothingFound = $bindable() }: Props = $props();
+	let { initial, accounts }: Props = $props();
 
 	const NOTHING: Outcome = { text: '', isSaved: false };
 
@@ -48,6 +46,7 @@
 	/** How many rows are saving. They don't wait for each other. */
 	let rowsSaving = $state(0);
 	let marking = $state(false);
+	let editors = $state(0);
 	let markError = $state<string | null>(null);
 	let loadingOlder = $state(false);
 	let olderError = $state<string | null>(null);
@@ -61,10 +60,27 @@
 	const isStale = $derived(stale !== null);
 	const isEmpty = $derived(list.transactions.length === 0);
 	const amount = $derived(amountSearch(q));
+	const isNothingFound = $derived(isEmpty && q !== '' && q !== TO_REVIEW);
 
-	$effect(() => {
-		isNothingFound = isEmpty && q !== '' && q !== TO_REVIEW;
-	});
+	/** Keep the toolbar in step with the rows, even after a save. */
+	export function controls() {
+		return {
+			isNothingFound,
+			editing: editors > 0,
+			toReview: list.to_review,
+			found: q ? list.to_review_found : 0,
+			disabled: isStale || marking || rowsSaving > 0,
+			markAll
+		};
+	}
+
+	/** While an editor is open, its action takes priority over adding a transaction. */
+	function editing() {
+		editors += 1;
+		return () => {
+			editors -= 1;
+		};
+	}
 
 	/** Load the rows that are shown again, keeping them if that fails. */
 	async function refresh(outcome: Outcome) {
@@ -125,7 +141,8 @@
 
 	/** The picker of a row, or its first button if it has none. */
 	function focusControl(place: number) {
-		findIn(list.transactions[place]?.id, ':is(select, button)')?.focus();
+		const id = list.transactions[place]?.id;
+		(findIn(id, 'select') ?? findIn(id, 'button'))?.focus();
 	}
 
 	function findIn(id: string | undefined, selector: string) {
@@ -264,17 +281,6 @@
 		</div>
 	{/if}
 
-	{#if list.to_review > 0}
-		<div class="ui-toolbar">
-			<a class="ui-inline-link" href="/transactions?q={TO_REVIEW}">{list.to_review} to review</a>
-			{#if q && list.to_review_found > 0}
-				<Button disabled={isStale || rowsSaving > 0} onclick={markAll}>
-					Mark {list.to_review_found > 1 ? 'all ' : ''}{list.to_review_found} as reviewed
-				</Button>
-			{/if}
-		</div>
-	{/if}
-
 	{#if markError}
 		<div class="ui-section"><Notice tone="error"><Words text={markError} /></Notice></div>
 	{/if}
@@ -304,28 +310,27 @@
 		<Table label="Transactions" class="ui-table--transactions">
 			<thead>
 				<tr>
-					<th scope="col" data-fold="hide">Date</th>
-					<th scope="col" data-fold="main">Payee</th>
-					<th scope="col" data-fold="hide">Category</th>
-					<th scope="col" data-fold="hide">Account</th>
-					<th scope="col" class="ui-table__number" data-fold="figure">Amount</th>
-					<td data-fold="hide"></td>
+					<th scope="col">Date</th>
+					<th scope="col">Payee</th>
+					<th scope="col">Account</th>
+					<th scope="col">Category</th>
+					<th scope="col" class="ui-table__number">Amount</th>
+					<td></td>
 				</tr>
 			</thead>
-			<tbody>
-				<!-- One the books have no id for yet, because something is wrong with them. -->
-				{#each list.transactions as transaction, index (transaction.id || index)}
-					<TransactionRow
-						{transaction}
-						{names}
-						{groups}
-						main={figure?.main ?? null}
-						disabled={isStale || marking}
-						bind:rowsSaving
-						onsaved={refreshAfter}
-					/>
-				{/each}
-			</tbody>
+			<!-- One the books have no id for yet, because something is wrong with them. -->
+			{#each list.transactions as transaction, index (transaction.id || index)}
+				<TransactionRow
+					{transaction}
+					{names}
+					{groups}
+					main={figure?.main ?? null}
+					disabled={isStale || marking}
+					{editing}
+					bind:rowsSaving
+					onsaved={refreshAfter}
+				/>
+			{/each}
 		</Table>
 		{#if olderError}
 			<Notice tone="error"><Words text={olderError} /></Notice>

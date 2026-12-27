@@ -65,9 +65,10 @@ export function formatQuantity(amount: string, asset: string | null = null): str
 }
 
 /** What something changed by: money in its currency's own format, anything else as a quantity. */
-export function formatChange(quantity: string, asset: string): string {
-	return knownCurrencies.has(asset)
-		? formatMoney(quantity, asset)
+export function formatChange(quantity: string, asset: string, decimals = 0): string {
+	// Intl supports at most 100 places. A longer fraction still fits the exact quantity format.
+	return knownCurrencies.has(asset) && decimals <= 100
+		? roundMoney(quantity, asset, decimals)
 		: `${formatQuantity(quantity, asset)} ${asset}`;
 }
 

@@ -15,8 +15,7 @@
 <!--
 	On a phone each row folds into two lines. `data-fold` on a cell says where it goes: "main",
 	"detail" (under the name), "figure" (right), "action" (right, under the figure), "all" (the whole
-	width) or "hide". Transactions also have "category" and "account", placed in patterns.css, and stay
-	folded for longer.
+	width) or "hide". The transactions register folds a group of rows together.
 -->
 <table class={classes} data-ui="table" aria-label={label}>
 	{@render children()}

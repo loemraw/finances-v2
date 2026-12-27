@@ -1,13 +1,15 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { on } from 'svelte/events';
 	import { api, unwrap, type Schemas } from '$lib/api/client';
 	import { formatDate, formatMoney } from '$lib/format';
 	import { Button, focusLost, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
 	import {
-		categoryToChoose,
-		countParts,
+		categoryPostings,
 		describeAccounts,
 		describeChange,
+		describePart,
+		exactChange,
 		DIRECTIONS,
 		nameOf,
 		outcomeOf,
@@ -34,6 +36,8 @@
 		disabled: boolean;
 		/** How many rows are saving, this one included. */
 		rowsSaving: number;
+		/** Register an open editor until its row closes or disappears. */
+		editing: () => () => void;
 		/** Load the page again, and say what was saved. */
 		onsaved: (outcome: Outcome) => Promise<void>;
 	}
@@ -45,6 +49,7 @@
 		main = null,
 		disabled,
 		rowsSaving = $bindable(),
+		editing,
 		onsaved
 	}: Props = $props();
 
@@ -58,7 +63,10 @@
 	const title = $derived(titleOf(transaction));
 	const payee = $derived(transaction.payee || 'No payee');
 	const isToReview = $derived(transaction.review === 'to_review');
-	const category = $derived(categoryToChoose(transaction));
+	const parts = $derived(categoryPostings(transaction));
+	const isSplit = $derived(parts.length > 1);
+	/** Only a single posting offers a picker. Moves and trades have none. */
+	const category = $derived(parts.length === 1 ? (parts[0]?.account ?? null) : null);
 	const options = $derived.by(() => {
 		// Such as the other side of an opening balance.
 		const isElsewhere = category !== null && !names.categories.includes(category);
@@ -80,7 +88,7 @@
 	let problem = $state<string | null>(null);
 	/** Another text means that saving it has worked since. */
 	const error = $derived(failed?.text === transaction.text ? failed.told : null);
-	let row: HTMLTableRowElement | undefined = $state();
+	let row: HTMLTableSectionElement | undefined = $state();
 	/** The save that's running. It gives the new text of the transaction, or null if it failed. */
 	let running: Promise<string | null> | null = null;
 	/** A category is being saved, or waits for another save of this row. */
@@ -210,12 +218,35 @@
 		row?.querySelector<HTMLElement>(selector)?.focus();
 	}
 
+	$effect(() => {
+		if (isOpen || isNaming) return untrack(editing);
+	});
+
 	onDestroy(() => {
 		isGone = true;
 	});
 
+	/** The Details button is also the keyboard action for all the lines in the group. */
+	function openFromLine(group: HTMLTableSectionElement) {
+		if (!id) return;
+		return on(group, 'click', ({ target }) => {
+			if (
+				target instanceof Element &&
+				target.closest('[data-line]') &&
+				!target.closest('button, select') &&
+				!window.getSelection()?.toString()
+			) {
+				group.querySelector<HTMLButtonElement>('[data-details]')?.click();
+			}
+		});
+	}
+
 	const uid = $props.id();
+	const lines = $derived(isSplit ? parts : [null]);
+	const date = $derived(formatDate(transaction.date));
+	const account = $derived(describeAccounts(transaction, names));
 	const amounts = $derived(describeChange(transaction));
+	const total = $derived(isSplit ? transaction.change.map(exactChange) : amounts);
 	/** What counts for the figure that the list was opened from, if that isn't all of it. */
 	const part = $derived.by(() => {
 		const counted = transaction.counted == null ? null : formatMoney(transaction.counted, main);
@@ -231,108 +262,158 @@
 	});
 </script>
 
-<tr data-transaction={id} bind:this={row}>
-	<td class="ui-table__date" data-fold="detail">{formatDate(transaction.date)}</td>
-	<td data-fold="main">
-		<span id="{uid}-payee">{payee}</span>
-		{#if isToReview && !saving}
-			<span class="ui-table__tag ui-table__warning">To review</span>
-		{/if}
-		<SavingNote
-			{saving}
-			class={isToReview ? 'ui-table__tag' : 'ui-table__tag ui-table__tag--over'}
-		/>
-		{#if !isOpen && keptText(id)}
-			<span class="ui-table__tag">Not saved</span>
-		{/if}
-		{#if transaction.upcoming}
-			<span class="ui-table__tag">Upcoming</span>
-		{/if}
-		{#if transaction.note}
-			<span class="ui-table__comment">{transaction.note}</span>
-		{/if}
-	</td>
-	<td class="ui-table__category" data-fold="category">
-		{#if category !== null && id}
-			<SelectField
-				label="Category for {title}"
-				labelHidden
-				{options}
-				{disabled}
-				value={isNaming ? NEW : (chosen ?? category)}
-				onchoose={(value) => void choose(value)}
-			/>
-		{:else if transaction.categories.length > 1}
-			Split, {countParts(transaction)} parts
-		{:else if transaction.kind !== 'move' && transaction.kind !== 'trade'}
-			{transaction.categories.map((name) => nameOf(name, names)).join('')}
-		{/if}
-	</td>
-	<td class="ui-table__account" data-fold="account">{describeAccounts(transaction, names)}</td>
-	<td class="ui-table__number" data-fold="figure">
-		{#each amounts as amount, index (index)}
-			<div>{amount}</div>
-		{/each}
-		{#if part !== null}
-			<span class="ui-table__note">
-				counts as <span class="ui-amount">{part}</span> here
-			</span>
-		{/if}
-	</td>
-	<td class="ui-table__action" data-fold="action" data-wide={isToReview ? 'true' : undefined}>
-		{#if id}
-			<div class="ui-table__buttons">
-				{#if isToReview}
-					<Button
-						aria-describedby="{uid}-payee"
-						data-mark
-						disabled={disabled || saving}
-						onclick={markReviewed}>Mark as reviewed</Button
-					>
+{#snippet accountChange()}
+	{#each total as amount, index (index)}
+		{@const incoming = isSplit
+			? !transaction.change[index]?.quantity.startsWith('-')
+			: transaction.kind === 'income'}
+		<div data-positive={incoming || undefined}>{amount}</div>
+	{/each}
+{/snippet}
+
+{#snippet counted()}
+	<span class="ui-table__note">counts as <span class="ui-amount">{part}</span> here</span>
+{/snippet}
+
+<tbody
+	data-transaction={id}
+	data-review={isToReview || undefined}
+	data-split={isSplit || undefined}
+	data-open={isOpen || undefined}
+	bind:this={row}
+	{@attach openFromLine}
+>
+	{#each lines as posting, index (index)}
+		<tr data-line data-last={index === lines.length - 1 || undefined}>
+			<td class="ui-register__date">{date}</td>
+			<td class="ui-register__payee">
+				<div class="ui-register__who">
+					<div>
+						<strong id={index === 0 ? `${uid}-payee` : undefined}>{payee}</strong>
+						{#if index === 0}
+							{#if posting}
+								<span class="ui-announced" id="{uid}-split">Split, {parts.length} parts</span>
+							{/if}
+							{#if isToReview && !saving}
+								<span class="ui-announced">To review</span>
+							{/if}
+							<SavingNote {saving} class="ui-register__tag" />
+							{#if !isOpen && keptText(id)}
+								<span class="ui-register__tag">Not saved</span>
+							{/if}
+							{#if transaction.upcoming}
+								<span class="ui-register__tag">Upcoming</span>
+							{/if}
+							{#if transaction.note}
+								<span class="ui-register__note">{transaction.note}</span>
+							{/if}
+						{/if}
+					</div>
+					{#if id && isToReview && index === 0}
+						<Button
+							aria-describedby="{uid}-payee"
+							aria-label="Mark as reviewed"
+							data-mark
+							disabled={disabled || saving}
+							onclick={markReviewed}>Mark reviewed</Button
+						>
+					{/if}
+				</div>
+			</td>
+			<td class="ui-register__account">{account}</td>
+			<td class="ui-register__category">
+				{#if posting}
+					<span aria-hidden="true" class="ui-register__branch"></span>
+					{nameOf(posting.account, names)}
+				{:else if category !== null && id}
+					<SelectField
+						label="Category for {title}"
+						labelHidden
+						{options}
+						{disabled}
+						value={isNaming ? NEW : (chosen ?? category)}
+						onchoose={(value) => void choose(value)}
+					/>
+				{:else if category !== null}
+					{nameOf(category, names)}
 				{/if}
-				<Button
-					aria-label="Details of {title}"
-					aria-expanded={isOpen}
-					data-details
-					onclick={() => (isOpen = !isOpen)}>Details</Button
-				>
-			</div>
-		{/if}
-	</td>
-</tr>
-{#if error}
-	<tr class="ui-table__more" data-transaction={id}>
-		<td colspan="6" data-fold="all">
-			<Notice tone="error"><SaveFailure {...error} /></Notice>
-		</td>
-	</tr>
-{/if}
-{#if isNaming}
-	<tr class="ui-table__more" data-transaction={id}>
-		<td colspan="6" data-fold="all">
-			<NewCategoryForm
-				{title}
-				{direction}
-				{saving}
-				{disabled}
-				onsave={addCategory}
-				oncancel={stopNaming}
-			/>
-		</td>
-	</tr>
-{/if}
-{#if isOpen}
-	<tr class="ui-table__more" data-transaction={id}>
-		<td colspan="6" data-fold="all">
-			<TransactionDetails
-				{transaction}
-				{names}
-				{disabled}
-				{track}
-				{onsaved}
-				bind:problem
-				onclose={close}
-			/>
-		</td>
-	</tr>
-{/if}
+			</td>
+			<td class="ui-table__number">
+				{#if posting}
+					<div data-positive={posting.amount.quantity.startsWith('-') || undefined}>
+						{describePart(posting.amount)}
+					</div>
+				{:else}
+					{@render accountChange()}
+					{#if part !== null}
+						{@render counted()}
+					{/if}
+				{/if}
+			</td>
+			{#if index === 0}
+				<td class="ui-register__action" rowspan={lines.length}>
+					{#if id}
+						<Button
+							aria-label="Details of {title}"
+							aria-describedby={isSplit ? `${uid}-split` : undefined}
+							aria-expanded={isOpen}
+							data-details
+							onclick={() => (isOpen = !isOpen)}><span>Details</span></Button
+						>
+					{/if}
+				</td>
+			{/if}
+		</tr>
+	{/each}
+	{#if isSplit && ((isOpen && total.length) || part !== null)}
+		<tr class="ui-register__summary" data-line>
+			<td colspan="5">
+				{#if isOpen && total.length}
+					<div class="ui-register__total">
+						Total <div>{@render accountChange()}</div>
+					</div>
+				{/if}
+				{#if part !== null}
+					{@render counted()}
+				{/if}
+			</td>
+			<td></td>
+		</tr>
+	{/if}
+	{#if error}
+		<tr class="ui-table__more">
+			<td colspan="6" data-fold="all">
+				<Notice tone="error"><SaveFailure {...error} /></Notice>
+			</td>
+		</tr>
+	{/if}
+	{#if isNaming}
+		<tr class="ui-table__more">
+			<td colspan="6" data-fold="all">
+				<NewCategoryForm
+					{title}
+					{direction}
+					{saving}
+					{disabled}
+					onsave={addCategory}
+					oncancel={stopNaming}
+				/>
+			</td>
+		</tr>
+	{/if}
+	{#if isOpen}
+		<tr class="ui-table__more">
+			<td colspan="6" data-fold="all">
+				<TransactionDetails
+					{transaction}
+					{names}
+					{disabled}
+					{track}
+					{onsaved}
+					bind:problem
+					onclose={close}
+				/>
+			</td>
+		</tr>
+	{/if}
+</tbody>
