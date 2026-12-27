@@ -277,6 +277,27 @@ def test_what_depends_on_the_other_transactions(app: App, books: Folder) -> None
     assert saved_as_read("later", right)[0] == (WALLET, "USD", -30)
 
 
+def test_a_rest_of_nothing(app: App, books: Folder) -> None:
+    """What the others leave is zero, in more than one asset."""
+    books.fill(accounts=ACCOUNTS, entries=shop("shop"))
+    app.changes()
+    for assets in (["USD"], ["BTC", "USD"], ["BTC", "EUR", "USD"]):
+        lines = [
+            f"    {account}  {sign}5 {asset}"
+            for asset in assets
+            for account, sign in ((WALLET, "-"), (SAVINGS, ""))
+        ]
+        text = "\n".join(["2024-05-02 Shop  ; id:shop", *lines, f"    {FOOD}"])
+        reading = read(app, text, "shop")
+        *others, (_, account, amounts, is_rest, _) = parts(reading)
+        assert len(others) == len(lines)
+        assert (account, is_rest) == (FOOD, True)
+        assert not any(amounts.values()), amounts
+        save(app, "shop", text)
+        saved = [row for row in rows_in_the_books(app, "shop") if row[2]]
+        assert saved == [row for row in rows(reading) if row[2]]
+
+
 def made_up(random: Random, entry_id: str) -> tuple[str, str | None, list[int], bool]:
     """A text, its review, the lines of its parts, and whether it's one that can be saved."""
 
