@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { formatChange, formatQuantity, formatRecentDate } from '$lib/format';
+	import { formatChange, formatRecentDate } from '$lib/format';
 	import type { Account } from '../accounts/data';
 	import type { BankAccount } from './data';
 
@@ -20,8 +20,7 @@
 
 {#if at.balance !== null && at.balance_date !== null}
 	<span class="ui-rows__figure">
-		{formatQuantity(at.balance.quantity, at.balance.asset)}
-		{at.balance.asset}
+		{formatChange(at.balance.quantity, at.balance.asset)}
 		<span class="ui-rows__note">{formatRecentDate(at.balance_date)}</span>
 		{#if others !== null}
 			<span class="ui-rows__note">Your books have {others}</span>
