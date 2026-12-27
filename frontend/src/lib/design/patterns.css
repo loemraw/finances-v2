@@ -1787,9 +1787,17 @@
 		stroke-opacity: 0.22;
 	}
 
+	.ui-flow__link[data-thin] {
+		stroke-opacity: 0.7;
+	}
+
 	.ui-flow__link[data-lit] {
 		stroke: var(--color-accent);
 		stroke-opacity: 0.5;
+	}
+
+	.ui-flow__link[data-lit][data-thin] {
+		stroke-opacity: 1;
 	}
 
 	.ui-flow__node {
@@ -1812,7 +1820,12 @@
 		stroke-linejoin: round;
 	}
 
-	.ui-flow a .ui-flow__name {
+	/* Only the name looks like a link, not the amount. */
+	.ui-flow a {
+		text-decoration: none;
+	}
+
+	.ui-flow a .ui-flow__label {
 		text-decoration: underline;
 		text-decoration-skip-ink: none;
 		text-underline-offset: 0.15em;

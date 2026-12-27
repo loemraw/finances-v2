@@ -9,8 +9,12 @@
 	const GAP = 18;
 	const ROW = 30;
 	const THICK = 10;
-	/** About what a letter takes. */
-	const LETTER = 6.5;
+	/** Narrower than this, a flow needs more color to be seen. */
+	const THIN = 6;
+	/** About what the letters of a text take. Whatever isn't here is as wide as a digit. */
+	const NARROW = { width: 3.8, letters: /[ .,:;'()|/ijltfrI-]/g };
+	const WIDE = { width: 10.5, letters: /[mwA-HJ-Z&…]/g };
+	const DIGIT = 7.3;
 
 	const id = $props.id();
 	let width = $state(0);
@@ -72,22 +76,29 @@
 	const idOf = (end: string | number | { id: string }) =>
 		typeof end === 'object' ? end.id : `${end}`;
 
-	/** What fits into so much space: the name with its amount, the name, or the start of it. */
-	function fit(name: string, amount: string, space: number): { name: string; amount: string } {
-		const letters = Math.floor(space / LETTER);
-		if (name.length + amount.length + 1 <= letters) {
-			return { name, amount };
+	/** About how wide a text is. */
+	function measure(text: string): number {
+		const count = ({ letters }: { letters: RegExp }) => text.match(letters)?.length ?? 0;
+		const [narrow, wide] = [count(NARROW), count(WIDE)];
+		return narrow * NARROW.width + wide * WIDE.width + (text.length - narrow - wide) * DIGIT;
+	}
+
+	/** As much of the name as fits next to the amount, which is always there. */
+	function shorten(node: FlowNode): string {
+		const isAtSide = node.column === 0 || node.column === 3;
+		const space = isAtSide ? side : (across - 2 * side) / 3 - THICK;
+		const left = space - 17 - measure(amountOf(node, flow, main));
+		let name = node.label;
+		for (let letters = name.length - 1; letters > 0 && measure(name) > left; letters--) {
+			name = `${node.label.slice(0, letters).trimEnd()}…`;
 		}
-		return { name: name.length <= letters ? name : `${name.slice(0, letters - 1)}…`, amount: '' };
+		return name;
 	}
 </script>
 
 {#snippet shape(node: (typeof drawn)['nodes'][number])}
 	{@const { x0 = 0, x1 = 0, y0 = 0, y1 = 0 } = node}
 	{@const isFirst = node.node.column === 0}
-	{@const isLast = node.node.column === 3}
-	{@const space = isFirst || isLast ? side : (across - 2 * side) / 3 - THICK}
-	{@const text = fit(node.node.label, amountOf(node.node, flow, main), space - 12)}
 	<rect
 		class="ui-flow__node"
 		x={x0}
@@ -105,8 +116,9 @@
 		y={(y0 + y1) / 2}
 		dy="0.35em"
 		text-anchor={isFirst ? 'end' : 'start'}
-		>{text.name}{#if text.amount}<tspan class="ui-flow__amount" dx="6">{text.amount}</tspan
-			>{/if}</text
+		><tspan class="ui-flow__label">{shorten(node.node)}</tspan><tspan class="ui-flow__amount" dx="6"
+			>{amountOf(node.node, flow, main)}</tspan
+		></text
 	>
 {/snippet}
 
@@ -117,7 +129,8 @@
 			<path
 				class="ui-flow__link"
 				d={draw(link)}
-				stroke-width={Math.max(link.width ?? 0, 1)}
+				stroke-width={Math.max(link.width ?? 0, 1.5)}
+				data-thin={(link.width ?? 0) < THIN ? '' : undefined}
 				role="presentation"
 				data-lit={lit.includes(source) && lit.includes(target) ? '' : undefined}
 				onpointerenter={() => (reached = target === 'in' ? source : target)}
@@ -126,11 +139,13 @@
 		{/each}
 		{#each drawn.nodes as node (node.id)}
 			{@const { label: name, query } = node.node}
+			{@const title = shorten(node.node) === name ? null : name}
 			{#if query === null}
 				<g
 					role="presentation"
 					onpointerenter={() => (reached = node.id)}
-					onpointerleave={() => (reached = null)}>{@render shape(node)}</g
+					onpointerleave={() => (reached = null)}
+					>{#if title}<title>{title}</title>{/if}{@render shape(node)}</g
 				>
 			{:else}
 				<a
@@ -139,7 +154,8 @@
 					onpointerenter={() => (reached = node.id)}
 					onpointerleave={() => (reached = null)}
 					onfocus={() => (reached = node.id)}
-					onblur={() => (reached = null)}>{@render shape(node)}</a
+					onblur={() => (reached = null)}
+					>{#if title}<title>{title}</title>{/if}{@render shape(node)}</a
 				>
 			{/if}
 		{/each}
