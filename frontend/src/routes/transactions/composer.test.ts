@@ -1,6 +1,6 @@
-import { fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
-import { underlinedIn } from '$lib/ui/testing/editor';
+import { goToEndOf, select, underlinedIn } from '$lib/ui/testing/editor';
 import {
 	backend,
 	choose,
@@ -10,20 +10,31 @@ import {
 	textOf,
 	transactions
 } from '../accounts/testing/harness';
-import { NO_DATE, UNBALANCED, type Reading } from './testing/fake-transactions';
+import {
+	amountOfWhat,
+	EMPTY_LINE,
+	NO_DATE,
+	UNBALANCED,
+	type Reading
+} from './testing/fake-transactions';
 import {
 	addBooks,
+	askedAbout,
+	inBooks,
 	editor,
 	labels,
 	openList,
 	openText,
 	picker,
+	pressKey,
 	rewrite,
+	typeAt,
 	WHOLE_FOODS,
 	write,
 	written
 } from './testing/helpers';
 
+const NO_ANSWER = "Couldn't reach the app";
 const READ = /\/entries\/read$/;
 const STORE = 'Big Store, Dec 5';
 
@@ -57,7 +68,7 @@ describe('the labels in a text', () => {
 		for (const [line, label] of Object.entries(said)) {
 			expect(description()).toContain(`Line ${line}: ${label}`);
 		}
-		expect(written(), 'they are no part of the text').toBe(transactions.textOf(id));
+		expect(written(), 'they are no part of the text').toBe(inBooks(id));
 		expect(backend.sent).toEqual([]);
 	});
 
@@ -121,7 +132,7 @@ describe('the labels in a text', () => {
 		// Without it, hledger can't tell what an account holds or which shares are left.
 		const id = await openStore();
 		await rewrite('62.10', '70.35');
-		await waitFor(() => expect(transactions.asked.at(-1)).toBe(written()));
+		await waitFor(() => expect(askedAbout().at(-1)).toBe(written()));
 		expect(transactions.askedFor.at(-1)).toBe(id);
 	});
 
@@ -133,7 +144,7 @@ describe('the labels in a text', () => {
 			await rewrite(typed[index]!, word);
 			await wait(40);
 		}
-		await waitFor(() => expect(transactions.asked.at(-1)).toBe(written()));
+		await waitFor(() => expect(askedAbout().at(-1)).toBe(written()));
 		await wait(500);
 		expect(transactions.asked).toHaveLength(length + 1);
 	});
@@ -179,7 +190,31 @@ describe('the labels in a text', () => {
 		expect(description()).not.toContain('Groceries');
 		expect(screen.queryByRole('alert')).toBeNull();
 		await press('Save');
-		await waitFor(() => expect(transactions.textOf(id)).toContain('Expenses:Household'));
+		await waitFor(() => expect(inBooks(id)).toContain('Expenses:Household'));
+	});
+
+	it('are off when the app does not answer, which is said, and nothing typed is lost', async () => {
+		await openStore();
+		const buttons = () => {
+			const group = screen.queryByRole('group', { name: 'Change the text' });
+			return group ? within(group).queryAllByRole<HTMLButtonElement>('button') : [];
+		};
+		expect(buttons().some((button) => !button.disabled)).toBe(true);
+		backend.offline = true;
+		await rewrite('62.10', '70.35');
+		const typed = written();
+
+		await waitFor(() => expect(textOf(document.body)).toContain(NO_ANSWER), { timeout: 3000 });
+		expect(labels()).toEqual({});
+		expect(buttons().filter((button) => !button.disabled)).toEqual([]);
+		expect(written()).toBe(typed);
+		expect(editor()).toHaveFocus();
+
+		backend.offline = false;
+		await rewrite('70.35', '70.36');
+		await waitFor(() => expect(labels()[3]).toMatch(/takes the rest, .?70\.36 USD$/));
+		expect(textOf(document.body)).not.toContain(NO_ANSWER);
+		expect(buttons().some((button) => !button.disabled)).toBe(true);
 	});
 });
 
@@ -202,7 +237,7 @@ describe('a text that hledger cannot read', () => {
 		const waited = performance.now() - typedAt;
 		expect(waited).toBeGreaterThan(950);
 		expect(waited).toBeLessThan(2500);
-		expect(underlinedIn(editor()), 'the line it is about').toBe('2026-13-05 ! Big Store  ; ');
+		expect(underlinedIn(editor()), 'the line it is about').toBe('2026-13-05 ! Big Store');
 		expect(labels(), 'nothing is known about it').toEqual({});
 
 		await rewrite('2026-13-05', '2026-12-05');
@@ -213,16 +248,52 @@ describe('a text that hledger cannot read', () => {
 		expect(complaints(NO_DATE)).toBe(0);
 	});
 
-	it('is told once when saving was refused for the same reason', async () => {
+	it.each([
+		{ what: 'parts that do not add up', typed: 'Sapphire  -1.00 USD', why: UNBALANCED },
+		{ what: 'a number without an asset', typed: 'Sapphire  -62.10', why: amountOfWhat('-62.10') }
+	])('is told once when saving was refused for the same reason: $what', async ({ typed, why }) => {
 		const id = await openStore();
-		const before = transactions.textOf(id);
-		await write(before.replace('Sapphire', 'Sapphire  -1.00 USD'));
+		const before = inBooks(id);
+		await write(before.replace('Sapphire', typed));
 		await press('Save');
-		await findAlert(UNBALANCED);
+		await findAlert(why);
 		await wait(1300);
 
-		expect(complaints(UNBALANCED)).toBe(1);
-		expect(transactions.textOf(id)).toBe(before);
+		expect(complaints(why)).toBe(1);
+		expect(inBooks(id)).toBe(before);
+	});
+
+	it.each([
+		{ what: 'is empty', type: () => rewrite('62.10 USD', '62.10 USD\n') },
+		{
+			what: 'was started with Enter',
+			type: async () => {
+				goToEndOf(editor(), 2);
+				await pressKey(editor(), 'Enter');
+			}
+		}
+	])('is no error while the cursor is on a line that $what', async ({ type }) => {
+		await openStore();
+		await type();
+		expect(written().split('\n')).toHaveLength(4);
+		expect(written().split('\n')[2]!.trim()).toBe('');
+		await wait(2000);
+		expect(complaints(EMPTY_LINE)).toBe(0);
+		expect(underlinedIn(editor())).toBe('');
+
+		goToEndOf(editor(), 4);
+		await waitFor(() => expect(complaints(EMPTY_LINE)).toBe(1), { timeout: 3000 });
+	});
+
+	it('asks what a number is an amount of if it is left without an asset', async () => {
+		await openStore();
+		await rewrite('62.10 USD', '');
+		await typeAt('20');
+		await pressKey(editor(), 'Escape');
+		select(editor(), 'Big Store', 0);
+
+		await waitFor(() => expect(complaints(amountOfWhat('20'))).toBe(1), { timeout: 3000 });
+		expect(labels()).toEqual({});
 	});
 });
 
@@ -236,7 +307,7 @@ describe('the keyboard in a text', () => {
 		const typed = written();
 		await fireEvent.keyDown(editor(), { key: 'Enter', ...keys });
 
-		await waitFor(() => expect(transactions.textOf(id)).toBe(typed));
+		await waitFor(() => expect(inBooks(id)).toBe(typed));
 		expect(backend.sent).toHaveLength(1);
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
@@ -259,18 +330,18 @@ describe('the keyboard in a text', () => {
 		await rewrite('62.10', '70.35');
 		for (let count = 0; count < 3; count++) {
 			await fireEvent.keyDown(editor(), { key: 'z', ctrlKey: true });
-			expect(written()).toBe(transactions.textOf(id));
+			expect(written()).toBe(inBooks(id));
 		}
 	});
 
 	it('does not bring back a text that another change has replaced', async () => {
 		const id = await openStore();
 		await choose(picker(STORE), 'Household');
-		await waitFor(() => expect(transactions.textOf(id)).toContain('Expenses:Household'));
-		await waitFor(() => expect(written()).toBe(transactions.textOf(id)));
+		await waitFor(() => expect(inBooks(id)).toContain('Expenses:Household'));
+		await waitFor(() => expect(written()).toBe(inBooks(id)));
 
 		await fireEvent.keyDown(editor(), { key: 'z', ctrlKey: true });
-		expect(written()).toBe(transactions.textOf(id));
+		expect(written()).toBe(inBooks(id));
 	});
 
 	it('neither corrects nor capitalizes on a phone', async () => {

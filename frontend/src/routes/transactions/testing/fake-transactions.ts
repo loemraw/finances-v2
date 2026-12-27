@@ -70,6 +70,11 @@ export const NO_DATE = 'This is not a valid date, please fix it.';
 /** What hledger says about a text that doesn't add up. */
 export const NO_MOVE = "This isn't a move that a sync made out of two transactions.";
 export const UNBALANCED = 'This transaction is unbalanced.';
+/** What is said about an empty line, which ends a transaction. */
+export const EMPTY_LINE = "There's an empty line in between, and a transaction ends there.";
+/** And about a number that could be anything. */
+export const amountOfWhat = (quantity: string) =>
+	`What is ${quantity} an amount of? Write it after the number, such as ${quantity} USD.`;
 /** What is said when something else needs a look than what the list showed. */
 export const LIST_CHANGED = 'What there is to review changed since you opened it.';
 
@@ -78,13 +83,13 @@ const isCategory = (account: string) => /^(Income|Expenses):/.test(account);
 const isPosting = (line: string) => /^\s+[^\s;]/.test(line);
 const unique = (names: string[]) => [...new Set(names)];
 
-/** hledger's refusal, and the line it is about if it is a single one. */
+/** Why hledger can't read a text, in a sentence, and the line it is about if it is a single one. */
 class Unreadable extends Refusal {
 	constructor(
 		why: string,
 		readonly line: number | null
 	) {
-		super(422, `hledger: Error: -:1-3:\n1 | the text\n\n${why}`);
+		super(422, why);
 	}
 }
 
@@ -92,13 +97,17 @@ function refuse(why: string, line: number | null = null): never {
 	throw new Unreadable(why, line);
 }
 
-function readAmount(typed: string): { amount: Amount; cost: Amount | null } {
+const isNumber = (typed: string) => /^-?\d+(\.\d+)?$/.test(typed);
+const misread = (typed: string) => `There's something here that can't be read: ${typed}`;
+
+function readAmount(typed: string, line: number): { amount: Amount; cost: Amount | null } {
 	const [quantity = '', asset = '', ...rest] = typed.replaceAll(',', '').split(' ');
-	if (!/^-?\d+(\.\d+)?$/.test(quantity) || !asset) refuse(`unexpected '${typed}'`);
+	if (!isNumber(quantity)) refuse(misread(typed), line);
+	if (!asset) refuse(amountOfWhat(quantity), line);
 	const amount = { asset, quantity: printDecimal(parseDecimal(quantity)) };
 	if (rest.length === 0) return { amount, cost: null };
-	if (rest[0] !== '@@') refuse(`unexpected '${rest[0]}'`); // `@` is nothing the tests need
-	return { amount, cost: readAmount(rest.slice(1).join(' ')).amount };
+	if (rest[0] !== '@@') refuse(misread(rest[0]!), line); // `@` is nothing the tests need
+	return { amount, cost: readAmount(rest.slice(1).join(' '), line).amount };
 }
 
 /** What amounts add up to in each asset, without those that add up to nothing. */
@@ -118,19 +127,19 @@ function weight({ amount, cost }: Pick<Posting, 'amount' | 'cost'>): Amount {
 	return { asset: cost.asset, quantity: `-${cost.quantity}` };
 }
 
-function readPostings(lines: string[]): Posting[] {
-	const parts = lines.map((line) => {
-		const [said = '', ...comment] = line.split(';');
+function readPostings(lines: { line: number; text: string }[]): Posting[] {
+	const parts = lines.map(({ line, text }) => {
+		const [said = '', ...comment] = text.split(';');
 		const [account = '', ...typed] = said.trim().split(/ {2,}/);
 		const note = comment.join(';').trim() || null;
-		return { account, typed: typed.join(' '), note };
+		return { line, account, typed: typed.join(' '), note };
 	});
-	const known = parts.flatMap(({ typed }) => (typed ? [readAmount(typed)] : []));
+	const known = parts.flatMap(({ typed, line }) => (typed ? [readAmount(typed, line)] : []));
 	const rest = sum(known.map(weight));
 	const blanks = parts.length - known.length;
 	if (parts.length < 2 || blanks > 1 || rest.length > blanks) refuse(UNBALANCED);
-	return parts.map(({ account, typed, note }) => {
-		if (typed) return { account, ...readAmount(typed), note };
+	return parts.map(({ line, account, typed, note }) => {
+		if (typed) return { account, ...readAmount(typed, line), note };
 		const { asset, quantity } = rest[0] ?? { asset: 'USD', quantity: '0' };
 		const amount = { asset, quantity: printDecimal(-parseDecimal(quantity)) };
 		return { account, amount, cost: null, note };
@@ -145,13 +154,17 @@ function kindOf(postings: Posting[], change: Amount[]): Transaction['kind'] {
 }
 
 function read({ id, text: whole }: Stored): Transaction {
-	const [first = '', ...lines] = whole.split('\n');
+	const lines = whole.split('\n').map((text, index) => ({ line: index + 1, text }));
+	const first = lines.shift()!.text;
+	const last = lines.findLastIndex(({ text }) => text.trim() !== '');
+	const empty = lines.slice(0, last).find(({ text }) => text.trim() === '');
 	const header = /^(\d{4}-\d\d-\d\d) (?:([!*]) )?([^;]*)/.exec(first);
-	if (!header) refuse(`unexpected '${first.slice(0, 1)}'`, 1);
+	if (!header) refuse(misread(first), 1);
 	if (Number(header[1]!.slice(5, 7)) > 12) refuse(NO_DATE, 1);
 	const [, date = '', mark, description = ''] = header;
 	const [payee = '', ...note] = description.split('|').map((part) => part.trim());
-	const postings = readPostings(lines.filter(isPosting));
+	if (empty) refuse(EMPTY_LINE, empty.line);
+	const postings = readPostings(lines.filter(({ text }) => isPosting(text)));
 	const own = postings.filter(({ account }) => isOwn(account));
 	const change = sum(own.map(({ amount }) => amount));
 	const names = unique(postings.map(({ account }) => account));
@@ -390,23 +403,30 @@ export class FakeTransactions {
 	private join(id: string, body: Body): Answer | null {
 		if (!this.has(id)) return null;
 		only(body, ['expected', 'other', 'other_expected']);
-		const stored = this.expected(id, body);
-		const second = this.expected(required(body, 'other'), {
+		const asked = this.expected(id, body);
+		const other = this.expected(required(body, 'other'), {
 			expected: required(body, 'other_expected')
 		});
-		if (!this.halvesOf(id).some((other) => other.id === second.id)) {
+		if (!this.halvesOf(id).some((half) => half.id === other.id)) {
 			throw new Refusal(422, "These aren't the two halves of a move");
 		}
-		const [first = ''] = stored.text.split('\n');
-		const [own] = this.get(id).change;
-		const [account] = this.get(second.id).accounts;
-		const written = (name: string, { asset, quantity }: Amount) =>
-			`    ${name}  ${quantity} ${asset}`;
-		const text = [first, written(this.get(id).accounts[0]!, own!), `    ${account!}`].join('\n');
-		return this.backend.write(`Join ${this.get(id).payee}`, () => {
-			this.edit(id, text);
+		// As in a move that a sync recognized, the one where the money left takes in the other.
+		const isFirst = this.get(asked.id).change[0]!.quantity.startsWith('-');
+		const [stored, second] = isFirst ? [asked, other] : [other, asked];
+		const [left, arrived] = [this.get(stored.id), this.get(second.id)];
+		const [own] = left.change;
+		const [from, to] = [left.accounts[0]!, arrived.accounts[0]!];
+		const date = left.date < arrived.date ? left.date : arrived.date;
+		const name = [from, to].map((account) => account.split(':').at(-1)).join(' → ');
+		const text = [
+			`${date} * ${name}`,
+			`    ${from}  ${own!.quantity} ${own!.asset}`,
+			`    ${to}`
+		].join('\n');
+		return this.backend.write(`Join ${this.get(stored.id).payee}`, () => {
+			this.edit(stored.id, text);
 			this.stored.splice(this.stored.indexOf(second), 1);
-			return { status: 200, body: this.get(id) };
+			return { status: 200, body: this.get(stored.id) };
 		});
 	}
 

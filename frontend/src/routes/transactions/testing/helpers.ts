@@ -176,8 +176,20 @@ export async function fillInCategory(name: string, direction: Direction) {
 /** The field with the text of a transaction. */
 export const editor = () => screen.getByRole('textbox', { name: 'hledger text' });
 
+/**
+ * A text without the transaction's id. It isn't something to edit, so tests don't care whether it's
+ * in the editor and hidden, or not there at all.
+ */
+export const withoutId = (text: string) => text.replace(/ {2}; id:t\d+(?=\n|$)/, '');
+
 /** What is typed there. */
-export const written = () => textIn(editor());
+export const written = () => withoutId(textIn(editor()));
+
+/** The same of what is in the books. */
+export const inBooks = (id: string) => withoutId(transactions.textOf(id));
+
+/** The texts that hledger was asked about, the last one at the end. */
+export const askedAbout = () => transactions.asked.map(withoutId);
 
 /** Types something else over all of it. */
 export async function write(text: string): Promise<void> {
@@ -207,6 +219,13 @@ const shortNameOf = (said: string) =>
 export function suggested(): string[] {
 	const list = screen.queryByRole('listbox', { name: 'Suggestions' });
 	return list ? within(list).getAllByRole('option').map(textOf).map(shortNameOf) : [];
+}
+
+/** Those that Enter would take, which is one at most. */
+export function marked(): string[] {
+	const list = screen.queryByRole('listbox', { name: 'Suggestions' });
+	if (!list) return [];
+	return within(list).queryAllByRole('option', { selected: true }).map(textOf).map(shortNameOf);
 }
 
 export const suggestion = (name: string | RegExp) =>
@@ -250,7 +269,7 @@ export const labels = () => labelsIn(editor());
 /** Opens a transaction, and returns its text once it is there. */
 export async function openText(who: string, id: string): Promise<string> {
 	await fireEvent.click(detailsOf(who));
-	await waitFor(() => expect(written()).toBe(transactions.textOf(id)));
+	await waitFor(() => expect(written()).toBe(inBooks(id)));
 	return written();
 }
 

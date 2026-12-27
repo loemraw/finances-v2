@@ -13,6 +13,7 @@ import {
 } from '../accounts/testing/harness';
 import {
 	addBooks,
+	inBooks,
 	backInList,
 	click,
 	detailsOf,
@@ -100,10 +101,10 @@ describe('a text that is not saved', () => {
 		await reopen();
 		expect(written()).toBe(typed);
 		await waitFor(() => expect(said()).toBe(true));
-		expect(transactions.textOf(id)).toBe(before);
+		expect(inBooks(id)).toBe(before);
 
 		await press('Save');
-		await waitFor(() => expect(transactions.textOf(id)).toBe(typed));
+		await waitFor(() => expect(inBooks(id)).toBe(typed));
 		await noEditor();
 		await settle();
 		await reopen();
@@ -153,7 +154,7 @@ describe('a text that is not saved', () => {
 			await findAlert(CHANGED);
 			await waitFor(() => expect(textOf(document.body)).toContain('paid twice'));
 		}
-		expect(transactions.textOf(id)).toBe(theirs);
+		expect(inBooks(id)).toBe(theirs);
 		expect(written()).toBe(typed);
 	});
 
@@ -169,7 +170,7 @@ describe('a text that is not saved', () => {
 		await visit(LIST);
 		await reopen();
 		await press('Save');
-		await waitFor(() => expect(transactions.textOf(id)).toBe(typed));
+		await waitFor(() => expect(inBooks(id)).toBe(typed));
 		await settle();
 		expect(asksBeforeClosing(), 'once it is saved').toBe(false);
 	});

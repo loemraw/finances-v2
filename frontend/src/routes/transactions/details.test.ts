@@ -15,6 +15,7 @@ import {
 import { UNBALANCED } from './testing/fake-transactions';
 import {
 	addBooks,
+	inBooks,
 	askToDelete,
 	detailsOf,
 	expectMoney,
@@ -24,6 +25,7 @@ import {
 	openText,
 	picker,
 	WHOLE_FOODS,
+	withoutId,
 	words,
 	write,
 	written
@@ -72,8 +74,10 @@ describe('the details of a transaction', () => {
 		await settle();
 
 		// Either only the second one is open now, or each has a field of its own.
-		const values = (await screen.findAllByRole('textbox', { name: LABEL })).map(textIn);
-		const [first, second] = [wholeFoods, hardware].map((id) => transactions.textOf(id));
+		const values = (await screen.findAllByRole('textbox', { name: LABEL })).map((box) =>
+			withoutId(textIn(box))
+		);
+		const [first, second] = [wholeFoods, hardware].map(inBooks);
 		expect(values.length === 1 ? values : [...values].sort()).toEqual(
 			values.length === 1 ? [second] : [first, second].sort()
 		);
@@ -91,7 +95,7 @@ describe('editing the text', () => {
 
 		await waitFor(() => expectMoney(words('Corner shop, Dec 1'), '−48.20'));
 		expect(transactions.get(wholeFoods)).toMatchObject({ payee: 'Corner shop' });
-		expect(transactions.textOf(wholeFoods)).toContain('; receipt in the drawer');
+		expect(inBooks(wholeFoods)).toContain('; receipt in the drawer');
 		expect(transactions.all).toHaveLength(4);
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
@@ -101,7 +105,7 @@ describe('editing the text', () => {
 		{ why: 'the app is unreachable', reason: "Couldn't reach the app" }
 	])('keeps what was typed when $why', async ({ reason }) => {
 		const { wholeFoods } = addBooks();
-		const before = transactions.textOf(wholeFoods);
+		const before = inBooks(wholeFoods);
 		await openList();
 		await openText(WHOLE_FOODS, wholeFoods);
 		const balanced = before.replace('84.20', '48.20');
@@ -115,11 +119,11 @@ describe('editing the text', () => {
 		backend.offline = false;
 		await settle();
 		expect(written()).toBe(typed);
-		expect(transactions.textOf(wholeFoods)).toBe(before);
+		expect(inBooks(wholeFoods)).toBe(before);
 
 		await write(balanced);
 		await press('Save');
-		await waitFor(() => expect(transactions.textOf(wholeFoods)).toBe(balanced));
+		await waitFor(() => expect(inBooks(wholeFoods)).toBe(balanced));
 		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 	});
 
@@ -140,11 +144,11 @@ describe('editing the text', () => {
 		};
 		await waitFor(() => expect(shown()).toContain('paid twice'));
 		expect(written()).toBe(mine);
-		expect(transactions.textOf(wholeFoods)).toBe(theirs);
+		expect(inBooks(wholeFoods)).toBe(theirs);
 
 		// Having seen both, someone can still decide for what they typed.
 		await press('Save');
-		await waitFor(() => expect(transactions.textOf(wholeFoods)).toBe(mine));
+		await waitFor(() => expect(inBooks(wholeFoods)).toBe(mine));
 	});
 
 	it('changes nothing when cancelled', async () => {
@@ -216,7 +220,7 @@ describe('a text that nobody has typed in', () => {
 		const mine = theirs.replace('84.20', '48.20');
 		await write(mine);
 		await press('Save');
-		await waitFor(() => expect(transactions.textOf(id)).toBe(mine));
+		await waitFor(() => expect(inBooks(id)).toBe(mine));
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
@@ -227,8 +231,8 @@ describe('a text that nobody has typed in', () => {
 		await choose(picker(WHOLE_FOODS), 'Household');
 		await waitFor(() => expect(backend.saved).toHaveLength(1));
 
-		expect(transactions.textOf(wholeFoods)).toContain('Expenses:Household');
-		await expectTakenOver(transactions.textOf(wholeFoods));
+		expect(inBooks(wholeFoods)).toContain('Expenses:Household');
+		await expectTakenOver(inBooks(wholeFoods));
 	});
 
 	it('is replaced when the list loads again for another row', async () => {
@@ -251,7 +255,7 @@ describe('a text that nobody has typed in', () => {
 
 		expect(written()).toBe(mine);
 		await waitFor(() => expect(pageText()).toContain(NEWER));
-		expect(transactions.textOf(id)).toBe(theirs);
+		expect(inBooks(id)).toBe(theirs);
 	});
 });
 
@@ -284,7 +288,7 @@ describe('deleting', () => {
 		await openText(WHOLE_FOODS, wholeFoods);
 		await askToDelete();
 		if (reason === CHANGED) {
-			const text = transactions.textOf(wholeFoods);
+			const text = inBooks(wholeFoods);
 			transactions.edit(wholeFoods, text.replace('coupon', 'voucher'));
 		} else backend.failNext('DELETE', /./, reason);
 
