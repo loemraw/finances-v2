@@ -167,6 +167,14 @@ class Journal:
             found[part.account] -= self.spent(part)
         return {place: effect for place, effect in found.items() if effect}
 
+    def split(self, accounts: Collection[str], start: str, end: str) -> list[str]:
+        """Payees of what had something come from one place and go to another, besides these."""
+        signs = defaultdict(set)
+        for part in self.others(accounts, start, end):
+            if effect := self.spent(part):
+                signs[part.entry, part.payee].add(effect > 0)
+        return sorted({payee for (_, payee), both in signs.items() if len(both) == 2})
+
     def by_prices(self, accounts: Collection[str], start: str, end: str) -> Amounts:
         """For each asset, what it's worth more than before and than what was paid since."""
         found: Amounts = defaultdict(Decimal)
@@ -256,6 +264,9 @@ def explained(
         assert reason["kind"] == kind_of(reason["account"]), reason
         if queries:
             _check_query(app, journal, accounts, start, end, reason)
+
+    split = change["money"]["split"]
+    assert sorted(split) == (journal.split(accounts, start, end) if account else [])
 
     # Here, what did nothing isn't listed.
     effects = effects_of(change["prices"]["reasons"], "asset")
