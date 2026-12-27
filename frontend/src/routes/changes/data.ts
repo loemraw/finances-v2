@@ -1,7 +1,7 @@
 import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import { withBook, type Asset, type Failed, type Fetch, type Ready } from '$lib/books/book';
 import { addDays, daysBetween, isDay, monthsBefore } from '$lib/days';
-import { formatRecentDate } from '$lib/format';
+import { formatGain, formatList, formatRecentDate } from '$lib/format';
 import type { SelectGroup, SelectOption } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
 import { placeName } from '../budgets/data';
@@ -108,6 +108,9 @@ export function loadLater(day: string): Promise<Later | null> {
 	return unwrap(api.GET('/api/changes/later', { params: { query: { day } } }));
 }
 
+/** Where the part about what changed afterwards is on the page. */
+export const AFTERWARDS = 'changed-afterwards';
+
 /** Another day than those that the picker knows. */
 export const OTHER = 'other';
 
@@ -172,6 +175,40 @@ export function reasonName(
 		: placeName(account, accounts);
 }
 
+/** Whether prices did more than money, so that they come first. This is only about the order. */
+export function isMostlyPrices({ money, prices }: Change): boolean {
+	return Math.abs(Number(prices.total)) > Math.abs(Number(money.total));
+}
+
+/**
+ * What to say about payees with reasons of both signs, such as a paycheck of which only a part went
+ * to this account. All its other parts are among the reasons.
+ */
+export function splitWords(reasons: Reason[]): string | null {
+	// The largest part is alone on its side, so its sign is the one of all of them together.
+	const largest = [...reasons].sort(
+		(a, b) => Math.abs(Number(b.effect)) - Math.abs(Number(a.effect))
+	);
+	const signs = new Map<string, boolean[]>();
+	for (const { payees, effect } of largest) {
+		for (const payee of payees) {
+			signs.set(payee, [...(signs.get(payee) ?? []), effect.startsWith('-')]);
+		}
+	}
+	const split = [...signs].filter(([, isOut]) => new Set(isOut).size > 1);
+	if (split.length === 0) {
+		return null;
+	}
+	const isOne = split.length === 1;
+	const ways = new Set(split.map(([, isOut]) => (isOut[0] ? 'went out' : 'came in')));
+	const names = formatList(split.map(([payee]) => payee));
+	return (
+		`${names} ${isOne ? 'was' : 'were'} split between several places. All of ` +
+		`${isOne ? 'its' : 'their'} parts are listed, and together they're what ` +
+		`${[...ways].sort().join(' or ')} here.`
+	);
+}
+
 /** "since Dec 24", "on Dec 24" for a single day, or "from Dec 10 to Dec 12". */
 export function periodWords(since: string, until: string, today: string): string {
 	if (until === today) {
@@ -180,4 +217,23 @@ export function periodWords(since: string, until: string, today: string): string
 	return addDays(since, 1) === until
 		? `on ${formatRecentDate(until)}`
 		: `from ${formatRecentDate(since)} to ${formatRecentDate(until)}`;
+}
+
+/** The answer in a few words: "Net worth: +$346.07 since Dec 24". */
+export function sayChange({
+	change,
+	of,
+	since,
+	until,
+	today,
+	main,
+	accounts
+}: ChangesData): string {
+	if (!('value' in change)) {
+		return '';
+	}
+	const { value } = change.value.change;
+	const name = of === null ? 'Net worth' : placeName(of, accounts);
+	const figure = value === null ? 'no price' : formatGain(value, main);
+	return `${name}: ${figure} ${periodWords(since, until, today)}`;
 }

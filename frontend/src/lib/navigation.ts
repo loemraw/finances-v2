@@ -70,6 +70,11 @@ export function transactionSearch({ date, payee }: { date: string; payee: string
 	return `date:${date} ${term('desc', literally(payee))}`;
 }
 
+/** The search for one transaction by its id, which finds it whatever becomes of it. */
+export function idSearch(id: string): string {
+	return term('tag', `id=^${literally(id)}$`);
+}
+
 /** The address one level up, or null for a main section. */
 export function upFrom(pathname: string): string | null {
 	const parents = pathname.split('/').filter(Boolean).slice(0, -1);

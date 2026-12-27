@@ -1664,6 +1664,16 @@
 		grid-column: 1 / -1;
 	}
 
+	/* Only for screen readers, such as the figure that comes after something was chosen. */
+	.ui-announced {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
 	/* What the page answers, before any of the details. */
 	.ui-answer {
 		margin-bottom: var(--space-4);
@@ -1681,6 +1691,24 @@
 		font-variant-numeric: tabular-nums;
 		letter-spacing: -0.02em;
 		white-space: nowrap;
+	}
+
+	.ui-answer__books {
+		display: flex;
+		flex-wrap: wrap;
+		column-gap: var(--space-4);
+	}
+
+	.ui-answer__books a {
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--layout-touch-min);
+	}
+
+	@media (min-width: 768px) {
+		.ui-answer__books a {
+			min-height: auto;
+		}
 	}
 
 	.ui-answer__note {

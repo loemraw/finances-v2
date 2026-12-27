@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
-	import { reload } from '$lib/moves';
+	import { backToLink, reload } from '$lib/moves';
 	import { focusLost, LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import MonthFigure from '../budgets/MonthFigure.svelte';
 	import {
@@ -12,6 +12,7 @@
 		periodAround,
 		periodTitle,
 		periodWords,
+		sayFlow,
 		type Period
 	} from './data';
 	import FlowDiagram from './FlowDiagram.svelte';
@@ -23,6 +24,19 @@
 
 	let shown = untrack(() => data);
 
+	/** Back puts the focus on the link that someone left by. */
+	export const snapshot = backToLink(findTitle);
+
+	/** The new figures after another period was chosen, for screen readers. */
+	let said = $state('');
+
+	function findTitle(): HTMLElement | null {
+		return (
+			document.querySelector<HTMLElement>('[data-period-title], [data-retry]') ??
+			document.querySelector('h1')
+		);
+	}
+
 	function ask(period: Period) {
 		void goto(periodAddress(period), { keepFocus: true, noScroll: true });
 	}
@@ -31,11 +45,8 @@
 	$effect(() => {
 		if (data !== shown) {
 			shown = data;
-			void focusLost(
-				() =>
-					document.querySelector<HTMLElement>('[data-period-title], [data-retry]') ??
-					document.querySelector('h1')
-			);
+			said = data.state === 'ready' ? sayFlow(data) : '';
+			void focusLost(findTitle);
 		}
 	});
 </script>
@@ -73,7 +84,12 @@
 	<PeriodPicker {today} {period} onask={ask} />
 	<div class="ui-section__header">
 		<h2 class="ui-section__title" tabindex="-1" data-period-title>{periodTitle(period)}</h2>
-		<nav class="ui-views" aria-label="Period" data-sveltekit-keepfocus data-sveltekit-noscroll>
+		<nav
+			class="ui-views"
+			aria-label="Earlier or later"
+			data-sveltekit-keepfocus
+			data-sveltekit-noscroll
+		>
 			<a href={periodAddress(periodAfter(period, -1))}>Previous</a>
 			<a href={periodAddress(periodAfter(period, 1))}>Next</a>
 			{#if period.kind !== 'days' && !isCurrent(period, today)}
@@ -95,3 +111,5 @@
 		<p>No money came in or went out {periodWords(period)}.</p>
 	{/if}
 {/if}
+
+<p class="ui-announced" role="status">{said}</p>

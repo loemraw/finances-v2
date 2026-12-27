@@ -177,3 +177,14 @@ export function fullName(node: FlowNode, flow: Flow): string {
 		? `${group.label}: ${node.label}`
 		: node.label;
 }
+
+/** The figures in a few words, for when another period was chosen. */
+export function sayFlow({ flow, period, main }: FlowData): string {
+	const say = ({ value }: Flow['in']) => (value === null ? 'no price' : formatMoney(value, main));
+	const figures = [
+		`money in ${say(flow.in)}`,
+		`money out ${say(flow.out)}`,
+		`left over ${say(flow.left)}`
+	];
+	return `${periodTitle(period)}: ${figures.join(', ')}`;
+}

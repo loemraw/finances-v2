@@ -2,23 +2,24 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { reasonFor } from '$lib/api/client';
 	import { formatDate, formatGain, formatMoney, formatRecentDate, isVisible } from '$lib/format';
+	import { idSearch, searchAddress } from '$lib/navigation';
 	import { Button, LoadProblem, Table } from '$lib/ui';
 	import type { Account } from '../accounts/data';
 	import { placeName } from '../budgets/data';
 	import { describeAccounts, type Names } from '../transactions/data';
-	import { loadLater, type Later } from './data';
+	import { AFTERWARDS, loadLater, type Later } from './data';
 
 	interface Props {
 		/** The day whose figure someone may remember. */
 		day: string;
 		main: string;
 		accounts: Account[];
+		/** It takes longer than the page, which doesn't wait for it. Null if there's nothing to say. */
+		later: Later | null;
 	}
 
-	let { day, main, accounts }: Props = $props();
+	let { day, main, accounts, later = $bindable() }: Props = $props();
 
-	/** It takes longer than the page, which doesn't wait for it. */
-	let later = $state.raw<Later | null>(null);
 	let problem = $state<string | null>(null);
 	let isOpen = $state(false);
 	let isGone = false;
@@ -26,7 +27,6 @@
 
 	const SINCE = { added: 'Added', changed: 'Changed', deleted: 'Deleted' };
 
-	const id = $props.id();
 	const count = $derived(later?.transactions.length ?? 0);
 	const others = $derived(later && isVisible(later.others, main) ? later.others : null);
 	const names = $derived<Names>({
@@ -46,13 +46,16 @@
 		}
 	}
 
-	onMount(() => void load());
+	onMount(() => {
+		later = null;
+		void load();
+	});
 	onDestroy(() => (isGone = true));
 </script>
 
 {#if problem !== null || later}
-	<section class="ui-budget" aria-labelledby="{id}-title" bind:this={section}>
-		<h3 id="{id}-title" class="ui-section__title" tabindex="-1">What changed since</h3>
+	<section class="ui-budget" aria-labelledby={AFTERWARDS} bind:this={section}>
+		<h3 id={AFTERWARDS} class="ui-section__title" tabindex="-1">Changed afterwards</h3>
 		{#if problem !== null}
 			<LoadProblem
 				reason={problem}
@@ -86,7 +89,7 @@
 					</Button>
 				</div>
 				{#if isOpen}
-					<Table label="What changed since" class="ui-table--reasons">
+					<Table label="Changed afterwards" class="ui-table--reasons">
 						<thead>
 							<tr>
 								<th scope="col" data-fold="main">Payee</th>
@@ -98,7 +101,13 @@
 							{#each later.transactions as transaction, index (transaction.id || index)}
 								<tr>
 									<th scope="row" data-fold="main">
-										<span>{transaction.payee || 'No payee'}</span>
+										{#if transaction.id && transaction.since !== 'deleted'}
+											<a href={searchAddress(idSearch(transaction.id))}
+												>{transaction.payee || 'No payee'}</a
+											>
+										{:else}
+											<span>{transaction.payee || 'No payee'}</span>
+										{/if}
 										<span class="ui-table__tag">{SINCE[transaction.since]}</span>
 									</th>
 									<td data-fold="detail">

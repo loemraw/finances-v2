@@ -2,10 +2,11 @@
 	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
-	import { reload } from '$lib/moves';
+	import { backToLink, reload } from '$lib/moves';
 	import { changesAddress } from '$lib/navigation';
 	import { LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import Answer from './Answer.svelte';
+	import { sayChange } from './data';
 	import Pickers from './Pickers.svelte';
 	import type { PageProps } from './$types';
 
@@ -13,10 +14,19 @@
 
 	let shown = untrack(() => data);
 
+	/** Back puts the focus on the link that someone left by. */
+	export const snapshot = backToLink(findAnswer);
+
+	/** What was chosen, until it's answered. Another choice in the meantime adds to it. */
+	let chosen = $state.raw<{ since: string; until: string; of: string | null } | null>(null);
+	/** The new figure after something was chosen, for screen readers. */
+	let said = $state('');
+
 	/** Go to what was chosen, without moving anything that's in view. */
 	function ask(asked: { since?: string; until?: string; of?: string | null }) {
 		if (data.state === 'ready') {
-			const { today, since, until, of } = { ...data, ...asked };
+			const { today, since, until, of } = { ...data, ...chosen, ...asked };
+			chosen = { since, until, of };
 			// Without a last day, a link that someone keeps goes on until the day it's opened.
 			const address = changesAddress({ since, until: until === today ? null : until, of });
 			void goto(address, { keepFocus: true, noScroll: true });
@@ -27,16 +37,22 @@
 	async function arrive() {
 		await tick();
 		if (!document.activeElement?.closest('[data-stay]')) {
-			const answer =
-				document.querySelector<HTMLElement>('[data-answer], [data-retry]') ??
-				document.querySelector('h1');
-			answer?.focus({ preventScroll: true });
+			findAnswer()?.focus({ preventScroll: true });
 		}
+	}
+
+	function findAnswer(): HTMLElement | null {
+		return (
+			document.querySelector<HTMLElement>('[data-answer], [data-retry]') ??
+			document.querySelector('h1')
+		);
 	}
 
 	$effect(() => {
 		if (data !== shown) {
 			shown = data;
+			said = untrack(() => chosen) && data.state === 'ready' ? sayChange(data) : '';
+			chosen = null;
 			void arrive();
 		}
 	});
@@ -63,6 +79,8 @@
 		<div><LinkButton href="/accounts">Choose it on the Accounts page</LinkButton></div>
 	</div>
 {:else}
-	<Pickers {...data} onask={ask} />
+	<Pickers {...data} {...chosen} onask={ask} />
 	<Answer {data} />
 {/if}
+
+<p class="ui-announced" role="status">{said}</p>

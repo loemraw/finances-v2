@@ -4,13 +4,22 @@
 	import { reload } from '$lib/moves';
 	import { LoadProblem } from '$lib/ui';
 	import MissingPrices from '../budgets/MissingPrices.svelte';
-	import ChangedSince from './ChangedSince.svelte';
+	import ChangedAfterwards from './ChangedAfterwards.svelte';
 	import DaysTable from './DaysTable.svelte';
 	import MoneyTable from './MoneyTable.svelte';
 	import PricesTable from './PricesTable.svelte';
 	import WorthLine from './WorthLine.svelte';
 	import { placeName } from '../budgets/data';
-	import { LISTED, periodWords, type ChangesData } from './data';
+	import {
+		AFTERWARDS,
+		isMostlyPrices,
+		LISTED,
+		periodWords,
+		splitWords,
+		type Change,
+		type ChangesData,
+		type Later
+	} from './data';
 
 	let { data }: { data: ChangesData } = $props();
 
@@ -23,11 +32,52 @@
 		const priced = change?.prices.reasons.filter((r) => r.is_first).map((r) => r.asset) ?? [];
 		return change?.change.missing.filter((asset) => !priced.includes(asset)) ?? [];
 	});
+	const isPricesFirst = $derived(change !== null && isMostlyPrices(change));
+	const hasMoney = $derived(change !== null && isVisible(change.money.total, main));
+	const hasPrices = $derived(change !== null && isVisible(change.prices.total, main));
+	const split = $derived(of === null || !change ? null : splitWords(change.money.reasons));
+	/** What the books said about the first day back then, if that's something else. */
+	let later = $state.raw<Later | null>(null);
 	const name = $derived(of === null ? 'Net worth' : placeName(of, accounts));
 	const isDay = $derived(addDays(since, 1) === until);
 	const money = (amount: string | null) =>
 		amount === null ? 'No price' : formatMoney(amount, main);
 </script>
+
+{#snippet moneyPart(change: Change)}
+	<section class="ui-budget" aria-labelledby="{id}-money">
+		<div class="ui-total">
+			<h3 id="{id}-money" class="ui-section__title">Money</h3>
+			<strong class="ui-total__figure">{formatGain(change.money.total, main)}</strong>
+		</div>
+		{#if split}
+			<p>{split}</p>
+		{/if}
+		{#if change.money.reasons.length > 0}
+			<MoneyTable reasons={change.money.reasons} {main} {accounts} />
+		{:else}
+			<p>
+				{unpriced.length > 0
+					? 'Nothing that has a price came in or went out.'
+					: 'No money came in or went out.'}
+			</p>
+		{/if}
+	</section>
+{/snippet}
+
+{#snippet pricesPart(change: Change)}
+	<section class="ui-budget" aria-labelledby="{id}-prices">
+		<div class="ui-total">
+			<h3 id="{id}-prices" class="ui-section__title">Prices</h3>
+			<strong class="ui-total__figure">{formatGain(change.prices.total, main)}</strong>
+		</div>
+		{#if change.prices.reasons.length > 0}
+			<PricesTable reasons={change.prices.reasons} {main} {assets} />
+		{:else}
+			<p>Prices changed nothing.</p>
+		{/if}
+	</section>
+{/snippet}
 
 {#if change}
 	<div class="ui-answer">
@@ -39,12 +89,32 @@
 			{/if}
 			{periodWords(since, until, today)}
 		</h2>
-		<p>
-			<span class="ui-amount">{money(change.start.value)}</span>
-			{until === today ? 'then' : isDay ? 'the day before' : `on ${formatRecentDate(since)}`},
-			<span class="ui-amount">{money(change.end.value)}</span>
-			{until === today ? 'now' : isDay ? 'at the end of it' : `on ${formatRecentDate(until)}`}
-		</p>
+		{#if change.change.value !== null && (hasMoney || hasPrices)}
+			<p>
+				{#if isPricesFirst}
+					Prices <span class="ui-amount">{formatGain(change.prices.total, main)}</span>, money
+					<span class="ui-amount">{formatGain(change.money.total, main)}</span>
+				{:else}
+					Money <span class="ui-amount">{formatGain(change.money.total, main)}</span>, prices
+					<span class="ui-amount">{formatGain(change.prices.total, main)}</span>
+				{/if}
+			</p>
+		{/if}
+		<div class="ui-answer__books">
+			<p>
+				<span class="ui-amount">{money(change.start.value)}</span>
+				{until === today ? 'then' : isDay ? 'the day before' : `on ${formatRecentDate(since)}`},
+				<span class="ui-amount">{money(change.end.value)}</span>
+				{until === today ? 'now' : isDay ? 'at the end of it' : `on ${formatRecentDate(until)}`}
+			</p>
+			{#if of === null && later}
+				<p>
+					<a href="#{AFTERWARDS}"
+						>The books said {formatMoney(later.said, main)} for {formatRecentDate(since)} at the time</a
+					>
+				</p>
+			{/if}
+		</div>
 		{#if unpriced.length > 0}
 			<p class="ui-answer__note"><MissingPrices missing={unpriced} {assets} /></p>
 		{/if}
@@ -58,33 +128,13 @@
 {/if}
 
 {#if change}
-	<section class="ui-budget" aria-labelledby="{id}-money">
-		<div class="ui-total">
-			<h3 id="{id}-money" class="ui-section__title">Money</h3>
-			<strong class="ui-total__figure">{formatGain(change.money.total, main)}</strong>
-		</div>
-		{#if change.money.reasons.length > 0}
-			<MoneyTable reasons={change.money.reasons} {main} {accounts} />
-		{:else}
-			<p>
-				{unpriced.length > 0
-					? 'Nothing that has a price came in or went out.'
-					: 'No money came in or went out.'}
-			</p>
-		{/if}
-	</section>
-
-	<section class="ui-budget" aria-labelledby="{id}-prices">
-		<div class="ui-total">
-			<h3 id="{id}-prices" class="ui-section__title">Prices</h3>
-			<strong class="ui-total__figure">{formatGain(change.prices.total, main)}</strong>
-		</div>
-		{#if change.prices.reasons.length > 0}
-			<PricesTable reasons={change.prices.reasons} {main} {assets} />
-		{:else}
-			<p>Prices changed nothing.</p>
-		{/if}
-	</section>
+	{#if isPricesFirst}
+		{@render pricesPart(change)}
+		{@render moneyPart(change)}
+	{:else}
+		{@render moneyPart(change)}
+		{@render pricesPart(change)}
+	{/if}
 
 	{#if change.not_explained !== null && isVisible(change.not_explained, main)}
 		<section class="ui-budget" aria-labelledby="{id}-rest">
@@ -99,7 +149,7 @@
 
 {#if of === null}
 	{#key since}
-		<ChangedSince day={since} {main} {accounts} />
+		<ChangedAfterwards day={since} {main} {accounts} bind:later />
 	{/key}
 {/if}
 
