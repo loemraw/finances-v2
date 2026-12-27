@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from app.books import Books, asset_name, quantity, query_terms
+from app.books import Books, MonthlyRule, asset_name, quantity, query_terms
 from app.config import Settings
 from app.services.errors import (
     ConflictError,
@@ -1937,6 +1937,105 @@ def test_the_first_entry_cannot_be_undone(home: Home, found: bool) -> None:
         assert home.state() == before
         with books.write("Later") as draft:
             draft.declare_account("Expenses:Rent")
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "",
+        "commodity USD",
+        "commodity 1,000.00 USD",
+        "commodity 1.000,00 USD",
+    ],
+)
+def test_a_target_is_the_number_that_hledger_reads(home: Home, directive: str) -> None:
+    books = home.create()
+    numbers = ["1,500", "1.500", "1,500.00", "1,500,000"]
+    accounts = [f"Expenses:{letter}" for letter in "ABCD"]
+    declared = "".join(f"account {account}\n" for account in accounts)
+    home.append("accounts.journal", f"\n{declared}{directive}\n")
+    for account, number in zip(accounts, numbers, strict=True):
+        home.append(
+            "budget.journal",
+            f"\n~ monthly from 2026-01\n    ({account})  {number} USD\n",
+        )
+
+    read = {
+        rule.account: rule.number
+        for rule in books.rules()
+        if isinstance(rule, MonthlyRule)
+    }
+    forecast = home.hledger("print", "--forecast=2026-01-01..2026-02-01", "-O", "json")
+    meant = {}
+    for transaction in json.loads(forecast):
+        [posting] = transaction["tpostings"]
+        number = posting["pamount"][0]["aquantity"]
+        meant[posting["paccount"]] = Decimal(number["decimalMantissa"]).scaleb(
+            -number["decimalPlaces"]
+        )
+    assert sorted(meant) == accounts
+    assert read == meant
+
+
+@pytest.mark.parametrize(
+    ("after_name", "line_end"),
+    [("", "\n"), (" ", "\n"), ("", "\r\n")],
+    ids=["plain", "space after the name", "Windows line endings"],
+)
+def test_an_account_line_by_hand_keeps_its_settings(
+    home: Home, books: Books, after_name: str, line_end: str
+) -> None:
+    text = (
+        "; by hand\n"
+        "account Assets:Checking  ; kind:checking\n"
+        f"account Assets:Cash{after_name}\n"
+        "    ; from the drawer\n"
+        "    ; kind:cash, last4:1234\n"
+        "account Expenses:Food\n"
+        "commodity USD\n"
+    ).replace("\n", line_end)
+    file = home.path / "accounts.journal"
+    file.write_bytes(text.encode())
+
+    assert books.accounts() == {
+        "Assets:Checking": {"kind": "checking"},
+        "Assets:Cash": {"kind": "cash", "last4": "1234"},
+        "Expenses:Food": {},
+    }
+    with books.write("Edit") as draft:
+        draft.tag_account("Assets:Cash", {"last4": "9876"})
+    assert file.read_bytes() == text.replace("1234", "9876").encode()
+
+
+def test_two_lines_about_one_account_are_read_and_changed_as_one(
+    home: Home, books: Books
+) -> None:
+    """An earlier version added the second line, because of the space in the first."""
+    (home.path / "accounts.journal").write_text(
+        "account Assets:Cash \n"
+        "    ; from the drawer\n"
+        "    ; kind:cash, last4:1234, bank:River Bank\n"
+        "account Expenses:Food\n"
+        "commodity USD\n"
+        "account Assets:Cash  ; kind:savings, last4:9876, note:rainy day\n"
+    )
+    tags = {
+        "kind": "savings",
+        "last4": "9876",
+        "bank": "River Bank",
+        "note": "rainy day",
+    }
+    assert books.accounts() == {"Assets:Cash": tags, "Expenses:Food": {}}
+
+    with books.write("Change") as draft:
+        draft.tag_account("Assets:Cash", {"last4": "5555", "bank": "Lake Bank"})
+    tags |= {"last4": "5555", "bank": "Lake Bank"}
+    assert books.accounts() == {"Assets:Cash": tags, "Expenses:Food": {}}
+
+    with books.write("Remove") as draft:
+        draft.tag_account("Assets:Cash", {"last4": None, "bank": None})
+    tags = {"kind": "savings", "note": "rainy day"}
+    assert books.accounts() == {"Assets:Cash": tags, "Expenses:Food": {}}
 
 
 # Names
