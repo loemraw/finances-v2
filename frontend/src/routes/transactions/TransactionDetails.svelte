@@ -70,8 +70,8 @@
 	let isMissing = $state(false);
 	/** The text that the last save refused, so that it isn't said twice what's wrong with it. */
 	let refused = $state<string | null>(null);
-	/** What's wrong is in that text, and not that it couldn't be saved. */
-	let isRefusal = $state(false);
+	/** The problem is only about saving that text. What's in the books now matters to any text. */
+	let isAboutText = $state(false);
 	/** A category that was typed and isn't in the books. */
 	let missing = $state<string | null>(null);
 	let isConfirming = $state(false);
@@ -85,7 +85,7 @@
 
 	const title = $derived(titleOf(transaction));
 	/** What was wrong with another text says nothing about this one. */
-	const told = $derived(isRefusal && text !== refused ? null : problem);
+	const told = $derived(isAboutText && text !== refused ? null : problem);
 	const isOffering = $derived(halves?.text === text);
 	const facts = $derived([
 		...(transaction.note ? [{ term: 'Note', value: transaction.note }] : []),
@@ -112,6 +112,10 @@
 
 	/** Show what's in the books, for someone who hasn't typed anything. */
 	function takeOver(next: Entry) {
+		if (text === refused) {
+			// Nobody has changed it, so the problem stays.
+			refused = next.text;
+		}
 		entry = next;
 		text = next.text;
 		added = [];
@@ -154,7 +158,7 @@
 		}
 		busy = doing;
 		problem = null;
-		isRefusal = false;
+		isAboutText = false;
 		const { text: expected } = entry;
 		await track(async () => {
 			try {
@@ -172,7 +176,7 @@
 
 	function explainMissing() {
 		const sentence = `${title} isn't in your books any more`;
-		isRefusal = false;
+		isAboutText = false;
 		problem = `${sentence}${busy === 'saving' ? ", so this can't be saved" : ''}. ${UNDO_THAT}`;
 		isMissing = true;
 		isConfirming = false;
@@ -198,7 +202,7 @@
 				? { ...readFailure(err, [404, 409]), reason: reasonFor(err) }
 				: readFailure(err);
 		refused = text;
-		isRefusal = busy === 'saving' && err instanceof ApiError && err.status === 422;
+		isAboutText = busy === 'saving' && !failure.isStale;
 		tellFailure(isGone, { title, done }, failure, ({ what, reason }) => {
 			problem = failure.isUnclear ? `${what} ${reason}` : reason;
 		});
@@ -351,7 +355,7 @@
 	async function takeApart() {
 		busy = 'parting';
 		problem = null;
-		isRefusal = false;
+		isAboutText = false;
 		await track(async () => {
 			try {
 				await unwrap(
