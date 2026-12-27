@@ -280,7 +280,7 @@ class ConnectionOut(BaseModel):
     provider: Provider
     name: str
     synced: datetime | None
-    next_sync: datetime | None  # null if there are no syncs by themselves
+    next_sync: datetime | None  # null if it doesn't sync by itself
     syncing: bool
     waiting_for_history: bool  # while it syncs, and the bank has more to send first
     last_sync: LastSyncOut | None

@@ -6,8 +6,8 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,9 +16,13 @@ import httpx
 import pytest
 from app.config import Settings
 from app.main import create_app
-from app.services.connections import Connections, Kept
+from app.services.connections import MOST_REQUESTS, Connections, Kept
+from app.services.simplefin import SimpleFin
 from cryptography.fernet import Fernet
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from dev.fakes.simplefin import made_up_accounts
 
 SINCE = str(date.today() - timedelta(days=30))
 # Always on another day than now, or else a while ago.
@@ -355,3 +359,178 @@ def test_a_closed_account_is_no_reason(bank: Bank, start: Start) -> None:
         app.post(f"/api/connections/{connection}/sync")
         assert alerts(app) == []
         assert connections(app)[0]["last_sync"]["left_out"] == 0
+
+
+def test_a_clock_that_was_ahead_stops_nothing(bank: Bank, start: Start) -> None:
+    with start() as app:
+        path = f"/api/connections/{bank.connect(app, 'Checking')}/sync"
+    bank.let_time_pass(days=-30)
+    asked = bank.asked()
+    bank.fail("500")
+    with start(TIMES) as app:
+        wait_until(lambda: bank.asked() > asked)
+        wait_until(lambda: not connections(app)[0]["syncing"])
+        assert datetime.fromisoformat(connections(app)[0]["last_sync"]["at"]) <= (
+            datetime.now(UTC)
+        )
+    # And nothing says that one worked after this.
+    bank.let_time_pass(days=3)
+    with start() as app:
+        assert app.post(path).status_code == 502
+        assert alerts(app) == [("stale", "River Bank hasn't synced for 3 days.")]
+
+
+def test_requests_from_a_clock_that_was_ahead_end_after_a_day(
+    bank: Bank, start: Start
+) -> None:
+    with start() as app:
+        connection = bank.connect(app, "Checking")
+        path = f"/api/connections/{connection}/sync"
+        file = bank.folder / f"{connection}.json"
+        kept = json.loads(file.read_text())
+        ahead = datetime.now(UTC) + timedelta(days=300)
+        kept["requests"] = [ahead.isoformat()] * MOST_REQUESTS
+        file.write_text(json.dumps(kept))
+        assert app.post(path).status_code == 429
+    bank.let_time_pass(days=1)
+    with start() as app:
+        assert app.post(path).status_code == 200
+
+
+@contextmanager
+def read_only(folder: Path) -> Iterator[None]:
+    folders = [folder, *(path for path in folder.rglob("*") if path.is_dir())]
+    before = [path.stat().st_mode for path in folders]
+    for path in folders:
+        path.chmod(0o500)
+    try:
+        yield
+    finally:
+        for path, mode in zip(folders, before, strict=True):
+            path.chmod(mode)
+
+
+@pytest.mark.parametrize("folder", ["connections", "books/.git"])
+def test_one_that_can_store_nothing_counts_as_failed(
+    bank: Bank,
+    start: Start,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    folder: str,
+) -> None:
+    with start() as app:
+        path = f"/api/connections/{bank.connect(app, 'Checking', 'Savings')}/sync"
+        connection = connections(app)[0]["id"]
+    bank.let_time_pass(days=3)
+    asked = bank.asked()
+    with start() as app, read_only(tmp_path / folder):
+        assert isinstance(app.app, FastAPI)
+        state = app.app.state
+        state.banks.sync_due(state.books, datetime.now(UTC), threading.Event())
+        failed = connections(app)[0]
+        assert "Permission denied" in failed["problem"]["message"]
+        assert failed["last_sync"]["at"] > failed["synced"]
+        assert failed["last_sync"]["left_out"] == 2
+        assert alerts(app) == [("stale", "River Bank hasn't synced for 3 days.")]
+        assert app.post(path).status_code == 503  # one by hand says it as well
+        assert bank.asked() == asked
+    assert "Permission denied" in caplog.text
+    assert connection not in caplog.text
+
+    with start() as app:
+        assert app.post(path).json()["connection"]["problem"] is None
+        assert alerts(app) == []
+
+
+def test_a_bank_that_has_gone_quiet_has_an_alert(bank: Bank, start: Start) -> None:
+    def hear(**days_ago: int) -> date:
+        """Say when the bank last sent something for each account."""
+        accounts = made_up_accounts(time.time())
+        for account in accounts:
+            for name, days in days_ago.items():
+                if name in account["name"].lower():
+                    account["balance-date"] = int(time.time()) - days * 24 * 60 * 60
+        bank.set(accounts=accounts)
+        return date.today() - timedelta(days=min(days_ago.values()))
+
+    with start() as app:
+        path = f"/api/connections/{bank.connect(app, 'Checking', 'Savings')}/sync"
+        for days_ago in ({"checking": 30, "savings": 1}, {"checking": 6, "savings": 6}):
+            hear(**days_ago)
+            app.post(path)
+            assert alerts(app) == []
+
+        day = hear(checking=8, savings=9)
+        assert alerts(app) == []  # nobody has asked since
+        app.post(path)
+        year = "" if day.year == date.today().year else f", {day.year}"
+        assert alerts(app) == [
+            (
+                "stale",
+                f"River Bank hasn't sent anything since {day:%b} {day.day}{year}.",
+            )
+        ]
+        assert connections(app)[0]["problem"] is None
+
+        hear(checking=8, savings=0)
+        app.post(path)
+        assert alerts(app) == []
+
+
+def test_one_with_nothing_brought_in_does_not_sync_by_itself(
+    bank: Bank, start: Start
+) -> None:
+    with start() as app:
+        bank.connect(app)
+    asked = bank.asked()
+    with start(TIMES) as app:
+        time.sleep(0.5)
+        assert bank.asked() == asked
+        [connection] = connections(app)
+        assert connection["last_sync"] is None
+        assert connection["next_sync"] is None  # so nobody waits for it
+
+        new = {"name": "Checking", "bank": "River Bank", "kind": "checking"}
+        account = {"id": connection["accounts"][0]["id"], "new": new}
+        path = f"/api/connections/{connection['id']}/accounts"
+        brought = app.post(path, json={"since": SINCE, "accounts": [account]}).json()
+        assert brought["connection"]["next_sync"] is not None
+        assert connections(app) == [brought["connection"]]
+
+
+def test_the_earliest_day_leaves_room_for_the_syncs_of_a_day(
+    bank: Bank, start: Start
+) -> None:
+    with start() as app:
+        connection = bank.connect(app)
+        [checking] = [
+            at["id"]
+            for at in connections(app)[0]["accounts"]
+            if "Checking" in at["name"]
+        ]
+        new = {"name": "Checking", "bank": "River Bank", "kind": "checking"}
+        body = {
+            "since": str(date.today() - SimpleFin.furthest),
+            "accounts": [{"id": checking, "new": new}],
+        }
+        path = f"/api/connections/{connection}"
+        assert app.post(f"{path}/accounts", json=body).status_code == 200
+        for _ in range(2):
+            assert app.post(f"{path}/sync").status_code == 200
+
+
+def test_it_syncs_soon_after_a_new_token(bank: Bank, start: Start) -> None:
+    with start() as app:
+        connection = bank.connect(app, "Checking")
+    bank.let_time_pass(days=3)
+    bank.bridge.post("/_control/revoke").raise_for_status()
+    with start(TIMES) as app:
+        wait_until(lambda: [kind for kind, _ in alerts(app)] == ["login"])
+        token = bank.bridge.post("/_control/token", json={}).json()["token"]
+        path = f"/api/connections/{connection}/token"
+        assert app.put(path, json={"token": token}).json()["problem"] is None
+        assert alerts(app) == []
+        before = connections(app)[0]["synced"]
+    with start(TIMES) as app:  # which is sooner than its next minute
+        wait_until(lambda: bool(connections(app)[0]["synced"] > before))
+        assert alerts(app) == []

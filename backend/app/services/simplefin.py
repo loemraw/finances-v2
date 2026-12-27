@@ -69,8 +69,8 @@ class SimpleFin:
     """The service, as `BankService` describes it, and what comes before: the setup token."""
 
     provider: Final = "simplefin"
-    # As far back as the requests of a day reach.
-    furthest = _NEWEST_STEP + 18 * _STEP
+    # As far back as the requests of a day reach, with some left for the syncs by themselves.
+    furthest = _NEWEST_STEP + 16 * _STEP
     why_no_further = "That's further back than SimpleFIN can be asked in a day."
 
     def __init__(self, base_url: str) -> None:
