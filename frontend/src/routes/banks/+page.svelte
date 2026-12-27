@@ -207,6 +207,7 @@
 					const known = before.find(({ id }) => id === now.id);
 					return { at: now.id, text: describeVisit(known, now) };
 				});
+				clear();
 				await finish(next, (shown) => arrived.reduce(put, shown));
 			} else if (found.gave_up) {
 				clear();
