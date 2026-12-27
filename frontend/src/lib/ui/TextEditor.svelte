@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import type { Edit, Editor, EditorOptions, Label } from './editor';
+	import type { Edit, Editor, EditorOptions, Label, SeenLabel } from './editor';
 	import TextField from './TextField.svelte';
 
 	interface Props extends Pick<
@@ -17,7 +17,7 @@
 	> {
 		label: string;
 		value: string;
-		/** What's said at the ends of the lines. With null, what was said doesn't hold any more. */
+		/** What's said at the ends of the lines. With null, what still holds of what was said stays. */
 		labels: Label[] | null;
 		/** The line to underline because something is wrong there. */
 		wrongLine: number | null;
@@ -45,7 +45,7 @@
 	let frame: HTMLElement | undefined = $state();
 	let plain: HTMLElement | undefined = $state();
 	/** The labels that can be seen, where they are now. */
-	let seen = $state.raw<Label[]>([]);
+	let seen = $state.raw<SeenLabel[]>([]);
 	/** The text in the editor. */
 	let shown = '';
 
@@ -119,6 +119,11 @@
 		}
 	}
 
+	/** Take away what doesn't hold any more, which until then keeps its place. */
+	export function closeGaps(): void {
+		editor?.closeGaps();
+	}
+
 	export function openList(): void {
 		editor?.openList();
 	}
@@ -136,7 +141,9 @@
 	});
 
 	$effect(() => {
-		editor?.label(labels);
+		if (labels) {
+			editor?.label(labels);
+		}
 	});
 
 	$effect(() => {

@@ -77,10 +77,16 @@ export interface Hidden {
 export interface Label {
 	/** From 1. */
 	line: number;
+	/** What only depends on this line. It may be empty. */
 	text: string;
-	/** It also depends on other lines, so it may be wrong as soon as any of them changes. */
-	dependsOnOthers: boolean;
+	/** What else is said, which also depends on other lines. It's hidden once any of them changes. */
+	rest: string;
+	/** Pieces of both that aren't broken over two lines, such as an amount and its asset. */
+	whole: string[];
 }
+
+/** What can be seen of a label. */
+export type SeenLabel = Pick<Label, 'line' | 'text'>;
 
 export interface Suggestion {
 	/** What it's called in the list. */
@@ -139,15 +145,17 @@ export interface EditorOptions {
 	indent: string;
 	onchange: (text: string) => void;
 	/** Other labels can be seen, or the same ones elsewhere. */
-	onlabels: (labels: Label[]) => void;
+	onlabels: (labels: SeenLabel[]) => void;
 	onsubmit: () => void;
 }
 
 export interface Editor {
 	/** Show another text, as if it had just been opened. */
 	replace: (text: string) => void;
-	/** Say something else at the ends of the lines. With null, what's there goes for now. */
-	label: (labels: Label[] | null) => void;
+	/** Say something else at the ends of the lines. */
+	label: (labels: Label[]) => void;
+	/** Take away what's hidden, so that nothing is left where it was. */
+	closeGaps: () => void;
 	/** Underline a line, from 1. */
 	mark: (line: number | null) => void;
 	/** Change the text, so that one undo takes it back. */
@@ -175,7 +183,9 @@ const LOOK = EditorView.theme({
 	'.cm-tooltip.cm-tooltip-autocomplete > ul': {
 		fontFamily: 'var(--font-sans)',
 		minWidth: '0',
-		maxHeight: 'var(--editor-list-max-height)'
+		// Whole entries, so that none is cut in half when the list goes to the one that's marked.
+		maxHeight: 'calc(var(--editor-list-entries) * var(--editor-option-height))',
+		maxWidth: 'var(--editor-list-max-width)'
 	},
 	'.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
 		padding: 'var(--editor-option-padding)',
@@ -188,20 +198,35 @@ const LOOK = EditorView.theme({
 	'.cm-completionDetail': { marginLeft: 'var(--space-2)', fontStyle: 'normal' }
 });
 
-const setLabels = StateEffect.define<Label[] | null>();
+const setLabels = StateEffect.define<Label[]>();
+const closeGaps = StateEffect.define();
 const setMark = StateEffect.define<number | null>();
 
+/** A label as it's shown. What's hidden keeps its place, so that nothing moves while someone types. */
+interface ShownLabel {
+	label: Label;
+	/** The spaces that its line starts with. On a phone, it starts below the line's first letter. */
+	indent: string;
+	isHidden: boolean;
+	isRestHidden: boolean;
+}
+
+const withComma = ({ text, rest }: Label) => (text && rest ? `, ${rest}` : rest);
+
 class LabelWidget extends WidgetType {
-	constructor(
-		readonly label: Label,
-		/** It keeps its place, so that nothing moves until there's another one. */
-		readonly isOff: boolean
-	) {
+	constructor(readonly shown: ShownLabel) {
 		super();
 	}
 
-	override eq(other: LabelWidget): boolean {
-		return other.label.text === this.label.text && other.isOff === this.isOff;
+	override eq({ shown }: LabelWidget): boolean {
+		const { label, indent, isHidden, isRestHidden } = this.shown;
+		return (
+			shown.label.text === label.text &&
+			shown.label.rest === label.rest &&
+			shown.indent === indent &&
+			shown.isHidden === isHidden &&
+			shown.isRestHidden === isRestHidden
+		);
 	}
 
 	/** A click on it puts the cursor next to it. */
@@ -210,64 +235,95 @@ class LabelWidget extends WidgetType {
 	}
 
 	override toDOM(): HTMLElement {
+		const { label, indent, isHidden, isRestHidden } = this.shown;
 		const element = document.createElement('span');
 		element.className = 'ui-editor__label';
 		element.dataset.ui = 'editor-label';
+		element.dataset.indent = indent;
 		// Screen readers get all of them as the description of the field.
 		element.setAttribute('aria-hidden', 'true');
-		if (this.isOff) {
+		if (isHidden) {
 			element.dataset.hidden = 'true';
 		}
-		element.textContent = this.label.text;
+		const said = document.createElement('span');
+		said.append(...unbroken(label.text, label.whole));
+		if (isRestHidden && !isHidden) {
+			const place = document.createElement('span');
+			place.className = 'ui-editor__place';
+			place.dataset.text = withComma(label);
+			said.append(place);
+		} else {
+			said.append(...unbroken(withComma(label), label.whole));
+		}
+		element.append(said);
 		return element;
 	}
 }
 
-const labelAt = (label: Label, isOff: boolean, at: number): Range<Decoration> =>
-	Decoration.widget({ widget: new LabelWidget(label, isOff), side: 1 }).range(at);
+/** A text for the page, with each of some pieces of it kept on one line. */
+function unbroken(text: string, whole: string[]): (string | HTMLElement)[] {
+	const [piece] = whole.filter((one) => text.includes(one));
+	if (!piece) {
+		return [text];
+	}
+	const element = document.createElement('span');
+	element.className = 'ui-editor__whole';
+	element.textContent = piece;
+	const [before = ''] = text.split(piece, 1);
+	return [before, element, ...unbroken(text.slice(before.length + piece.length), whole)];
+}
 
-/** The labels. One that may be wrong since the text has changed is hidden until it's set again. */
+const labelAt = (shown: ShownLabel, at: number): Range<Decoration> =>
+	Decoration.widget({ widget: new LabelWidget(shown), side: 1 }).range(at);
+
+/** The labels. What may be wrong since the text has changed is hidden until they're set again. */
 const labels = StateField.define<DecorationSet>({
 	create: () => Decoration.none,
-	update(shown, transaction) {
-		const { state, startState, changes, docChanged } = transaction;
-		const given = transaction.effects.find((effect) => effect.is(setLabels));
-		if (given?.value) {
+	update(shown, { state, startState, changes, docChanged, effects }) {
+		const given = effects.find((effect) => effect.is(setLabels));
+		if (given) {
 			const known = given.value.filter(({ line }) => line <= state.doc.lines);
 			return Decoration.set(
-				known.map((label) => labelAt(label, false, state.doc.line(label.line).to)),
+				known.map((label) => {
+					const { text, to } = state.doc.line(label.line);
+					const indent = text.slice(0, text.length - text.trimStart().length);
+					return labelAt({ label, indent, isHidden: false, isRestHidden: false }, to);
+				}),
 				true
 			);
 		}
-		if (!docChanged && !given) {
+		const isClosing = effects.some((effect) => effect.is(closeGaps));
+		if (!docChanged && !isClosing) {
 			return shown;
 		}
 		const kept = new Map<number, Range<Decoration>>();
 		shown.between(0, startState.doc.length, (position, _, { spec }) => {
-			const { label, isOff } = spec.widget as LabelWidget;
+			const before = (spec.widget as LabelWidget).shown;
 			const line = startState.doc.lineAt(position);
-			const isWrong =
-				Boolean(given) ||
-				(docChanged && label.dependsOnOthers) ||
-				Boolean(changes.touchesRange(line.from, line.to));
-			const { to } = state.doc.lineAt(changes.mapPos(line.from, 1));
+			const { to, text } = state.doc.lineAt(changes.mapPos(line.from, 1));
+			const isRestHidden = before.isRestHidden || docChanged;
+			const isHidden =
+				before.isHidden || text !== line.text || (isRestHidden && before.label.text === '');
 			// Two lines may have become one.
-			if (!kept.has(to)) {
-				kept.set(to, labelAt(label, isOff || isWrong, to));
+			if (kept.has(to) || (isClosing && isHidden)) {
+				return;
 			}
+			const label = isClosing && isRestHidden ? { ...before.label, rest: '' } : before.label;
+			kept.set(to, labelAt({ ...before, label, isHidden, isRestHidden }, to));
 		});
 		return Decoration.set([...kept.values()], true);
 	},
 	provide: (field) => EditorView.decorations.from(field)
 });
 
-/** Those that can be seen, with the lines they are on now. */
-function seenLabels(state: EditorState): Label[] {
-	const seen: Label[] = [];
+/** What can be seen of them, with the lines they are on now. */
+function seenLabels(state: EditorState): SeenLabel[] {
+	const seen: SeenLabel[] = [];
 	state.field(labels).between(0, state.doc.length, (position, _, { spec }) => {
-		const { label, isOff } = spec.widget as LabelWidget;
-		if (!isOff) {
-			seen.push({ ...label, line: state.doc.lineAt(position).number });
+		const { label, isHidden, isRestHidden } = (spec.widget as LabelWidget).shown;
+		if (!isHidden) {
+			const text = label.text + (isRestHidden ? '' : withComma(label));
+			seen.push({ line: state.doc.lineAt(position).number, text });
 		}
 	});
 	return seen;
@@ -652,7 +708,7 @@ function suggesting(
 				{ key: 'Tab', run: (view) => accept(view) === 'taken' }
 			])
 		),
-		tooltips({ tooltipSpace: seenPart }),
+		tooltips({ tooltipSpace: roomForList }),
 		EditorView.updateListener.of(({ view, state, startState, docChanged, selectionSet }) => {
 			const options = currentCompletions(state);
 			if (options !== currentCompletions(startState)) {
@@ -673,16 +729,38 @@ function suggesting(
 	];
 }
 
-/** The part of the page that's seen. On a phone, that's what the keyboard leaves. */
-function seenPart({ dom }: EditorView) {
+/** How many entries of the list have to fit below the line, or else it may go above. */
+const FEW = 3;
+
+/**
+ * Where the list may be: next to the text, in the part of the page that's seen. On a phone, that's
+ * what the keyboard leaves. It goes below the line if there's room for a few entries, because above
+ * it covers the rest of the transaction. Then it ends with a whole entry.
+ */
+function roomForList(view: EditorView) {
+	const { dom, state } = view;
 	const { clientWidth, clientHeight } = dom.ownerDocument.documentElement;
 	const { offsetTop = 0, offsetLeft = 0, width, height } = window.visualViewport ?? {};
-	return {
+	const text = dom.getBoundingClientRect();
+	const seen = {
 		top: offsetTop,
-		left: offsetLeft,
-		right: offsetLeft + (width ?? clientWidth),
+		left: Math.max(offsetLeft, text.left),
+		right: Math.min(offsetLeft + (width ?? clientWidth), text.right),
 		bottom: offsetTop + (height ?? clientHeight)
 	};
+	const { head } = state.selection.main;
+	const line = view.coordsAtPos(state.doc.lineAt(head).from);
+	const cursor = view.coordsAtPos(head);
+	const list = dom.querySelector('.cm-tooltip-autocomplete');
+	const entry = list?.querySelector('li')?.getBoundingClientRect().height ?? 0;
+	if (!line || !cursor || !list || entry === 0) {
+		return seen;
+	}
+	const borders = list.getBoundingClientRect().height - list.clientHeight;
+	const fitting = Math.floor((seen.bottom - cursor.bottom - borders) / entry);
+	return fitting < FEW
+		? seen
+		: { ...seen, top: line.top, bottom: cursor.bottom + borders + fitting * entry };
 }
 
 export function createEditor(options: EditorOptions): Editor {
@@ -747,6 +825,7 @@ export function createEditor(options: EditorOptions): Editor {
 		// Undoing doesn't go back to the text before, so nobody ends up saving that one.
 		replace: (text) => view.setState(createState(text)),
 		label: (given) => view.dispatch({ effects: setLabels.of(given) }),
+		closeGaps: () => view.dispatch({ effects: closeGaps.of(null) }),
 		mark: (line) => view.dispatch({ effects: setMark.of(line) }),
 		edit: ({ changes, cursor }) => {
 			const change = view.state.changes(changes);

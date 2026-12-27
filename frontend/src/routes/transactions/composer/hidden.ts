@@ -15,6 +15,12 @@ export function hideId(id: string): Hidden {
 	};
 }
 
+/** The text as someone sees it. */
+export function withoutId(text: string, id: string): string {
+	const part = findId(text, id);
+	return part ? text.slice(0, part.from) + text.slice(part.to) : text;
+}
+
 function findId(text: string, id: string): HiddenPart | null {
 	let start = 0;
 	for (const [index, line] of text.split('\n').entries()) {

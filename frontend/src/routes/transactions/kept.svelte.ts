@@ -7,6 +7,8 @@ import type { Entry } from './data';
  */
 
 export interface Kept {
+	/** The transaction, such as "Whole Foods, Dec 1", for when it's gone. */
+	title: string;
 	/** What it was typed over. */
 	entry: Entry;
 	text: string;
@@ -40,6 +42,9 @@ export function settleText(id: string, saved: string, entry: Entry): void {
 		keepText(id, kept.text === saved ? null : { ...kept, entry });
 	}
 }
+
+/** Without spaces at the ends of the lines, such as those after an account without an amount. */
+export const tidy = (typed: string): string => typed.replace(/[ \t]+$/gm, '');
 
 /** Forget every text. */
 export function forgetTexts(): void {

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
-	import { api, reasonFor, unwrap } from '$lib/api/client';
+	import { api, ApiError, reasonFor, unwrap } from '$lib/api/client';
 	import {
 		Button,
 		CodeBlock,
@@ -25,10 +25,10 @@
 		type Transaction
 	} from './data';
 	import Halves from './Halves.svelte';
-	import { keepText, keptText, settleText } from './kept.svelte';
+	import { keepText, keptText, settleText, tidy } from './kept.svelte';
 	import KeptNotice from './KeptNotice.svelte';
 	import type { Outcome } from './shown';
-	import { tellFailure } from './unsaved.svelte';
+	import { tellFailure, tellGone } from './unsaved.svelte';
 
 	interface Props {
 		transaction: Transaction;
@@ -66,6 +66,8 @@
 	let loadError = $state<string | null>(null);
 	/** It has changed since it was opened, so what's in the books is shown next to what's typed. */
 	let isBehind = $state(false);
+	/** It isn't in the books any more, so there's nothing to save to. */
+	let isMissing = $state(false);
 	/** The text that the last save refused, so that it isn't said twice what's wrong with it. */
 	let refused = $state<string | null>(null);
 	/** A category that was typed and isn't in the books. */
@@ -97,7 +99,10 @@
 			}
 			loadError = null;
 		} catch (err) {
-			loadError = entry === null ? readFailure(err).reason : null;
+			const reason = isGoneFrom(err)
+				? `${title} isn't in your books any more. ${UNDO_THAT}`
+				: readFailure(err).reason;
+			loadError = entry === null ? reason : null;
 		}
 	}
 
@@ -108,10 +113,8 @@
 		added = [];
 		isRestored = false;
 		isBehind = false;
+		isMissing = false;
 	}
-
-	/** Without spaces at the ends of the lines, such as those after an account without an amount. */
-	const tidy = (typed: string) => typed.replace(/[ \t]+$/gm, '');
 
 	/** Go back to what's in the books. */
 	function startOver() {
@@ -126,6 +129,10 @@
 	async function cancel() {
 		keepText(transaction.id, null);
 		await onclose();
+		if (isMissing) {
+			// Its row stayed until now, to say so.
+			await onsaved({ text: 'Nothing was saved', isSaved: false });
+		}
 	}
 
 	/** Save, delete or join, going by the text that was shown. */
@@ -150,9 +157,32 @@
 		busy = null;
 	}
 
+	const isGoneFrom = (err: unknown) => err instanceof ApiError && err.status === 404;
+
+	const UNDO_THAT = 'If it was deleted by mistake, undo that on the History page.';
+
+	function explainMissing() {
+		isMissing = true;
+		halves = null;
+		problem = `${title} isn't in your books any more, so this can't be saved. ${UNDO_THAT}`;
+	}
+
 	async function explain(err: unknown, done: string) {
-		// The other half may be gone.
-		const failure = readFailure(err, busy === 'joining' ? [404, 409] : [409]);
+		if (isGoneFrom(err) && busy !== 'joining') {
+			if (!isGone) {
+				explainMissing();
+				return;
+			}
+			if (busy === 'saving') {
+				tellGone(transaction.id);
+				return;
+			}
+		}
+		// The other half may have changed or be gone, and only the app knows which one it was.
+		const failure =
+			busy === 'joining'
+				? { ...readFailure(err, [404, 409]), reason: reasonFor(err) }
+				: readFailure(err);
 		refused = text;
 		tellFailure(isGone, { title, done }, failure, ({ what, reason }) => {
 			problem = failure.isUnclear ? `${what} ${reason}` : reason;
@@ -166,12 +196,14 @@
 					isBehind = true;
 				} else {
 					takeOver(next);
-					if (busy === 'saving') {
-						// Nothing was typed, so nothing is lost.
-						problem = null;
-					}
+					// If nothing was typed, a save has nothing to lose.
+					problem = busy === 'saving' ? null : reasonFor(err);
 				}
 			} catch (again) {
+				if (isGoneFrom(again)) {
+					explainMissing();
+					return;
+				}
 				problem = readFailure(again).reason;
 			}
 		}
@@ -182,7 +214,7 @@
 	}
 
 	async function save() {
-		if (disabled) {
+		if (disabled || isMissing) {
 			return;
 		}
 		const { id } = transaction;
@@ -267,9 +299,6 @@
 				})
 			);
 			const isDone = text === typed;
-			if (joined.id !== transaction.id) {
-				keepText(transaction.id, null);
-			}
 			await onsaved({
 				text: `${title} and ${titleOf(other)} are one move now`,
 				isSaved: true,
@@ -315,6 +344,10 @@
 					})
 				);
 			} catch (err) {
+				if (isGoneFrom(err) && !isGone) {
+					explainMissing();
+					return;
+				}
 				const failure = { ...readFailure(err), reason: reasonFor(err) };
 				const attempt = { title, done: 'taken apart' };
 				tellFailure(isGone, attempt, failure, ({ what, reason }) => {
@@ -349,7 +382,7 @@
 
 	$effect(() => {
 		if (entry) {
-			keepText(transaction.id, text === entry.text ? null : { entry, text, added });
+			keepText(transaction.id, text === entry.text ? null : { title, entry, text, added });
 		}
 	});
 
@@ -395,7 +428,8 @@
 					bind:text
 					bind:added
 					{names}
-					quiet={problem !== null && text === refused}
+					isOver={isMissing}
+					quiet={isMissing || (problem !== null && text === refused)}
 					bind:missing
 					onmove={offerHalves}
 					onsubmit={save}
@@ -452,6 +486,8 @@
 						<SavingNote saving={busy === 'deleting'} />
 					</div>
 				</div>
+			{:else if isMissing}
+				<div><Button onclick={cancel}>Close</Button></div>
 			{:else if !(isOffering && chosen)}
 				<div class="ui-form__actions">
 					<Button type="submit" variant="primary" {disabled}>Save</Button>

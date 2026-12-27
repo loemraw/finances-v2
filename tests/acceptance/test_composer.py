@@ -209,7 +209,16 @@ def test_what_a_text_says(app: App, books: Folder) -> None:
         "a bad amount": f"2024-05-02 Shop\n    {FOOD}  5..5 USD\n    {CARD}",
     }
     problems = {name: read(app, text)["problem"] for name, text in wrong.items()}
-    assert "two or more spaces" in problems["one space, twice"]["message"]
+    said = {name: problem["message"] for name, problem in problems.items()}
+    # Each is a sentence or two about what was typed, and not what hledger prints.
+    for name, message in said.items():
+        assert "\n" not in message and " | " not in message, name
+        assert len(message) < 200 and message[-1] in ".?", name
+    for typed in ("two spaces", FOOD, "5 USD"):
+        assert typed in said["one space, twice"]
+    assert "1 USD" in said["unbalanced"]
+    assert "2024-13-02" in said["a bad date"]
+    assert "5..5" in said["a bad amount"]
     assert problems["a bad date"]["line"] == 1
     assert problems["a bad amount"]["line"] == 2
 
@@ -275,6 +284,27 @@ def test_what_depends_on_the_other_transactions(app: App, books: Folder) -> None
         not_saved(app, entry_id, text)
     right = app.text("later").replace("-30 USD", "-30 USD = 34.50 USD")
     assert saved_as_read("later", right)[0] == (WALLET, "USD", -30)
+
+
+def test_a_rest_of_nothing(app: App, books: Folder) -> None:
+    """What the others leave is zero, in more than one asset."""
+    books.fill(accounts=ACCOUNTS, entries=shop("shop"))
+    app.changes()
+    for assets in (["USD"], ["BTC", "USD"], ["BTC", "EUR", "USD"]):
+        lines = [
+            f"    {account}  {sign}5 {asset}"
+            for asset in assets
+            for account, sign in ((WALLET, "-"), (SAVINGS, ""))
+        ]
+        text = "\n".join(["2024-05-02 Shop  ; id:shop", *lines, f"    {FOOD}"])
+        reading = read(app, text, "shop")
+        *others, (_, account, amounts, is_rest, _) = parts(reading)
+        assert len(others) == len(lines)
+        assert (account, is_rest) == (FOOD, True)
+        assert not any(amounts.values()), amounts
+        save(app, "shop", text)
+        saved = [row for row in rows_in_the_books(app, "shop") if row[2]]
+        assert saved == [row for row in rows(reading) if row[2]]
 
 
 def made_up(random: Random, entry_id: str) -> tuple[str, str | None, list[int], bool]:

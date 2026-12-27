@@ -61,6 +61,8 @@ def explain(
         return _ask_for_asset(lines, known)
     example = example_asset(lines, known.assets)
     if unknown:
+        if unknown[1] == "commodity":  # hledger names the whole transaction then
+            line = _line_with(unknown[2], lines) or line
         return _explain_unknown(unknown[1], unknown[2], known, example), line
     if "more than one" in said and "with no amount" in said:
         return _explain_missing_amounts(lines, known)
@@ -142,6 +144,16 @@ def _ask_for_asset(lines: Sequence[str], known: Known) -> tuple[str, int | None]
             if _NUMBER_RE.fullmatch(amount.strip()):
                 return ask_for_asset(amount.strip(), asset), number
     return f"What is it an amount of? Write it behind the number, such as “20 {asset}”.", None
+
+
+def _line_with(asset: str, lines: Sequence[str]) -> int | None:
+    """The line with an amount of it."""
+    symbol = re.compile(rf"(?<![^\W\d_]){re.escape(asset)}(?![^\W\d_])")
+    for number, line in enumerate(lines[1:], 2):
+        posting = _POSTING_RE.match(line)
+        if posting and symbol.search(posting["amount"] or ""):
+            return number
+    return None
 
 
 def example_asset(lines: Sequence[str], assets: Collection[str]) -> str:

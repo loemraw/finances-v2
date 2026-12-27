@@ -163,7 +163,9 @@
 		--editor-amount-ink: var(--color-code-purple);
 		--editor-comment-ink: var(--color-ink-muted);
 		--editor-list-bg: var(--field-bg);
-		--editor-list-max-height: 15rem;
+		--editor-list-entries: 8;
+		--editor-list-max-width: min(44rem, 100vw - 4rem);
+		--editor-option-height: 1.875rem;
 		--editor-option-padding: var(--space-1) var(--space-2);
 		--editor-option-active-bg: var(--color-ink);
 		--editor-option-active-ink: var(--color-bg);

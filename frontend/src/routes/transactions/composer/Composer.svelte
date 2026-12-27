@@ -19,6 +19,8 @@
 		names: Names;
 		/** Something else says already what's wrong. */
 		quiet: boolean;
+		/** It can't be saved any more, so there's nothing to change. The text can still be copied. */
+		isOver: boolean;
 		/** A category in the text that isn't in the books, and that nobody has asked to add. */
 		missing: string | null;
 		/** Before "It's a move" does something. If it gives true, something else goes on with that. */
@@ -32,6 +34,7 @@
 		added = $bindable(),
 		names,
 		quiet,
+		isOver,
 		missing = $bindable(),
 		onmove,
 		onsubmit
@@ -41,11 +44,9 @@
 	const READ_AFTER = 300;
 	const COMPLAIN_AFTER = 1000;
 
-	/** hledger's last answer. It may be about an earlier text. */
-	let reading = $state.raw<Reading | null>(null);
 	/** What hledger can't read, once the person has paused. */
 	let problem = $state.raw<Reading['problem']>(null);
-	/** The last text that hledger could read, for the buttons. */
+	/** The last text that hledger could read. */
 	let read = $state.raw<{ text: string; reading: Reading } | null>(null);
 	/** Why there was no answer about the text. */
 	let unanswered = $state<string | null>(null);
@@ -64,9 +65,12 @@
 	let asking: AbortController | undefined;
 	let timers: ReturnType<typeof setTimeout>[] = [];
 
-	const labels = $derived<Label[] | null>(
-		reading && (reading.problem || unanswered ? null : labelsFor(reading, names, added))
-	);
+	const labels = $derived.by<Label[] | null>(() => {
+		if (unanswered) {
+			return [];
+		}
+		return read?.text === text ? labelsFor(read.reading, names, added) : null;
+	});
 	const actions = $derived(read ? actionsFor(read.text, read.reading, names) : []);
 	const lines = $derived(text.split('\n'));
 	/** Someone is about to type on an empty line in between. */
@@ -76,6 +80,13 @@
 			lines.slice(cursorLine).some((line) => line.trim() !== '')
 	);
 	const hidden = $derived(hideId(id));
+
+	$effect(() => {
+		if (problem && !isMidway) {
+			// Nothing should look like an empty line when someone looks for what's wrong.
+			editor?.closeGaps();
+		}
+	});
 
 	$effect(() => {
 		const parts = read?.text === text ? read.reading.parts : [];
@@ -117,13 +128,9 @@
 		}
 		if (answer.problem) {
 			waiting = null;
-			afterPause(typedAt, () => {
-				reading = answer;
-				problem = answer.problem;
-			});
+			afterPause(typedAt, () => (problem = answer.problem));
 			return;
 		}
-		reading = answer;
 		read = { text: typed, reading: answer };
 		afterPause(typedAt, () => (isPaused = true));
 		if (waiting && isStillHere()) {
@@ -196,7 +203,6 @@
 	function retry() {
 		stop();
 		unanswered = null;
-		reading = null;
 		editor?.focus();
 		void ask(text, -Infinity);
 	}
@@ -281,7 +287,7 @@
 			{#each actions as action (action.id)}
 				<Button
 					data-action={action.id}
-					disabled={problem !== null || unanswered !== null}
+					disabled={isOver || problem !== null || unanswered !== null}
 					onclick={() => press(action.id)}
 				>
 					{action.name}

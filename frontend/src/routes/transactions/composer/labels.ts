@@ -17,27 +17,31 @@ const KINDS = {
 /** What hledger understood, for the ends of the lines. `added` are categories to add with it. */
 export function labelsFor({ review, parts }: Reading, names: Names, added: string[]): Label[] {
 	const said = new Map<number, Label>();
-	const say = (line: number, text: string, dependsOnOthers: boolean) => {
-		const before = said.get(line);
-		said.set(line, {
-			line,
-			text: before ? `${before.text}, ${text}` : text,
-			dependsOnOthers: dependsOnOthers || (before?.dependsOnOthers ?? false)
-		});
+	const at = (line: number): Label => {
+		const label = said.get(line) ?? { line, text: '', rest: '', whole: [] };
+		said.set(line, label);
+		return label;
 	};
+	const add = (before: string, more: string) => (before ? `${before}, ${more}` : more);
 
 	if (review) {
-		say(1, review === 'to_review' ? 'To review' : 'Reviewed', false);
+		at(1).text = review === 'to_review' ? 'To review' : 'Reviewed';
 	}
 	for (const part of parts) {
-		const amounts = formatList(part.amounts.map(write));
+		const label = at(part.line);
+		const amounts = part.amounts.map(write);
 		if (part.line === 1) {
 			// hledger adds what a sale gained if it isn't written.
-			say(1, `adds ${amounts} for ${nameOf(part.account, names)}`, true);
+			label.rest = add(
+				label.rest,
+				`adds ${formatList(amounts)} for ${nameOf(part.account, names)}`
+			);
+			label.whole.push(...amounts);
 		} else {
-			say(part.line, describe(part, names, added), false);
+			label.text = add(label.text, describe(part, names, added));
 			if (part.is_rest) {
-				say(part.line, `takes the rest, ${amounts}`, true);
+				label.rest = add(label.rest, `takes the rest, ${formatList(amounts)}`);
+				label.whole.push(...amounts);
 			}
 		}
 	}

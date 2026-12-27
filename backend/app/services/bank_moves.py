@@ -81,15 +81,15 @@ def take_apart(books: Books, entry_id: str) -> None:
                 single = with_comments(single, [general, own.get(account_id, ()), []])
                 general = []
                 around = updates.around(entry_id, account_id, half.asset)
+                # On another day than the move, it may be on the other side of an update.
                 on_day = [
-                    replace(one, is_after=one.update.day < day)
-                    if min(days) < one.update.day < max(days)
-                    else one
+                    one if one.update.day == day else replace(one, is_after=one.update.day < day)
                     for one in around
                 ]
-                if on_day != around:
-                    # With an update between the two, each one counts on its real day.
-                    on_their_days.add(account_id)
+                if on_day != around or (day <= date.today()) != (moved_on <= date.today()):
+                    # It counts on its real day then, because this has to work in any case. An
+                    # account above it with such an update has what's left of that.
+                    on_their_days |= {account_id, *(one.update.account for one in around)}
                 _, place = choose_place([day], [on_day], accounts, refuse=_WOULD_CHANGE)
                 if is_replaced:
                     single_id = draft.add(with_own_id(single, new_id()), **place.ids)
@@ -99,12 +99,24 @@ def take_apart(books: Books, entry_id: str) -> None:
                         draft.move(entry_id, **place.ids)
                     single_id, is_replaced = entry_id, True
                 single_written = fingerprint(single, account_id)
-            elif all(one.is_after for one in updates.around(entry_id, account_id, half.asset)):
-                # What happens in it isn't recorded, only what it holds. Nothing later says that.
-                held = read_quantities(then).get(account_id, {}).get(half.asset, Decimal(0))
-                _record_holding(
-                    draft, moved_on, account_id, draft.amount(Decimal(plain(held)), half.asset)
-                )
+            else:
+                # What happens in it isn't recorded, only what it holds, if nothing later says that.
+                # An update in the future doesn't yet.
+                by_now = max(moved_on, date.today())
+                later = [
+                    one.update
+                    for one in updates.around(entry_id, account_id, half.asset)
+                    if not one.is_after and one.update.day <= by_now
+                ]
+                following = min(later, key=lambda update: update.order, default=None)
+                if following and following.account != account_id and following.day == moved_on:
+                    # That one counts what's in this account by then, so it has to stay the same.
+                    amount = draft.amount(half.amount, half.asset)
+                    _record_holding(draft, moved_on, account_id, amount, before=following.id)
+                elif following is None or following.account != account_id:
+                    held = read_quantities(then).get(account_id, {}).get(half.asset, Decimal(0))
+                    amount = draft.amount(Decimal(plain(held)), half.asset)
+                    _record_holding(draft, moved_on, account_id, f"= {amount}")
             journal.became(half, single_id, single_written, apart=True)
             for sent in others:  # from before the account was connected again
                 if sent.amount == half.amount:
@@ -123,9 +135,11 @@ def take_apart(books: Books, entry_id: str) -> None:
         draft.message = f"Take apart {move.payee} ({move.date})"
 
 
-def _record_holding(draft: Draft, day: date, account_id: str, amount: str) -> None:
+def _record_holding(
+    draft: Draft, day: date, account_id: str, amount: str, *, before: str | None = None
+) -> None:
     draft.declare_account(UNEXPLAINED)
-    draft.add(f"{day} Update\n    {account_id}    = {amount}\n    {UNEXPLAINED}")
+    draft.add(f"{day} Update\n    {account_id}    {amount}\n    {UNEXPLAINED}", before=before)
 
 
 def _is_between_two(text: str) -> bool:
