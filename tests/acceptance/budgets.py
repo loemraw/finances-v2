@@ -16,7 +16,7 @@ EVERYDAY = "tag:^everyday$"
 # Whole transactions, so that what was opened together with a checking account is left out.
 NOT_OPENING = 'not:any:"acct:^Equity:Opening balances(:|$)"'
 # At cost, and otherwise with the price of the day, in the main asset of these tests.
-AT_COST = ("-B", "--value=then,USD")
+AT_COST = ("-B", "--infer-costs", "--value=then,USD")
 
 Line = dict[str, Any]
 Value = tuple[Decimal | None, list[str]]

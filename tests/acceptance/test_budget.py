@@ -417,7 +417,8 @@ def test_what_no_line_shows_is_said(app: App, books: Folder) -> None:
         "2024-09": ({}, (Decimal(50), ["JPY"])),
         "2024-10": ({}, usd("-40")),
         "2024-11": ({RESTAURANTS: usd("-40")}, usd("40")),
-        "2024-12": ({}, usd("16")),  # 50 * 1.50, the last price, without the 59
+        # An exchange is worth what was paid, with a price in the text or without one.
+        "2024-12": ({}, None),
         "2025-01": ({}, None),
     }
     for month, (lines, not_shown) in expected.items():
