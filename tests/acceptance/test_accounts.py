@@ -603,5 +603,8 @@ def test_an_asset_with_an_odd_symbol(app: App, books: Folder) -> None:
     assert ("SPAXX**" in symbols) is response.is_success
     for path in ("/api/transactions", "/api/categories", "/api/history"):
         app.get(path)
-    assert app.get("/api/connections") == {"connections": []}
+    assert app.get("/api/connections") == {
+        "connections": [],
+        "plaid": {"ready": False, "sandbox": True, "waiting": False},
+    }
     app.update(account_id, asset="USD", quantity="20")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import time
+import re
 from decimal import Decimal
 from typing import Any
 
@@ -18,6 +18,7 @@ from .bank import (
     Bank,
     account,
     in_order,
+    midnight,
     moved,
     seen,
     shares,
@@ -237,12 +238,10 @@ def test_undoing_a_sync(bank: Bank) -> None:
     day = bank.day
     checking = [moved("1", day(-60), "-10.00", "Kiosk")]
     card = [moved("1", day(-55), "-20.00", "Cinema"), moved("2", day(-2), "-5", "Tea")]
-    # The card has a problem at first, so everything it has comes with the second sync.
-    problem = {"code": "act.failed", "msg": "Try later", "account_id": "ACT-Card"}
+    # The card is behind at first, so everything it has comes with the second sync.
+    behind = {"balance-date": midnight(day(-58))}
     bank.reports(
-        account("Checking", "100.00", *checking),
-        account("Card", "-25.00"),
-        errors=[problem | {"conn_id": "CON-river"}],
+        account("Checking", "100.00", *checking), account("Card", "0.00", **behind)
     )
     bank.connect()
     choices = bank.choices("Checking", "Card")
@@ -277,30 +276,39 @@ def test_undoing_a_sync(bank: Bank) -> None:
 
 
 def test_an_older_sync_waits_for_the_newer_ones(bank: Bank) -> None:
+    """All on one day. The first has the accounts and their opening balances."""
     day = bank.day
     tea, cinema = moved("1", day(-3), "-1", "Tea"), moved("1", day(-2), "-20", "Cinema")
     bank.reports(account("Checking", "100"), account("Card", "0"))
     bank.start("Checking", "Card")
     bank.reports(account("Checking", "99", tea), account("Card", "0"))
-    time.sleep(1)  # nobody syncs twice in a second
-    bank.sync()
+    assert bank.sync()["added"] == 1
     bank.reports(account("Checking", "99", tea), account("Card", "-20", cinema))
-    time.sleep(1)
-    bank.sync()
-    [third, second, first, *_] = [change["id"] for change in bank.app.changes()]
-    everything = bank.listed()
+    assert bank.sync()["added"] == 1
+    [third, second, first, *_] = bank.app.changes()
+    everything, balances = bank.listed(), bank.books.balances()
+    assert balances[CHECKING] == {"USD": Decimal(99)}
+    before = bank.books.files()
 
     # Also when the newer one was about another account.
     for change in (first, second):
-        bank.app.refused("POST", f"/api/history/{change}/undo", {}, status=409)
-    assert bank.listed() == everything
+        path = f"/api/history/{change['id']}/undo"
+        reason = bank.app.refused("POST", path, {}, status=409)
+        assert re.search(r"undo .*(later|newer|after)", reason, re.IGNORECASE), reason
+    assert bank.books.files() == before
 
-    bank.app.undo(third)
-    bank.app.refused("POST", f"/api/history/{first}/undo", {}, status=409)
-    bank.app.undo(second)
-    assert bank.listed() == []
-    assert bank.sync()["added"] == 2
-    assert bank.listed() == everything
+    undone = []
+    for change in (third, second, first):
+        bank.app.undo(change["id"])
+        undone.append(bank.app.changes()[0]["id"])
+    assert (bank.listed(), bank.books.balances()) == ([], {})
+    assert bank.app.accounts() == {}
+
+    for change_id in reversed(undone):
+        bank.app.undo(change_id)
+    assert (bank.listed(), bank.books.balances()) == (everything, balances)
+    assert bank.sync()["added"] == 0
+    assert bank.books.balances() == balances
 
 
 def test_nothing_is_done_again_that_came_in_again(bank: Bank) -> None:
@@ -349,3 +357,53 @@ def test_what_the_bank_sent_is_kept(bank: Bank) -> None:
     assert sent["entry"] == bank.entry("Kiosk")["id"]
     assert json.dumps("two\nlines; and more") in first
     assert not json.loads(second[second.index("{") :]).get("entry")
+
+
+def test_a_payment_into_a_loan_is_remembered(bank: Bank) -> None:
+    """The bank only lists it where the money left. The next one goes there as well."""
+    day = bank.day
+    loan = "Liabilities:River Bank:Loan"
+    first = moved("1", day(-9), "-700.00", "Home Lender")
+    bank.reports(account("Checking", "300.00", first), account("Loan", "-9000.00"))
+    bank.start("Checking", "Loan")
+    lines = f"{day(-9)} * Home Lender\n    {CHECKING}  -700 USD\n    {loan}"
+    bank.rewrite("Home Lender", lines)
+
+    second = moved("2", day(-1), "-650.00", "Home Lender")
+    bank.reports(
+        account("Checking", "-350.00", first, second), account("Loan", "-8500.00")
+    )
+    assert bank.sync()["added"] == 1
+
+    assert bank.listed()[-1] == seen(day(-1), "Home Lender", "-650", CHECKING, loan)
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(-350)}
+    assert bank.books.balance(loan) == {"USD": Decimal(-8500)}
+
+
+def test_a_bank_that_is_weeks_behind(bank: Bank) -> None:
+    """Something else is new meanwhile. What the bank sends weeks later still comes in."""
+    day = bank.day
+    summit = "Summit Investments"
+    behind = account("Checking", "100.00", **{"balance-date": midnight(day(-40))})
+    bank.reports(behind, account("Brokerage", "500.00", bank=summit))
+    bank.start("Checking", "Brokerage", since=-60)
+    bank.reports(behind, account("Brokerage", "800.00", bank=summit))
+    assert bank.sync()["balances"] == 1
+
+    late = [
+        moved("1", day(-38), "-1.00", "Long ago"),
+        moved("2", day(-16), "-2.00", "A while ago"),
+        moved("3", day(-1), "-3.00", "Yesterday"),
+    ]
+    bank.reports(
+        account("Checking", "94.00", *late), account("Brokerage", "800", bank=summit)
+    )
+    assert bank.sync()["added"] == 3
+
+    assert bank.listed() == [
+        seen(day(-38), "Long ago", "-1", CHECKING, SPENT),
+        seen(day(-16), "A while ago", "-2", CHECKING, SPENT),
+        seen(day(-1), "Yesterday", "-3", CHECKING, SPENT),
+    ]
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(94)}
+    assert bank.sync()["added"] == 0

@@ -168,9 +168,6 @@
 
 	/** What a sync took for a move goes back to what the banks sent. */
 	async function takeApart() {
-		if (busy) {
-			return;
-		}
 		busy = 'parting';
 		problem = null;
 		await track(async () => {

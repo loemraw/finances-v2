@@ -236,3 +236,62 @@ export function expectNowhere(token: string): void {
 	};
 	for (const [place, text] of Object.entries(places)) expect(text, place).not.toContain(token);
 }
+
+// Plaid
+
+export const CHASE = 'Chase';
+export const CONTINUE = 'Continue at Plaid';
+export const WAITING = 'Waiting for you to finish at Plaid…';
+export const NO_HISTORY_YET = 'Waiting for your bank to send its history…';
+
+/** What Chase shares through Plaid, which says what each account is. */
+export function atPlaid() {
+	const kinds = { checking: 'checking', card: 'credit_card', ira: 'investments' } as const;
+	return {
+		checking: banks.accountAt(CHASE, 'Plaid Checking', '110.25', {
+			...{ kind: kinds.checking, last4: '0000' }
+		}),
+		card: banks.accountAt(CHASE, 'Plaid Card', '-410.75', { kind: kinds.card, last4: '3333' }),
+		ira: banks.accountAt(CHASE, 'Plaid IRA', '320.76', {
+			...{ kind: kinds.ira, last4: '5555', holdings: 2 }
+		})
+	};
+}
+
+/** Chase at Plaid with these accounts, as someone connected it before. */
+export function addPlaid(
+	accounts: StoredBankAccount[] = Object.values(atPlaid()),
+	more: Partial<StoredConnection> = {}
+): StoredConnection {
+	return banks.addConnection(accounts, { provider: 'plaid', ...more });
+}
+
+/** Presses a button that leads to Plaid, and returns the link to it. */
+export async function goToPlaid(name: string, scope?: HTMLElement): Promise<HTMLAnchorElement> {
+	await press(name, scope);
+	return screen.findByRole<HTMLAnchorElement>('link', { name: CONTINUE });
+}
+
+/** Whether someone is looking at the page. */
+export function show(isVisible: boolean): void {
+	const [visibilityState, hidden] = [isVisible ? 'visible' : 'hidden', !isVisible];
+	Object.defineProperty(document, 'visibilityState', {
+		configurable: true,
+		value: visibilityState
+	});
+	Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+	document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+	window.dispatchEvent(new Event(isVisible ? 'focus' : 'blur'));
+}
+
+/** Comes back from Plaid's page, which is in another tab. */
+export async function comeBack(): Promise<void> {
+	show(false);
+	await settle();
+	show(true);
+	await settle();
+}
+
+/** How often the page has asked whether someone has finished at Plaid. */
+export const timesAsked = () =>
+	backend.reads.filter((path) => path === '/api/connections/plaid/links/finish').length;

@@ -6,7 +6,7 @@
 	interface Props {
 		title: string;
 		action: string;
-		/** Whether anything on the page is running. */
+		/** Whether something is running that this has to wait for. */
 		busy: boolean;
 		/** Whether to start in the field, for someone who has just opened this. */
 		startsHere?: boolean;
@@ -28,9 +28,6 @@
 
 	async function use(event: SubmitEvent) {
 		event.preventDefault();
-		if (busy || connecting) {
-			return;
-		}
 		error = null;
 		missing = token.trim() ? undefined : 'Paste the setup token';
 		if (missing) {

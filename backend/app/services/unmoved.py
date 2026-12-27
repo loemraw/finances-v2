@@ -8,9 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from decimal import Decimal
 
-from ..books import parse_report, quantity, without_lot
+from ..books import parse_report, without_lot
 
 
 @dataclass(frozen=True)
@@ -21,7 +20,7 @@ class Update:
     transaction: int  # its number, as in hledger's CSV reports
     description: str
     other_accounts: frozenset[str]
-    changed: Decimal  # by how much
+    has_moved: bool
 
 
 def unmoved_command(query: str, *until: str) -> list[str]:
@@ -29,7 +28,7 @@ def unmoved_command(query: str, *until: str) -> list[str]:
 
 
 def read_unmoved(output: str) -> Iterator[Update]:
-    return (update for update in read_updates(output) if not update.changed)
+    return (update for update in read_updates(output) if not update.has_moved)
 
 
 def read_updates(output: str) -> Iterator[Update]:
@@ -39,16 +38,12 @@ def read_updates(output: str) -> Iterator[Update]:
             if not posting["pbalanceassertion"]:
                 continue
             account = without_lot(posting["paccount"])
-            asset = posting["pbalanceassertion"]["baamount"]["acommodity"]
             yield Update(
                 account=account,
-                asset=asset,
+                asset=posting["pbalanceassertion"]["baamount"]["acommodity"],
                 day=posting["pdate"] or entry["tdate"],
                 transaction=entry["tindex"],
                 description=entry["tdescription"],
                 other_accounts=frozenset(p["paccount"] for p in entry["tpostings"]) - {account},
-                changed=sum(
-                    (quantity(a) for a in posting["pamount"] if a["acommodity"] == asset),
-                    Decimal(0),
-                ),
+                has_moved=bool(posting["pamount"]),
             )

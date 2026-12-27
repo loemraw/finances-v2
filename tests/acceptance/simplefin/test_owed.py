@@ -147,7 +147,7 @@ def test_accounts_say_what_is_wrong_at_the_bank(bank: Bank) -> None:
     own = at_the_bank["Card"]
     assert own is not None and own["message"]
     assert now[CHECKING] is None
-    assert now[CARD] == {"message": own["message"], "url": own["url"]}
+    assert now[CARD] == own
     waiting = now[LOAN]
     assert waiting is not None and waiting["message"]
     assert waiting["message"] != own["message"]

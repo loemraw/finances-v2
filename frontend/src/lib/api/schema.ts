@@ -227,6 +227,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/connections/plaid/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Plaid Link */
+        post: operations["start_plaid_link_api_connections_plaid_links_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connections/plaid/links/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finish Plaid Links */
+        post: operations["finish_plaid_links_api_connections_plaid_links_finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/connections/simplefin": {
         parameters: {
             query?: never;
@@ -624,6 +658,11 @@ export interface components {
             holdings: number;
             /** Id */
             id: string;
+            kind: components["schemas"]["Kind"] | null;
+            /** Last4 */
+            last4: string | null;
+            /** Listed */
+            listed: boolean;
             /** Name */
             name: string;
             /** Owed */
@@ -750,11 +789,7 @@ export interface components {
             /** Name */
             name: string;
             problem: components["schemas"]["ProblemOut"] | null;
-            /**
-             * Provider
-             * @constant
-             */
-            provider: "simplefin";
+            provider: components["schemas"]["Provider"];
             /** Synced */
             synced: string | null;
         };
@@ -762,6 +797,7 @@ export interface components {
         ConnectionsOut: {
             /** Connections */
             connections: components["schemas"]["ConnectionOut"][];
+            plaid: components["schemas"]["PlaidOut"];
         };
         /** DayOut */
         DayOut: {
@@ -782,6 +818,11 @@ export interface components {
         DaysOut: {
             /** Days */
             days: components["schemas"]["DayOut"][];
+        };
+        /** DisconnectedOut */
+        DisconnectedOut: {
+            /** Note */
+            note: string;
         };
         /** EntryDeleteIn */
         EntryDeleteIn: {
@@ -1006,6 +1047,35 @@ export interface components {
             query: string;
             target: components["schemas"]["TargetOut"] | null;
         };
+        /**
+         * LinkIn
+         * @description The connection to log in to again, or to choose accounts of. None is for a new one.
+         */
+        LinkIn: {
+            /** Connection */
+            connection: string | null;
+        };
+        /** LinkOut */
+        LinkOut: {
+            /**
+             * Expires
+             * Format: date-time
+             */
+            expires: string;
+            /** Url */
+            url: string;
+        };
+        /** LinksFinishedOut */
+        LinksFinishedOut: {
+            /** Connections */
+            connections: components["schemas"]["ConnectionOut"][];
+            /** Gave Up */
+            gave_up: boolean;
+            /** Gave Up On */
+            gave_up_on: string | null;
+            /** Waiting */
+            waiting: boolean;
+        };
         /** MainAssetIn */
         MainAssetIn: {
             /** Name */
@@ -1030,6 +1100,15 @@ export interface components {
             actual: components["schemas"]["TotalOut"];
             /** Id */
             id: string;
+        };
+        /** PlaidOut */
+        PlaidOut: {
+            /** Ready */
+            ready: boolean;
+            /** Sandbox */
+            sandbox: boolean;
+            /** Waiting */
+            waiting: boolean;
         };
         /**
          * PostingOut
@@ -1072,9 +1151,13 @@ export interface components {
         ProblemOut: {
             /** Message */
             message: string;
+            /** Needs Login */
+            needs_login: boolean;
             /** Url */
             url: string | null;
         };
+        /** @enum {string} */
+        Provider: "simplefin" | "plaid";
         /**
          * ReasonKind
          * @enum {string}
@@ -1745,6 +1828,59 @@ export interface operations {
             };
         };
     };
+    start_plaid_link_api_connections_plaid_links_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finish_plaid_links_api_connections_plaid_links_finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinksFinishedOut"];
+                };
+            };
+        };
+    };
     connect_simplefin_api_connections_simplefin_post: {
         parameters: {
             query?: never;
@@ -1790,6 +1926,15 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisconnectedOut"];
+                };
+            };
+            /** @description There's nothing else to know */
             204: {
                 headers: {
                     [name: string]: unknown;

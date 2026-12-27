@@ -93,6 +93,16 @@ class Folder:
     def head(self) -> str:
         return _run("git", "-C", str(self.path), "rev-parse", "HEAD").strip()
 
+    def saved_changes(self) -> str:
+        """The whole history, as text."""
+        return _run("git", "-C", str(self.path), "log", "-p", "--format=%B")
+
+    def everything_in_git(self) -> bytes:
+        """Every object, also those that no commit has any more."""
+        command = ["git", "-C", str(self.path), "cat-file"]
+        command += ["--batch-all-objects", "--batch"]
+        return subprocess.run(command, check=True, capture_output=True).stdout
+
     def hledger(self, *args: str, time_zone: str | None = None) -> str:
         """Ask hledger, as if in this time zone. Without one it's that of this machine."""
         command = (self.program, "-n", "-f", str(self.path / "main.journal"), *args)

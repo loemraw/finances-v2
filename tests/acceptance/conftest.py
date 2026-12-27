@@ -10,16 +10,18 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
+from types import MappingProxyType
 
 import httpx
 import pytest
 
-from dev.fakes import plaid, simplefin
+from dev.fakes import simplefin
 
 from .driver import App, Folder
 
@@ -36,7 +38,6 @@ TRUSTED_ORIGIN = "http://trusted.example:5180"
 class LiveStack:
     app_url: str
     simplefin_url: str
-    plaid_url: str
     log_path: Path
     books: Folder
     workdir: Path  # everything the app and the stand-ins for the banks keep
@@ -59,8 +60,11 @@ def hledger_program() -> str:
     return program
 
 
+@cache
 def server_time_zone() -> str:
     """One where today is another day than in UTC, and midnight is at least two hours away.
+
+    It stays the same for the whole run, as some tests share what others have set up.
 
     So the tests can't run into midnight, and they notice when the app uses the wrong day.
     """
@@ -92,17 +96,23 @@ def _wait_ready(
     )
 
 
-def _secret_file(path: Path, content: str) -> str:
+def _secret_file(path: Path, content: str) -> None:
     path.write_text(content + "\n", encoding="utf-8")
     path.chmod(0o600)
-    return str(path)
 
 
 @contextmanager
 def run_live_stack(
-    workdir: Path, *, books: Path, log_filename: str
+    workdir: Path,
+    *,
+    books: Path,
+    log_filename: str,
+    settings: Mapping[str, str] = MappingProxyType({}),
 ) -> Iterator[LiveStack]:
-    """The app on the folder `books`, which may be missing, empty, or hold books."""
+    """The app on the folder `books`, which may be missing, empty, or hold books.
+
+    It has no keys for Plaid, unless they're in the settings.
+    """
     workdir.mkdir(parents=True, exist_ok=True)
     program = hledger_program()
     time_zone = server_time_zone()
@@ -113,17 +123,21 @@ def run_live_stack(
     log_path.unlink(missing_ok=True)
 
     simplefin_server = simplefin.make_server("127.0.0.1", 0, workdir / "simplefin.json")
-    plaid_server = plaid.make_server("127.0.0.1", 0, workdir / "plaid.json")
-    servers = (simplefin_server, plaid_server)
-    for server in servers:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-    simplefin_url, plaid_url = (
-        f"http://127.0.0.1:{int(server.server_address[1])}" for server in servers
-    )
+    threading.Thread(target=simplefin_server.serve_forever, daemon=True).start()
+    simplefin_url = f"http://127.0.0.1:{int(simplefin_server.server_address[1])}"
 
     port = _free_port()
+    fernet_key = workdir / "fernet.key"
+    if not fernet_key.exists():
+        key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+        _secret_file(fernet_key, key)
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("PLAID_") and name != "DATABASE_URL"
+    }
     env = {
-        **os.environ,
+        **inherited,
         "PYTHONPATH": str(ROOT),
         "BOOKS_DIR": str(books),
         "HLEDGER_BIN": program,
@@ -132,18 +146,11 @@ def run_live_stack(
         "WEB_DIR": str(FRONTEND_BUILD),
         "CONNECTIONS_DIR": str(workdir / "connections"),
         "SIMPLEFIN_BASE_URL": simplefin_url,
-        "PLAID_BASE_URL": plaid_url,
-        "PLAID_CLIENT_ID_FILE": _secret_file(
-            workdir / "plaid_client_id", "test-client-id"
-        ),
-        "PLAID_SECRET_FILE": _secret_file(workdir / "plaid_secret", "test-secret"),
-        "FERNET_KEY_FILE": _secret_file(
-            workdir / "fernet.key",
-            base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
-        ),
+        # Nothing answers there, so no test can reach Plaid by mistake.
+        "PLAID_BASE_URL": "http://127.0.0.1:9",
+        "FERNET_KEY_FILE": str(fernet_key),
+        **settings,
     }
-    env.pop("PLAID_REDIRECT_URI", None)
-    env.pop("DATABASE_URL", None)
 
     app_url = f"http://127.0.0.1:{port}"
     running: list[subprocess.Popen[bytes]] = []
@@ -176,7 +183,6 @@ def run_live_stack(
         yield LiveStack(
             app_url=app_url,
             simplefin_url=simplefin_url,
-            plaid_url=plaid_url,
             log_path=log_path,
             books=Folder(books, program, time_zone),
             workdir=workdir,
@@ -185,9 +191,8 @@ def run_live_stack(
         )
     finally:
         stop()
-        for server in servers:
-            server.shutdown()
-            server.server_close()
+        simplefin_server.shutdown()
+        simplefin_server.server_close()
 
 
 @pytest.fixture(scope="session")
