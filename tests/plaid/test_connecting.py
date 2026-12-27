@@ -114,9 +114,6 @@ def test_wrong_keys(connected: tuple[Path, object], tmp_path: Path) -> None:
         run_between() as between,
         run_app(workdir, "wrong-keys", between, keys) as banks,
     ):
-        before = banks.connections()
         banks.app.refused("POST", LINKS, {"connection": None}, status=503)
-        path = f"/api/connections/{before[0]['id']}/sync"
-        banks.app.refused("POST", path, {}, status=503)
-        assert banks.connections() == before
+        banks.sync_refused(PLATYPUS, status=503)
         assert between.secrets_in("so made-up-secret-0123456789 it is") == ["a key"]
