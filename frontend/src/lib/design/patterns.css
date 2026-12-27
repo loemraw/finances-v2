@@ -1742,7 +1742,7 @@
 		--register-rule: color-mix(in srgb, var(--color-ink-muted) 70%, var(--table-bg));
 		--register-active: color-mix(in srgb, var(--color-accent) 8%, var(--table-bg));
 		--register-branch: var(--register-rule);
-		--register-indent: 1.125rem;
+		--register-inset: 0.625rem;
 		--register-branch-x: 0.75rem;
 		border-top: var(--border-strong) solid var(--color-border-strong);
 	}
@@ -1760,14 +1760,24 @@
 	.ui-table--transactions [data-line] {
 		position: relative;
 		background-color: var(--register-fill);
+		background-image:
+			linear-gradient(var(--part-rule, transparent), var(--part-rule, transparent)),
+			linear-gradient(
+				to right,
+				var(--review-edge, transparent) var(--border-active),
+				transparent var(--border-active)
+			);
+		background-size:
+			var(--register-rule-width, calc(100% - 1.25rem)) var(--border-thin),
+			100% 100%;
+		background-position:
+			var(--register-inset) top,
+			left top;
+		background-repeat: no-repeat;
 	}
 
-	.ui-table--transactions [data-review] [data-line] {
-		background-image: linear-gradient(
-			to right,
-			var(--table-warning-ink) var(--border-active),
-			transparent var(--border-active)
-		);
+	.ui-table--transactions [data-review] {
+		--review-edge: var(--table-warning-ink);
 	}
 
 	.ui-table--transactions [data-transaction]:not([data-transaction='']) [data-line] {
@@ -1812,7 +1822,7 @@
 		cursor: not-allowed;
 	}
 
-	.ui-table--transactions .ui-table__number,
+	.ui-table--transactions td.ui-table__number,
 	.ui-register__total > div {
 		text-align: right;
 		font-family: var(--font-mono);
@@ -1879,10 +1889,25 @@
 		--branch-end: 50%;
 	}
 
-	.ui-table--transactions
-		[data-split]
-		tr:not(:first-child, .ui-register__summary, .ui-table__more) {
-		background-repeat: no-repeat;
+	.ui-register__branch {
+		position: absolute;
+		inset: 0 auto 0 var(--register-branch-x);
+	}
+
+	.ui-register__branch::before,
+	.ui-register__branch::after {
+		content: '';
+		position: absolute;
+		top: 50%;
+		width: 0.625rem;
+		border-top: var(--border-thin) solid var(--register-branch);
+	}
+
+	.ui-register__branch::before {
+		top: var(--branch-start, 0);
+		bottom: var(--branch-end, 0);
+		border-top: 0;
+		border-left: var(--border-thin) solid var(--register-branch);
 	}
 
 	.ui-table--transactions [data-split] [data-line] + [data-line]:not(.ui-register__summary) {
@@ -1900,7 +1925,9 @@
 		}
 
 		.ui-table--transactions
-			tbody:has([data-line]:hover):not(:has(select:hover, [data-mark]:hover)) {
+			tbody:not([data-transaction='']):has([data-line]:hover):not(
+				:has(select:hover, [data-mark]:hover)
+			) {
 			--register-branch: var(--color-accent);
 		}
 
@@ -1978,9 +2005,11 @@
 		}
 	}
 
-	@media (min-width: 1220px) {
+	@media (min-width: 768px) {
 		.ui-table--transactions {
-			--register-branch-x: 0.4375rem;
+			--register-branch-x: 1.0625rem;
+			--register-inset: 0.9375rem;
+			--register-rule-width: calc(100% - 5.25rem);
 			border-top: 0;
 		}
 
@@ -2007,7 +2036,7 @@
 		}
 
 		.ui-table--transactions thead th:nth-child(2) {
-			width: 26%;
+			width: 26.08%;
 		}
 
 		.ui-table--transactions thead th:nth-child(3) {
@@ -2015,7 +2044,7 @@
 		}
 
 		.ui-table--transactions thead th:nth-child(4) {
-			width: 22%;
+			width: 21.75%;
 		}
 
 		.ui-table--transactions thead td {
@@ -2024,7 +2053,7 @@
 
 		.ui-table--transactions [data-line] td {
 			vertical-align: middle;
-			padding: var(--space-1) 0 0.25rem 0.9375rem;
+			padding: var(--space-1) 0 var(--space-1) 0.9375rem;
 		}
 
 		.ui-table--transactions tbody + tbody tr:first-child td,
@@ -2070,16 +2099,56 @@
 		.ui-table--transactions [data-line] .ui-register__action {
 			padding-left: 1rem;
 		}
+	}
 
-		.ui-table--transactions [data-split] [data-line]::before {
-			content: '';
-			position: absolute;
-			inset: 0 4.3125rem auto 0.9375rem;
-			border-top: var(--border-thin) solid var(--part-rule, transparent);
+	@media (min-width: 768px) and (max-width: 1099.98px) {
+		.ui-table--transactions {
+			--register-inset: var(--space-2);
+			--register-branch-x: 0.625rem;
+			--register-rule-width: calc(100% - 3.875rem);
+		}
+
+		.ui-table--transactions thead tr > *,
+		.ui-table--transactions [data-line] td {
+			padding-left: var(--space-2);
+		}
+
+		.ui-table--transactions thead th:first-child {
+			width: 6rem;
+		}
+
+		.ui-table--transactions thead th:nth-child(3) {
+			width: 16%;
+		}
+
+		.ui-table--transactions thead th:nth-child(4) {
+			width: 23%;
+		}
+
+		.ui-table--transactions thead td {
+			width: 2.875rem;
+		}
+
+		.ui-register__who {
+			flex-wrap: wrap;
+			gap: var(--space-1);
+		}
+
+		.ui-table--transactions [data-line] .ui-register__category {
+			padding-left: 0;
+		}
+
+		.ui-table--transactions [data-split] .ui-register__category {
+			padding-left: 1.6875rem;
+		}
+
+		.ui-table--transactions [data-line] .ui-register__action {
+			padding-left: var(--space-2);
 		}
 	}
-	/* Stack when and where under the payee, keeping the picker beside them on a tablet. */
-	@media (max-width: 1219.98px) {
+
+	/* Stack when and where under the name. Keep the picker and action within a thumb's reach. */
+	@media (max-width: 767.98px) {
 		.ui-table--transactions,
 		.ui-table--transactions tbody {
 			display: block;
@@ -2093,7 +2162,7 @@
 			display: grid;
 			align-items: center;
 			column-gap: 0.4375rem;
-			padding: 0.4375rem 0.625rem;
+			padding: 0.5rem 0.625rem 0.4375rem;
 			grid-template-columns: max-content minmax(0, 1fr) fit-content(30%) 4.125rem;
 		}
 
@@ -2101,6 +2170,14 @@
 			padding: 0;
 		}
 
+		.ui-table--transactions .ui-register__summary td:first-child {
+			grid-column: 1 / -1;
+			padding-block: 0;
+		}
+
+		.ui-table--transactions .ui-table__more {
+			padding: var(--space-3);
+		}
 		.ui-table--transactions .ui-register__payee,
 		.ui-register__who {
 			display: contents;
@@ -2181,113 +2258,6 @@
 			[data-line]:first-child:not(:has([data-mark]))
 			.ui-register__account {
 			grid-column-end: 4;
-		}
-
-		.ui-table--transactions .ui-register__summary td:first-child {
-			grid-column: 1 / -1;
-			padding-block: 0;
-		}
-
-		.ui-table--transactions [data-split] [data-line] + [data-line]:not(.ui-register__summary) {
-			background-image:
-				linear-gradient(var(--part-rule), var(--part-rule)),
-				linear-gradient(
-					to right,
-					var(--edge, transparent) var(--border-active),
-					transparent var(--border-active)
-				);
-			background-size:
-				calc(100% - 1.25rem) var(--border-thin),
-				100% 100%;
-			background-position: top center;
-		}
-
-		.ui-table--transactions [data-review] {
-			--edge: var(--table-warning-ink);
-		}
-
-		.ui-table--transactions .ui-table__more {
-			padding: var(--space-3);
-		}
-	}
-
-	@media (min-width: 768px) and (max-width: 1219.98px) {
-		.ui-table--transactions tr {
-			grid-template-columns: max-content minmax(0, 1fr) minmax(8rem, 25%) minmax(7rem, 20%) 1.875rem;
-			column-gap: var(--space-3);
-			padding-inline: var(--space-4);
-		}
-
-		.ui-table--transactions .ui-register__payee {
-			display: block;
-			grid-area: 1 / 1 / 2 / 3;
-		}
-
-		.ui-register__who {
-			display: flex;
-			flex-wrap: wrap;
-			align-items: center;
-			gap: var(--space-1);
-			justify-content: space-between;
-		}
-
-		.ui-table--transactions tbody tr .ui-register__account {
-			grid-area: 2 / 2 / 3 / 3;
-		}
-
-		.ui-table--transactions tbody tr .ui-register__category {
-			grid-area: 1 / 3 / 3 / 4;
-		}
-
-		.ui-register__category .ui-field,
-		.ui-table--transactions [data-mark] {
-			margin-top: 0;
-		}
-
-		.ui-table--transactions .ui-table__number {
-			grid-area: 1 / 4 / 3 / 5;
-			align-self: center;
-		}
-
-		.ui-table--transactions tbody tr .ui-register__action {
-			grid-area: 1 / 5 / 3 / 6;
-			align-self: center;
-		}
-	}
-
-	@media (min-width: 1220px) {
-		.ui-table--transactions [data-split] .ui-register__category::before,
-		.ui-table--transactions [data-split] .ui-register__category::after {
-			content: '';
-			position: absolute;
-			left: 1.0625rem;
-			top: 50%;
-			width: 0.625rem;
-			border-top: var(--border-thin) solid var(--register-branch);
-		}
-		.ui-table--transactions [data-split] .ui-register__category::before {
-			top: var(--branch-start, 0);
-			bottom: var(--branch-end, 0);
-			border-top: 0;
-			border-left: var(--border-thin) solid var(--register-branch);
-		}
-	}
-
-	@media (max-width: 1219.98px) {
-		.ui-table--transactions [data-split] [data-line]:not(.ui-register__summary)::before,
-		.ui-table--transactions [data-split] [data-line]:not(.ui-register__summary)::after {
-			content: '';
-			position: absolute;
-			left: 0.75rem;
-			top: 50%;
-			width: 0.625rem;
-			border-top: var(--border-thin) solid var(--register-branch);
-		}
-		.ui-table--transactions [data-split] [data-line]:not(.ui-register__summary)::before {
-			top: var(--branch-start, 0);
-			bottom: var(--branch-end, 0);
-			border-top: 0;
-			border-left: var(--border-thin) solid var(--register-branch);
 		}
 	}
 

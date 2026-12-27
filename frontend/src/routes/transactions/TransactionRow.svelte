@@ -319,6 +319,7 @@
 			<td class="ui-register__account">{account}</td>
 			<td class="ui-register__category">
 				{#if posting}
+					<span aria-hidden="true" class="ui-register__branch"></span>
 					{nameOf(posting.account, names)}
 				{:else if category !== null && id}
 					<SelectField
