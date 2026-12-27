@@ -5,6 +5,8 @@ export const MAIN_SECTIONS = [
 	{ label: 'Accounts', href: '/accounts' },
 	{ label: 'Transactions', href: '/transactions' },
 	{ label: 'Budgets', href: '/budgets' },
+	{ label: 'What changed', href: '/changes' },
+	{ label: 'Cash flow', href: '/cash-flow' },
 	{ label: 'History', href: '/history' }
 ];
 
@@ -23,6 +25,21 @@ export function accountAddress(id: string): string {
 /** The transactions that a search finds. */
 export function searchAddress(q: string): string {
 	return q ? `/transactions?${new URLSearchParams({ q })}` : '/transactions';
+}
+
+/** The transactions behind a figure, where each says which part of it counted. */
+export function figureAddress(q: string, name: string): string {
+	return `/transactions?${new URLSearchParams({ q, for: name })}`;
+}
+
+/** What changed since the end of a day, in the net worth or in one account. */
+export function changesAddress(asked: {
+	since?: string | null;
+	until?: string | null;
+	of?: string | null;
+}): string {
+	const params = Object.entries(asked).filter((entry): entry is [string, string] => !!entry[1]);
+	return params.length > 0 ? `/changes?${new URLSearchParams(params)}` : '/changes';
 }
 
 /** The form for a new transaction, which goes back to the search it was opened from. */

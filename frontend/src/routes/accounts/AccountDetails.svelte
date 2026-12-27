@@ -10,7 +10,7 @@
 		formatQuantity,
 		formatRecentDate
 	} from '$lib/format';
-	import { accountAddress, searchAddress } from '$lib/navigation';
+	import { accountAddress, changesAddress, searchAddress } from '$lib/navigation';
 	import { Button, Figure, LinkButton, Notice, PageHeader, Reason, Table } from '$lib/ui';
 	import AddHoldingForm from './AddHoldingForm.svelte';
 	import {
@@ -409,6 +409,7 @@
 						: 'they have'} no price.
 				</p>
 			{/if}
+			<p><a href={changesAddress({ of: account.id })}>What changed</a></p>
 		</Figure>
 	{/if}
 

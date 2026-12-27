@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import { api, unwrap, type Schemas } from '$lib/api/client';
-	import { formatDate } from '$lib/format';
+	import { formatDate, formatMoney } from '$lib/format';
 	import { Button, focusLost, Notice, SavingNote, SelectField, type SelectGroup } from '$lib/ui';
 	import {
 		categoryToChoose,
@@ -27,6 +27,8 @@
 		names: Names;
 		/** The choices for a category. */
 		groups: SelectGroup[];
+		/** What the part that counts for a figure is in, if the list was opened from one. */
+		main?: string | null;
 		/** Nothing can be saved, because the page shows the books from before a save. */
 		disabled: boolean;
 		/** How many rows are saving, this one included. */
@@ -35,7 +37,15 @@
 		onsaved: (outcome: Outcome) => Promise<void>;
 	}
 
-	let { transaction, names, groups, disabled, rowsSaving = $bindable(), onsaved }: Props = $props();
+	let {
+		transaction,
+		names,
+		groups,
+		main = null,
+		disabled,
+		rowsSaving = $bindable(),
+		onsaved
+	}: Props = $props();
 
 	const NEW = 'new';
 	const CHANGED = {
@@ -254,6 +264,11 @@
 		{#each amounts as amount, index (index)}
 			<div>{amount}</div>
 		{/each}
+		{#if transaction.counted != null}
+			<span class="ui-table__note">
+				<span class="ui-amount">{formatMoney(transaction.counted, main)}</span> of it here
+			</span>
+		{/if}
 	</td>
 	<td class="ui-table__action" data-fold="action" data-wide={isToReview ? 'true' : undefined}>
 		{#if id}

@@ -344,6 +344,29 @@ def test_reports_follow_changes_made_by_hand(home: Home, lunch_books: Books) -> 
     assert spent() == [Decimal(9), Decimal(4)]
 
 
+def test_the_books_as_they_were_need_no_lock_and_leave_nothing(
+    home: Home, lunch_books: Books, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noon = datetime(2026, 1, 5, 12, tzinfo=UTC)
+    monkeypatch.setenv("GIT_COMMITTER_DATE", noon.isoformat())
+    home.git("commit", "--amend", "--no-edit")
+    lunch = home.ids()
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    add(lunch_books, tx("Dinner"))
+
+    with lunch_books.before(noon + timedelta(seconds=1)) as past:
+        assert past is not None
+        add(lunch_books, tx("Breakfast"))
+        assert list(past.texts()) == lunch
+        [found] = past.outputs(["print"])
+        assert "Lunch" in found and "Dinner" not in found and "Breakfast" not in found
+    assert [path.name for path in (home.path / ".git" / "books").glob("past-*")] == []
+
+    for moment in (noon - timedelta(days=1), datetime.now(UTC) + timedelta(days=1)):
+        with lunch_books.before(moment) as past:
+            assert past is None
+
+
 def test_search_text_becomes_query_terms(books: Books) -> None:
     mcdonalds = "McDonald's"
     with books.write("Add") as draft:

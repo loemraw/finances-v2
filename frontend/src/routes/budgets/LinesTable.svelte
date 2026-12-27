@@ -2,18 +2,10 @@
 	import type { Snippet } from 'svelte';
 	import type { Asset } from '$lib/books/book';
 	import { formatList, formatMoney } from '$lib/format';
+	import { figureAddress } from '$lib/navigation';
 	import { Button, ProgressBar, Table } from '$lib/ui';
 	import { assetName, type Account } from '../accounts/data';
-	import {
-		isIdle,
-		partName,
-		placeName,
-		searchAddress,
-		size,
-		type Line,
-		type Target,
-		type Total
-	} from './data';
+	import { isIdle, partName, placeName, size, type Line, type Target, type Total } from './data';
 	import MissingPrices from './MissingPrices.svelte';
 
 	interface Props {
@@ -116,7 +108,7 @@
 			>
 				<th scope="row" data-fold="main"
 					>{#if idle}{name}{:else}<a
-							href={searchAddress(line.query)}
+							href={figureAddress(line.query, name)}
 							data-short={name.length <= 10 ? 'true' : undefined}>{name}</a
 						>{/if}</th
 				>

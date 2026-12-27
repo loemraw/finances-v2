@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { formatMoney, formatMonth, formatMonthName } from '$lib/format';
+	import { figureAddress } from '$lib/navigation';
 	import { Button, focusLost, Notice, SavingNote, showErrors } from '$lib/ui';
 	import SaveFailure from '../transactions/SaveFailure.svelte';
 	import SaveOutcome from '../transactions/SaveOutcome.svelte';
@@ -10,7 +11,6 @@
 		isIdle,
 		loadBudgetPage,
 		placeName,
-		searchAddress,
 		size,
 		thisMonth,
 		type BudgetData,
@@ -298,7 +298,8 @@
 					<span class="ui-amount">{formatMoney(size(value), loaded.main)}</span> that nothing explains.
 				{/if}
 				<MissingPrices {missing} assets={loaded.assets} />
-				<a href={searchAddress(budget.unexplained_query)}>See what changed</a>
+				<a href={figureAddress(budget.unexplained_query, 'Unexplained changes')}>See what changed</a
+				>
 			</p>
 		</div>
 	{/if}

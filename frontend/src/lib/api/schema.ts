@@ -159,6 +159,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Changes */
+        get: operations["get_changes_api_changes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/changes/days": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Days */
+        get: operations["list_days_api_changes_days_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/changes/later": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Later */
+        get: operations["get_later_api_changes_later_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/connections": {
         parameters: {
             query?: never;
@@ -292,6 +343,23 @@ export interface paths {
         post?: never;
         /** Delete Entry */
         delete: operations["delete_entry_api_entries__entry_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/flow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Flow */
+        get: operations["get_flow_api_flow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -589,7 +657,10 @@ export interface components {
             bank: string | null;
             total: components["schemas"]["TotalOut"];
         };
-        /** BookOut */
+        /**
+         * BookOut
+         * @description `today` is the last day that figures can be about, which a browser elsewhere may not have.
+         */
         BookOut: {
             /** Assets */
             assets: components["schemas"]["AssetOut"][];
@@ -599,6 +670,8 @@ export interface components {
             main: string | null;
             /** Problem */
             problem: string | null;
+            /** Today */
+            today: string;
         };
         /** BudgetOut */
         BudgetOut: {
@@ -649,6 +722,25 @@ export interface components {
             /** Undone */
             undone: boolean;
         };
+        /**
+         * ChangesOut
+         * @description `start`, `money`, `prices` and `not_explained` add up to `end` in full digits.
+         */
+        ChangesOut: {
+            /** Account */
+            account: string | null;
+            change: components["schemas"]["TotalOut"];
+            end: components["schemas"]["TotalOut"];
+            /** From */
+            from: string;
+            money: components["schemas"]["MoneyOut"];
+            /** Not Explained */
+            not_explained: string | null;
+            prices: components["schemas"]["PricesOut"];
+            start: components["schemas"]["TotalOut"];
+            /** To */
+            to: string;
+        };
         /** ConnectionOut */
         ConnectionOut: {
             /** Accounts */
@@ -670,6 +762,26 @@ export interface components {
         ConnectionsOut: {
             /** Connections */
             connections: components["schemas"]["ConnectionOut"][];
+        };
+        /** DayOut */
+        DayOut: {
+            /** Change */
+            change: string;
+            /** Date */
+            date: string;
+            end: components["schemas"]["TotalOut"];
+            largest: components["schemas"]["LargestOut"] | null;
+            /** Money */
+            money: string;
+            /** Not Explained */
+            not_explained: string | null;
+            /** Prices */
+            prices: string;
+        };
+        /** DaysOut */
+        DaysOut: {
+            /** Days */
+            days: components["schemas"]["DayOut"][];
         };
         /** EntryDeleteIn */
         EntryDeleteIn: {
@@ -695,6 +807,48 @@ export interface components {
             expected: string;
             /** Text */
             text: string;
+        };
+        /** FlowLinkOut */
+        FlowLinkOut: {
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Value */
+            value: string;
+        };
+        /**
+         * FlowNodeOut
+         * @description `column` is where it's drawn: a source, all of them, a group, or a place in it.
+         */
+        FlowNodeOut: {
+            /** Column */
+            column: number;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Query */
+            query: string | null;
+            /** Value */
+            value: string;
+        };
+        /**
+         * FlowOut
+         * @description `in`, `out` and `left` are as in a budget. The nodes and links have only positive values.
+         */
+        FlowOut: {
+            /** From */
+            from: string;
+            in: components["schemas"]["TotalOut"];
+            left: components["schemas"]["TotalOut"];
+            /** Links */
+            links: components["schemas"]["FlowLinkOut"][];
+            /** Nodes */
+            nodes: components["schemas"]["FlowNodeOut"][];
+            out: components["schemas"]["TotalOut"];
+            /** To */
+            to: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -763,6 +917,33 @@ export interface components {
          * @enum {string}
          */
         Kind: "checking" | "savings" | "credit_card" | "loan" | "investments" | "other";
+        /** LargestOut */
+        LargestOut: {
+            /** Effect */
+            effect: string;
+            /** Kind */
+            kind: components["schemas"]["ReasonKind"] | "price";
+            /** Name */
+            name: string;
+        };
+        /**
+         * LaterOut
+         * @description What the books said that day, and say now. `effect` is what the transactions make of it,
+         *     and `others` the rest, such as a price that came later. `counted` is how much more a
+         *     transaction is now, so less than all of it if it was there before.
+         */
+        LaterOut: {
+            /** Effect */
+            effect: string;
+            /** Others */
+            others: string;
+            /** Said */
+            said: string;
+            /** Says */
+            says: string;
+            /** Transactions */
+            transactions: components["schemas"]["TransactionOut"][];
+        };
         /** LineOut */
         LineOut: {
             actual: components["schemas"]["TotalOut"];
@@ -785,6 +966,13 @@ export interface components {
             name?: string | null;
             /** Symbol */
             symbol: string;
+        };
+        /** MoneyOut */
+        MoneyOut: {
+            /** Reasons */
+            reasons: components["schemas"]["ReasonOut"][];
+            /** Total */
+            total: string;
         };
         /** OwedIn */
         OwedIn: {
@@ -809,12 +997,59 @@ export interface components {
             /** Note */
             note: string | null;
         };
+        /**
+         * PriceReasonOut
+         * @description `is_first` is for an asset that had no price at the start and has one at the end.
+         */
+        PriceReasonOut: {
+            /** Asset */
+            asset: string;
+            /** Effect */
+            effect: string;
+            /** From Price */
+            from_price: string | null;
+            /** Is First */
+            is_first: boolean;
+            /** Quantity */
+            quantity: string;
+            /** To Price */
+            to_price: string | null;
+        };
+        /** PricesOut */
+        PricesOut: {
+            /** Reasons */
+            reasons: components["schemas"]["PriceReasonOut"][];
+            /** Total */
+            total: string;
+        };
         /** ProblemOut */
         ProblemOut: {
             /** Message */
             message: string;
             /** Url */
             url: string | null;
+        };
+        /**
+         * ReasonKind
+         * @enum {string}
+         */
+        ReasonKind: "income" | "spending" | "account" | "unexplained" | "added";
+        /**
+         * ReasonOut
+         * @description `effect` is what it did to the net worth or the account. `query` finds its transactions.
+         */
+        ReasonOut: {
+            /** Account */
+            account: string;
+            /** Count */
+            count: number;
+            /** Effect */
+            effect: string;
+            kind: components["schemas"]["ReasonKind"];
+            /** Payees */
+            payees: string[];
+            /** Query */
+            query: string;
         };
         /** RegisterEntryOut */
         RegisterEntryOut: {
@@ -933,6 +1168,8 @@ export interface components {
         /**
          * TransactionOut
          * @description `text` is how it's written in the books, to give as `expected` with a change.
+         *
+         *     `counted` is the part of it that a list was asked for, in the main asset.
          */
         TransactionOut: {
             /** Accounts */
@@ -941,6 +1178,8 @@ export interface components {
             categories: string[];
             /** Change */
             change: components["schemas"]["AmountOut"][];
+            /** Counted */
+            counted?: string | null;
             /** Date */
             date: string;
             /** Id */
@@ -974,8 +1213,15 @@ export interface components {
         /**
          * TransactionsOut
          * @description `to_review_version` is another one once `q` finds others to review, or one has changed.
+         *
+         *     `counted_total` is what the `counted` of all pages come to, and `counted_count` how many
+         *     transactions they have.
          */
         TransactionsOut: {
+            /** Counted Count */
+            counted_count?: number | null;
+            /** Counted Total */
+            counted_total?: string | null;
             /** Next */
             next: string | null;
             /** To Review */
@@ -1334,6 +1580,105 @@ export interface operations {
             };
         };
     };
+    get_changes_api_changes_get: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                /** @description The net worth if left out */
+                account?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_days_api_changes_days_get: {
+        parameters: {
+            query: {
+                to: string;
+                days?: number;
+                /** @description The net worth if left out */
+                account?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DaysOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_later_api_changes_later_get: {
+        parameters: {
+            query: {
+                day: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LaterOut"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_connections_api_connections_get: {
         parameters: {
             query?: never;
@@ -1652,6 +1997,38 @@ export interface operations {
             };
         };
     };
+    get_flow_api_flow_get: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_health_api_health_get: {
         parameters: {
             query?: never;
@@ -1742,6 +2119,8 @@ export interface operations {
                 /** @description The `next` of the page before */
                 before?: string | null;
                 limit?: number;
+                /** @description Say what a figure counts of each */
+                counted?: boolean;
             };
             header?: never;
             path?: never;
