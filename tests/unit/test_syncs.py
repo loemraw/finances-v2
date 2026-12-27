@@ -187,16 +187,18 @@ def test_a_sync_that_is_running_is_shown_and_finished_before_stopping(
     with start() as app:
         bank.connect(app, "Checking")
         before = connections(app)[0]
+    asked = bank.asked()
     bank.let_time_pass(days=1)
     bank.set(delay=1.5)
     with start(TIMES) as app:
         wait_until(lambda: bool(connections(app)[0]["syncing"]))
         refused = app.post(f"/api/connections/{before['id']}/sync")
         assert refused.status_code == 409
-        asked = bank.asked()
+        wait_until(lambda: bank.asked() > asked)  # so it's stopped in the middle
     bank.set(delay=0)
+    assert bank.asked() == asked + 1
     with start() as app:
-        assert bank.asked() == asked
+        assert bank.asked() == asked + 1
         assert connections(app)[0]["synced"] > before["synced"]
 
 
