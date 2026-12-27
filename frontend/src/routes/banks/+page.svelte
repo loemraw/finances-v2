@@ -195,7 +195,7 @@
 				await refresh();
 				arrived = connections.filter((now) => {
 					const known = before.find(({ id }) => id === now.id);
-					return !known || (known.problem?.needs_login && !now.problem);
+					return !known || (known.problem?.needs_login && !now.problem?.needs_login);
 				});
 			}
 			const isOver = arrived.length > 0 || (found.gave_up && !waiting);
