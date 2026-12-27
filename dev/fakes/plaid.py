@@ -1,8 +1,8 @@
 """Stands between the app and Plaid's sandbox, and passes everything on.
 
 It needs the sandbox keys that the app was given, and never reaches anything but the sandbox. Only
-three things happen here: someone stands for the person at Plaid's page, a request fails, and a
-transaction is changed or left out of an answer. All of it is forgotten when it stops.
+three things happen here: someone stands for the person at Plaid's page, a request fails, and something
+is changed in or left out of an answer. All of it is forgotten when it stops.
 
 Control endpoints, all with JSON:
   GET  /_health
@@ -15,13 +15,14 @@ Control endpoints, all with JSON:
       {"does": "give_up"}      Closes it.
       {"does": "finish"}       Gets to the end, for logging in again or choosing accounts. Also
                                ends a failure that was set for all requests.
-  POST /_control/fail          {"code", "type", "message", "status", "path", "after"}: what Plaid
-                               answers, such as ITEM_LOGIN_REQUIRED. `type` is ITEM_ERROR if it's
-                               left out, and `status` 400. `path` is for requests to that one only,
-                               such as "/accounts/get", and otherwise it's for all about a bank,
-                               but not for those about Plaid's page. It starts once `after` more of
-                               them were answered. The code "network" is for no answer at all, and
-                               null is to work again.
+  POST /_control/fail          {"code", "type", "message", "status", "path", "after", "bank"}: what
+                               Plaid answers, such as ITEM_LOGIN_REQUIRED. `type` is ITEM_ERROR if
+                               it's left out, and `status` 400. `path` is for requests to that one
+                               only, such as "/accounts/get", and otherwise it's for all about a
+                               bank, but not for those about Plaid's page. `bank` is as below, and
+                               without it, it's for all of them. It starts once `after` more were
+                               answered. The code "network" is for no answer at all, and null is to
+                               work again.
   POST /_control/transactions  {"leave_out": [id], "change": {id: {field: value}}, "answers"}: for
                                `/transactions/get`, in as many answers as `answers` says, or in all
                                until it's sent again.
@@ -30,6 +31,17 @@ Control endpoints, all with JSON:
                                in the order of connecting, and is the last one if it's left out.
                                For `/sandbox/item/reset_login`, `/sandbox/transactions/create`, or
                                for what's to be compared.
+  POST /_control/ids           {id: another}: gives accounts another id, as when Plaid can't match
+                               them any more after a login.
+  POST /_control/behind        {"heard", "balances": {id: current}, "history"}: Plaid heard from the
+                               bank last at this time (or never, if it's null), has these old
+                               balances, and says this about its history, such as
+                               INITIAL_UPDATE_COMPLETE for only a part. Each may be left out. It's
+                               until it's sent again.
+  POST /_control/count         {} answers {"count"}: how often it has failed or said that about the
+                               history, since it was told to.
+  POST /_control/holds         {"text"}: which of the secrets are in it, as {"found": ["access"]}. It
+                               knows the keys, and every access, public token and link token.
   POST /_control/reset         works again, and changes nothing any more
 """
 
@@ -59,11 +71,15 @@ class Between:
         self.links: dict[str, str] = {}  # the token of each page, by its address
         self.visits: dict[str, list[Json]] = {}  # what was done there, by the token
         self.accesses: list[str] = []
+        self.public_tokens: list[str] = []
         self.reset()
 
     def reset(self) -> None:
         self.failure: Json | None = None
         self.changes: Json = {}
+        self.ids: dict[str, str] = {}
+        self.behind: Json = {}
+        self.count = 0
 
     # What the app asks
 
@@ -81,12 +97,15 @@ class Between:
                 ),
                 "display_message": None,
             }
+        body = replaced(body, {new: old for old, new in self.ids.items()})
         if path == "/transactions/get" and self.changes:
-            return self.changed_transactions(body)
-        status, answer = ask(path, body)
+            status, answer = self.changed_transactions(body)
+        else:
+            status, answer = ask(path, body)
         if status == 200:
             self.note(path, body, answer)
-        return status, answer
+            self.set_back(answer)
+        return status, replaced(answer, self.ids)
 
     def is_failing(self, path: str, body: Json) -> bool:
         if self.failure is None:
@@ -98,8 +117,14 @@ class Between:
             else "access_token" not in body or path.startswith("/link/")
         ):
             return False
+        if "bank" in self.failure:
+            access = self.accesses[self.failure["bank"]]
+            if body.get("access_token") != access:
+                return False
         self.failure["after"] = self.failure.get("after", 0) - 1
-        return self.failure["after"] < 0
+        is_due: bool = self.failure["after"] < 0
+        self.count += is_due
+        return is_due
 
     def note(self, path: str, body: Json, answer: Json) -> None:
         if path == "/link/token/create" and "hosted_link_url" in answer:
@@ -113,6 +138,18 @@ class Between:
             and answer["access_token"] not in self.accesses
         ):
             self.accesses.append(answer["access_token"])
+
+    def set_back(self, answer: Json) -> None:
+        old = self.behind.get("balances", {})
+        for account in answer.get("accounts", []):
+            if account["account_id"] in old:
+                account["balances"]["current"] = old[account["account_id"]]
+        heard = (answer.get("status") or {}).get("transactions")
+        if heard and "heard" in self.behind:
+            heard["last_successful_update"] = self.behind["heard"]
+        if "transactions_update_status" in answer and "history" in self.behind:
+            answer["transactions_update_status"] = self.behind["history"]
+            self.count += 1
 
     def changed_transactions(self, body: Json) -> Answer:
         """A page of what's there after the changes, so its place depends on them too."""
@@ -154,8 +191,29 @@ class Between:
                 return self.person(body)
             case "fail":
                 self.failure = body if body.get("code") else None
+                self.count = 0
+            case "count":
+                return 200, {"count": self.count}
             case "transactions":
                 self.changes = body
+            case "ids":
+                self.ids = body
+            case "behind":
+                self.behind = body
+                self.count = 0
+            case "holds":
+                secrets = {
+                    "a key": list(self.keys.values()),
+                    "access": self.accesses,
+                    "public token": self.public_tokens,
+                    "link token": list(self.links.values()),
+                }
+                found = [
+                    name
+                    for name, values in secrets.items()
+                    if any(value and value in body["text"] for value in values)
+                ]
+                return 200, {"found": found}
             case "ask":
                 access = self.accesses[body.get("bank", -1)]
                 whole = {"access_token": access, **self.keys, **body.get("body", {})}
@@ -196,6 +254,7 @@ class Between:
                 status, answer = ask("/sandbox/public_token/create", asked | self.keys)
                 if status != 200:
                     return status, answer
+                self.public_tokens.append(answer["public_token"])
                 about = {
                     "institution_id": institution,
                     "country_codes": ["US"],
@@ -213,6 +272,16 @@ class Between:
                 return 400, {"error": f"Nobody can {other} there."}
         visit["finished_at"] = now()
         return 200, {}
+
+
+def replaced(body: Json, ids: dict[str, str]) -> Json:
+    if not ids:
+        return body
+    text = json.dumps(body)
+    for old, new in ids.items():
+        text = text.replace(json.dumps(old), json.dumps(new))
+    changed: Json = json.loads(text)
+    return changed
 
 
 def ask(path: str, body: Json) -> Answer:

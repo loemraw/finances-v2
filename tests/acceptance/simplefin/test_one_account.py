@@ -12,10 +12,11 @@ from .bank import (
     BROKERAGE,
     CARD,
     CHECKING,
-    OPENING,
+    SAVINGS,
     SPENT,
     Bank,
     account,
+    midnight,
     moved,
     seen,
     shares,
@@ -183,9 +184,9 @@ def test_what_posts_while_there_is_a_problem_still_comes_in(
 ) -> None:
     """Also weeks later. Every sync that worked asks only two weeks further back."""
     day = bank.day
-    bank.reports(account("Checking", "100.00"), account("Card", "0.00"))
+    then = {"balance-date": midnight(day(-40))}
+    bank.reports(account("Checking", "100.00", **then), account("Card", "0.00", **then))
     bank.start("Checking", "Card", since=-60)
-    bank.synced_earlier(days=40)
 
     tea = moved("1", day(-1), "-1.00", "Tea")
     checking = account("Checking", "99.00", tea)
@@ -208,35 +209,6 @@ def test_what_posts_while_there_is_a_problem_still_comes_in(
     assert bank.books.balance(CARD) == {"USD": Decimal(-20)}
 
 
-def test_missing_from_a_part_of_a_long_time(bank: Bank) -> None:
-    """A long time takes several requests, and one of the answers lacks the card."""
-    day = bank.day
-    tea = moved("1", day(-70), "-1.00", "Tea")
-    has = [
-        moved("1", day(-69), "-20.00", "Cinema"),
-        moved("2", day(-2), "-5.00", "Bar"),
-    ]
-    bank.reports(account("Checking", "99.00", tea), account("Card", "-25.00", *has))
-    bank.tell("set-state", gaps=["ACT-Card"])
-    bank.start("Checking", "Card", since=-80)
-
-    first = seen(day(-70), "Tea", "-1", CHECKING, SPENT)
-    assert bank.listed() == [first]
-    assert bank.books.balances(CARD) == {}
-    problems = bank.problems()
-    assert problems["Card"] is not None and problems["Checking"] is None
-
-    bank.tell("set-state", gaps=[])
-    assert bank.sync()["added"] == 2
-    assert bank.listed() == [
-        first,
-        seen(day(-69), "Cinema", "-20", CARD, SPENT),
-        seen(day(-2), "Bar", "-5", CARD, SPENT),
-    ]
-    assert bank.books.balance(CARD) == {"USD": Decimal(-25)}
-    assert bank.problems()["Card"] is None
-
-
 def held_on(bank: Bank, account_id: str, offset: int) -> Decimal:
     """At the end of that day, as hledger adds it up."""
     until = bank.day(offset + 1)
@@ -244,53 +216,134 @@ def held_on(bank: Bank, account_id: str, offset: int) -> Decimal:
     return Decimal(text.split()[0].replace(",", "")) if text.strip() else Decimal(0)
 
 
-@pytest.mark.parametrize("failing", [1, 3])
-@pytest.mark.parametrize("meanwhile", ["nothing", "an update", "older", "a purchase"])
-def test_a_new_account_waits_for_its_opening_balance(
-    bank: Bank, meanwhile: str, failing: int
+# What can be wrong with the card while it's brought in.
+WRONG = ["missing", "with an error", "a figure", "a part is missing", "hledger refuses"]
+
+
+@pytest.mark.parametrize("here", [False, True], ids=["new", "already here"])
+@pytest.mark.parametrize("wrong", WRONG)
+def test_an_account_comes_in_whole_or_not_at_all(
+    bank: Bank, wrong: str, here: bool
 ) -> None:
-    """Whatever someone enters until a sync works, it's right on every day after that."""
+    """One of three has a problem. The others are in, and it can be brought in later."""
     day = bank.day
-    cinema = moved("1", day(-20), "-20.00", "Cinema")
-    bar = moved("2", day(-5), "-5.00", "Bar")
-    card = account("Card", "-125.00", cinema, bar)
-    bank.reports(account("Checking", "10.00"), card)
-    bank.connect()
-    error = {"code": "act.x", "msg": "Broken", "conn_id": "CON-river"}
-    error |= {"account_id": "ACT-Card"}
-    bank.reports(account("Checking", "10.00"), card, errors=[error])
-    bank.add(bank.choices("Checking", "Card"), since=-30)
-    assert bank.books.balances() == {
-        CHECKING: {"USD": Decimal(10)},
-        OPENING: {"USD": Decimal(-10)},
-    }
-
-    by_hand = []
-    if meanwhile == "an update":
-        bank.app.update(CARD, asset="USD", quantity="-125.00")
-    elif meanwhile == "older":
-        bank.app.update(CARD, asset="USD", quantity="-120.00", date=day(-10))
-    elif meanwhile == "a purchase":  # which the bank doesn't list
-        entry = f"{day(-3)} * Tip\n    {CARD}  -3 USD\n    {SPENT}"
-        bank.write(accounts=f"account {SPENT}\n", entries=entry)
-        by_hand = bank.listed()
-        assert len(by_hand) == 1
-    for _ in range(failing - 1):
-        assert bank.sync()["added"] == 0
-        assert bank.problems()["Card"] is not None
-
-    bank.reports(account("Checking", "10.00"), card)
-    assert bank.sync()["added"] == 2
-
-    came = [
-        seen(day(-20), "Cinema", "-20", CARD, SPENT),
-        seen(day(-5), "Bar", "-5", CARD, SPENT),
+    if here:
+        bank.write(
+            accounts=f"commodity 1,000.00 USD\naccount {CARD}  "
+            "; kind:credit_card, everyday:\naccount Equity:Start\n",
+            entries=f"{day(-90)} Start\n    {CARD}  -100 USD\n    Equity:Start",
+        )
+    if wrong == "hledger refuses":  # someone made sure of what they owe there
+        owed = -100 if here else 0
+        check = (
+            f"{day(1)} Check\n    Liabilities  0 USD =* {owed} USD\n    Equity:Check"
+        )
+        bank.write(
+            accounts=("" if here else "commodity 1,000.00 USD\n")
+            + "account Liabilities\naccount Equity:Check\n",
+            entries=check,
+        )
+    kiosk = moved("1", day(-65), "-10.00", "Kiosk")
+    has = [
+        moved("1", day(-64), "-20.00", "Cinema"),
+        moved("2", day(-2), "-5.00", "Bar"),
     ]
-    assert bank.listed() == [*came, *by_hand]
-    # The day before "since" has what it takes to end at what the bank says.
-    start = Decimal(-97 if by_hand else -100)
-    days = {-32: 0, -31: start, -20: start - 20, -5: start - 25, 0: -125}
+    others = account("Checking", "90.00", kiosk), account("Savings", "7.00")
+    card = account("Card", "-125.00", *has)
+    bank.reports(*others, card)
+    bank.connect()
+    choices = bank.choices("Checking", "Savings", "Card")
+    if here:
+        choices[2] = {"id": choices[2]["id"], "account": CARD}
+    before = bank.books.balances(CARD)
+    declared = [
+        a for a in bank.books.text("accounts.journal").splitlines() if CARD in a
+    ]
+
+    error = {"code": "act.failed", "msg": "Try later", "account_id": "ACT-Card"}
+    if wrong == "missing":
+        bank.reports(*others)
+    elif wrong == "with an error":
+        bank.reports(*others, card | {"transactions": []}, errors=[error])
+    elif wrong == "a figure":
+        bank.reports(*others, card | {"balance": "N/A"})
+    elif wrong == "a part is missing":  # a long time takes several requests
+        bank.tell("set-state", gaps=["ACT-Card"])
+
+    def is_out() -> None:
+        assert bank.listed() == [seen(day(-65), "Kiosk", "-10", CHECKING, SPENT)]
+        assert bank.books.balance(CHECKING) == {"USD": Decimal(90)}
+        assert bank.books.balance(SAVINGS) == {"USD": Decimal(7)}
+        problems = bank.problems()
+        problem = problems.pop("Card")
+        assert problem is not None and problem["message"]
+        assert set(problems.values()) == {None}
+        assert listed_at_the_bank(bank, "Card")["account"] is None
+        assert bank.books.balances(CARD) == before
+        now = [a for a in bank.books.text("accounts.journal").splitlines() if CARD in a]
+        assert now == declared
+        written = "\n".join([*bank.books.files().values(), bank.books.saved_changes()])
+        assert not [t for t in ("ACT-Card", "Cinema", "Bar") if t in written]
+        assert here or CARD not in written
+
+    assert bank.add(choices, since=-80)["added"] == 1
+    is_out()
+    assert bank.sync()["added"] == 0
+    assert CARD not in {a["account"] for a in bank.connection()["accounts"]}
+
+    if wrong != "missing":  # nothing changes while it isn't better
+        assert bank.add([choices[2]], since=-80)["added"] == 0
+        is_out()
+
+    bank.tell("set-state", gaps=[])
+    bank.reports(*others, card)
+    if wrong == "hledger refuses":
+        bank.books.edit(f"transactions/{day(1)[:4]}.journal", f"=* {owed} USD", "")
+    if wrong == "missing":
+        assert bank.sync()["added"] == 0  # which finds it
+    assert bank.add([choices[2]], since=-80)["added"] == 2
+    assert bank.listed() == [
+        seen(day(-65), "Kiosk", "-10", CHECKING, SPENT),
+        seen(day(-64), "Cinema", "-20", CARD, SPENT),
+        seen(day(-2), "Bar", "-5", CARD, SPENT),
+    ]
+    days = {-81: -100, -65: -100, -64: -120, -3: -120, -2: -125, 0: -125}
     assert {offset: held_on(bank, CARD, offset) for offset in days} == days
+    assert set(bank.problems().values()) == {None}
     assert not bank.app.account(CARD)["bank_says"]["differs"]
     assert bank.sync()["added"] == 0
-    assert held_on(bank, CARD, -31) == start
+
+
+@pytest.mark.parametrize("wrong", ["with each of them", "with the connection"])
+def test_nothing_is_written_if_all_have_a_problem(bank: Bank, wrong: str) -> None:
+    tea = moved("1", bank.day(-3), "-1.00", "Tea")
+    accounts = [account(name, "10.00", tea) for name in ("Checking", "Savings")]
+    accounts.append(account("Card", "-10.00", tea))
+    bank.reports(*accounts)
+    bank.connect()
+    choices = bank.choices("Checking", "Savings", "Card")
+    bank.app.get("/api/history", limit=1)
+    before = bank.books.files(), bank.books.head()
+
+    if wrong == "with each of them":
+        bank.reports(*(a | {"balance": "N/A"} for a in accounts))
+    else:
+        bank.tell("fail", mode="402")
+    answer = bank.add(choices, since=-30)
+
+    assert (answer["added"], answer["moves"], answer["balances"]) == (0, 0, 0)
+    assert (bank.books.files(), bank.books.head()) == before
+    connection = bank.connection()
+    assert [a["account"] for a in connection["accounts"]] == [None] * 3
+    if wrong == "with each of them":
+        assert None not in bank.problems().values()
+    else:
+        assert connection["problem"]["message"]
+
+    bank.tell("fail", mode=None)
+    bank.reports(*accounts)
+    assert bank.add(choices, since=-30)["added"] == 3
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(10)}
+    assert bank.books.balance(CARD) == {"USD": Decimal(-10)}
+    assert bank.connection()["problem"] is None
+    assert set(bank.problems().values()) == {None}

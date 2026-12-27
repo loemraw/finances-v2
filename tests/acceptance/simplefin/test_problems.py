@@ -91,51 +91,6 @@ def test_one_bank_with_a_problem(bank: Bank) -> None:
     assert bank.connection()["problem"] is None
 
 
-@pytest.mark.parametrize("problem", ["left out", "with an error", "unreadable"])
-def test_nothing_is_missed_while_an_account_has_a_problem(
-    bank: Bank, problem: str
-) -> None:
-    """The card isn't there in the first sync, comes empty with an error, or makes no sense."""
-    day = bank.day
-    has = [
-        moved("0", day(-70), "-7.00", "Before"),
-        moved("1", day(-59), "-10.00", "Kiosk"),
-        moved("2", day(-2), "-20.00", "Cinema"),
-    ]
-    checking = account("Checking", "50.00", moved("1", day(-1), "-1.00", "Tea"))
-    error = {"code": "act.failed", "msg": "Try later", "account_id": "ACT-Card"}
-    bank.reports(checking, account("Card", "-130.00", *has))
-    bank.connect()
-    choices = bank.choices("Checking", "Card")
-    if problem == "left out":
-        bank.reports(checking)
-    elif problem == "with an error":
-        bank.reports(checking, account("Card", "-130.00"), errors=[error])
-    else:
-        bank.reports(checking, account("Card", "N/A", *has))
-
-    bank.add(choices, since=-60)
-
-    tea = seen(day(-1), "Tea", "-1", CHECKING, SPENT)
-    assert bank.listed() == [tea]
-    assert bank.books.balances(CARD) == {}
-    assert bank.problems()["Checking"] is None
-    assert bank.problems()["Card"] is not None
-    card = {a["name"]: a for a in bank.connection()["accounts"]}["Card"]
-    assert card["account"] == CARD
-
-    bank.reports(checking, account("Card", "-130.00", *has))
-    assert bank.sync()["added"] == 2
-    assert bank.listed() == [
-        seen(day(-59), "Kiosk", "-10", CARD, SPENT),
-        seen(day(-2), "Cinema", "-20", CARD, SPENT),
-        tea,
-    ]
-    assert bank.books.balance(CARD) == {"USD": Decimal(-130)}
-    assert bank.books.balance(CHECKING) == {"USD": Decimal(50)}
-    assert bank.problems()["Card"] is None
-
-
 HOW = ["500", "network", "halfway", "garbage", "empty", "too long"]
 
 
