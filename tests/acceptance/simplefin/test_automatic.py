@@ -13,8 +13,8 @@ import httpx
 import pytest
 
 from ..conftest import LiveStack
-from .bank import CARD, CHECKING, SPENT, Bank, Seen, account, moved, seen
-from .clock import Clock, connections, moment, stays, wait_until
+from .bank import CARD, CHECKING, SAVINGS, SPENT, Bank, Seen, account, moved, seen
+from .clock import Clock, connections, is_now, moment, stays, wait_until
 
 SECOND = "Assets:River Bank:Second"
 
@@ -50,10 +50,6 @@ def tea(bank: Bank, name: str = CHECKING) -> Seen:
 
 def path_of(connection_id: str) -> str:
     return f"/api/connections/{connection_id}/sync"
-
-
-def is_now(text: str) -> bool:
-    return abs(datetime.now(UTC) - moment(text)) < timedelta(seconds=30)
 
 
 def is_done(bank: Bank) -> bool:
@@ -203,6 +199,100 @@ def test_a_connection_that_fails_doesnt_stop_the_others(
         assert is_now(connection["last_sync"]["at"])
         assert moment(connection["next_sync"]) == clock.next(missed)
     stays(lambda: len(bank.asked()), asked + 2)  # each has one try
+
+
+def test_the_clock_was_ahead_once(bank: Bank, clock: Clock) -> None:
+    """Everything the app knows about the connection is from three days in the future."""
+    start(bank)
+    buy_tea(bank)
+    asked = len(bank.asked())
+
+    clock.off_for(clock.at(datetime.now(UTC) - timedelta(hours=1)), days=-3)
+    wait_until(bank.listed)
+
+    assert bank.listed() == [tea(bank)]
+    wait_until(lambda: is_done(bank))
+    connection = bank.connection()
+    assert is_now(connection["last_sync"]["at"]) and is_now(connection["synced"])
+    stays(lambda: len(bank.asked()), asked + 1)  # and from now on it's as usual
+
+
+def test_nothing_brought_in_yet(bank: Bank, clock: Clock) -> None:
+    """There's nothing to update, and a sync would be in the way of "Bring in"."""
+    bank.reports(account("Checking", "10.00"))
+    bank.connect()
+    asked = len(bank.asked())
+    clock.miss_a_time()
+    stays(lambda: len(bank.asked()), asked)
+    connection = bank.connection()
+    assert (connection["last_sync"], connection["next_sync"]) == (None, None)
+
+    bank.add(bank.choices("Checking"), since=-30)
+
+    # From now on there's something to update.
+    assert bank.connection()["next_sync"]
+    buy_tea(bank)
+    clock.miss_a_time()
+    wait_until(bank.listed)
+    assert bank.listed() == [tea(bank)]
+
+
+def test_every_account_is_closed(bank: Bank, clock: Clock) -> None:
+    """Nothing more is expected from the bank, so it's like nothing brought in."""
+    bank.reports(account("Checking", "0.00"), account("Savings", "0.00"))
+    bank.start("Checking", "Savings")
+
+    bank.app.send("PATCH", "/api/account", {"closed": bank.day(0)}, id=CHECKING)
+    asked = len(bank.asked())
+    clock.miss_a_time()  # there's still the other one
+    wait_until(lambda: len(bank.asked()) == asked + 1)
+    wait_until(lambda: is_done(bank))
+    assert bank.connection()["next_sync"]
+
+    bank.app.send("PATCH", "/api/account", {"closed": bank.day(0)}, id=SAVINGS)
+    clock.miss_a_time()
+    stays(lambda: len(bank.asked()), asked + 1)
+    assert bank.connection()["next_sync"] is None
+
+
+@pytest.mark.parametrize("syncs", ["before", "after"])
+def test_the_earliest_day(bank: Bank, clock: Clock, syncs: str) -> None:
+    """SimpleFIN is asked for a few weeks at a time, so this takes most of a day's requests. The
+    day's two automatic syncs still have to fit."""
+    old = moved("1", bank.day(-600), "-3", "Old")
+    both = account("Checking", "10.00"), account("Savings", "10.00", old)
+    bank.reports(*both)
+    if syncs == "before":
+        bank.start("Checking")
+        clock.off_for(days=2)
+        two_automatic_syncs(bank, clock)
+    else:
+        bank.connect()
+
+    path = f"/api/connections/{bank.connection()['id']}/accounts"
+    choices = bank.choices("Savings")
+    asked = len(bank.asked())
+    for back in range(900, 0, -1):
+        body = {"since": bank.day(-back), "accounts": choices}
+        answer = bank.app.client.post(path, json=body)
+        if answer.status_code != 422:
+            break
+        assert len(bank.asked()) == asked  # it's refused before anything is asked
+    assert answer.is_success, f"{back} days: {answer.status_code} {answer.text}"
+    assert back > 700  # it isn't cut short by more than the two need
+    assert bank.listed() == [seen(bank.day(-600), "Old", "-3", SAVINGS, SPENT)]
+
+    if syncs == "after":
+        two_automatic_syncs(bank, clock)
+
+
+def two_automatic_syncs(bank: Bank, clock: Clock) -> None:
+    for _ in range(2):
+        asked = len(bank.asked())
+        clock.miss_a_time()
+        wait_until(lambda asked=asked: len(bank.asked()) == asked + 1)
+        wait_until(lambda: is_done(bank))
+        assert bank.connection()["problem"] is None
 
 
 def test_simplefins_limit(bank: Bank, clock: Clock) -> None:
