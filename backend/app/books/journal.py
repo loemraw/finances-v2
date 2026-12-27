@@ -32,7 +32,7 @@ _GIVEN_ID_RE = re.compile(r"(?:  ; |, | )id:[0-9a-f]{12}$")
 
 _PRICE_RE = re.compile(r'P\s+(\S+)(?:\s+\d{1,2}:\S+)?\s+(?:"([^"]*)"|([^\s\d.,;+-]+))')
 # An account's name goes on until two spaces, so a single one before a semicolon belongs to it.
-_ACCOUNT_RE = re.compile(r"account\s+(.*?)(?:\s{2,}|\t|$)")
+_ACCOUNT_RE = re.compile(r"account\s+(.*?)(?:\s{2,}|\t|\s*$)")
 _SYMBOL_RE = re.compile(r'"([^"]*)"|([^\s\d.,;+-]+)')
 _QUOTED_RE = re.compile(r'"[^"]*"')
 _DECLARED_RE = re.compile(r"^(account\s+)(\S.*?)(?=\s{2,}|\t|\s*$)")
@@ -169,6 +169,9 @@ def _remove(tag: _Tag, lines: list[str]) -> None:
     lines[tag.line] = line = _EMPTY_COMMENT_RE.sub("", line)
     if tag.line and not line.strip():
         del lines[tag.line]
+        if tag.line == len(lines):
+            # The end of an entry's last line isn't part of its text.
+            lines[-1] = lines[-1].removesuffix("\r")
 
 
 def _with_comment(line: str, text: str) -> str:
