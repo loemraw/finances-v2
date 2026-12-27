@@ -87,15 +87,15 @@ class Home:
 
     def update(self, name: str, day: int) -> None:
         body = HoldingUpdateIn.model_validate(
-            {"asset": "USD", "quantity": "500", "date": f"2026-03-{day}"}
+            {"asset": "USD", "quantity": "500", "date": f"2026-03-{day:02}"}
         )
         record_update(self.books, f"Assets:{BANK}:{name}", body, {})
 
-    def balances(self) -> dict[str, str]:
+    def balances(self, *until: str) -> dict[str, str]:
         return {
             name: " ".join(
                 self.books.lines(
-                    "balance", f"Assets:{BANK}:{name}", "-N", "--format", "%(total)"
+                    "balance", f"Assets:{BANK}:{name}", "-N", "--format", "%(total)", *until
                 )
             )
             for name in self.has
@@ -184,3 +184,34 @@ def test_an_account_without_a_list_ends_at_what_the_bank_says(
     home.sync()
     assert home.moves == 1
     assert home.balances() == {"Checking": "900.00 USD", "Savings": "1,100.00 USD"}
+
+
+def test_an_account_whose_bank_is_behind_ends_at_what_it_says(tmp_path: Path, hledger: str) -> None:
+    home = Home(tmp_path / "books", hledger, savings=Kind.INVESTMENTS)
+    home.update("Checking", 10)
+    home.send("Checking", -100, 9, 12)
+    home.send("Savings", 100, 10)
+    home.sync()
+    assert home.balances()["Savings"] == "1,100.00 USD"
+
+
+def test_a_balance_from_before_both_halves_leaves_them_two(tmp_path: Path, hledger: str) -> None:
+    home = Home(tmp_path / "books", hledger, savings=Kind.INVESTMENTS)
+    home.send("Checking", -100, 10)
+    home.send("Savings", 100, 10)
+    home.has["Savings"].day = date(2026, 3, 9)
+    home.sync()
+    assert home.moves == 0
+    assert home.balances() == {"Checking": "900.00 USD", "Savings": "1,100.00 USD"}
+
+
+def test_an_update_of_a_past_day_stays_right_too(home: Home) -> None:
+    home.send("Checking", -100, 6, 10)
+    home.sync()
+    home.update("Checking", 6)
+    home.update("Checking", 12)
+    home.update("Savings", 8)
+    home.send("Savings", 100, 9)
+    home.sync()
+    assert home.moves == 0
+    assert home.balances("-e", "2026-03-12") == {"Checking": "500.00 USD", "Savings": "600.00 USD"}

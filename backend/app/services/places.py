@@ -123,15 +123,22 @@ def choose_place(
     """
     that_matter = [one for some in around for one in _that_matter(some)]
     for neighbors in ([one for some in around for one in some], that_matter):
-        for day in days:
-            if _in_the_way(day, neighbors) is None:
-                return day, _place(day, neighbors)
+        if found := find_place(days, neighbors):
+            return found
     update = _in_the_way(days[0], that_matter)
     assert update is not None
     title = accounts[update.account].title if update.account in accounts else update.account
     raise DomainValidationError(
         f"{refuse} the balance of {title}, because of its update on {update.day}."
     )
+
+
+def find_place(days: Sequence[date], neighbors: Sequence[Neighbor]) -> tuple[date, Place] | None:
+    """The first of these days that has a place on the same side of every update, and that place."""
+    for day in days:
+        if _in_the_way(day, neighbors) is None:
+            return day, _place(day, neighbors)
+    return None
 
 
 def _that_matter(neighbors: Sequence[Neighbor]) -> list[Neighbor]:

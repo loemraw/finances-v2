@@ -118,6 +118,85 @@ def test_across_an_update(bank: Bank, together: bool) -> None:
         assert not bank.app.account(account_id)["bank_says"]["differs"]
 
 
+def transfer(bank: Bank, *there: str, out: int, into: int) -> None:
+    """50 leaves checking and arrives in savings, on these days. The bank has these halves."""
+    left = moved("1", bank.day(out), "-50.00", "Transfer")
+    arrived = moved("1", bank.day(into), "50.00", "Deposit")
+    bank.reports(
+        account("Checking", "450.00", *([left] if "out" in there else [])),
+        account("Savings", "130.00", *([arrived] if "in" in there else [])),
+    )
+
+
+@pytest.mark.parametrize(
+    ("known", "out", "updated", "on", "into", "holds"),
+    [
+        pytest.param([], -3, SAVINGS, -3, -3, 1050, id="one sync, same day"),
+        pytest.param([], -3, SAVINGS, -2, -2, 1050, id="one sync, different days"),
+        pytest.param(["out"], -3, SAVINGS, -3, -3, 1050, id="two syncs, same day"),
+        pytest.param(["in"], -3, CHECKING, -3, -2, 950, id="two syncs, different days"),
+        pytest.param(["out"], -3, CHECKING, -3, -3, 1000, id="its half is in it"),
+    ],
+)
+def test_on_the_day_of_an_update(
+    bank: Bank,
+    known: list[str],
+    out: int,
+    updated: str,
+    on: int,
+    into: int,
+    holds: int,
+) -> None:
+    """Within a day, what's in the books when a balance is entered counts as part of it.
+
+    What a later sync brings comes on top, and that both are one transaction changes nothing.
+    """
+    bank.reports(account("Checking", "500.00"), account("Savings", "80.00"))
+    bank.start("Checking", "Savings")
+    if known:
+        transfer(bank, *known, out=out, into=into)
+        assert bank.sync()["added"] == 1
+    others = set(bank.books.ids())
+    bank.app.update(updated, asset="USD", quantity="1000", date=bank.day(on))
+    [update] = set(bank.books.ids()) - others
+
+    transfer(bank, "out", "in", out=out, into=into)
+    assert bank.sync()["moves"] == 1
+
+    usual = {CHECKING: Decimal(450), SAVINGS: Decimal(130)}
+    for name, quantity in (usual | {updated: Decimal(holds)}).items():
+        assert bank.books.balance(name) == {"USD": quantity}, name
+    [move] = bank.listed()
+    assert move.changes == {CHECKING: Decimal(-50), SAVINGS: Decimal(50)}
+
+    # Without the update, it counts in full in both.
+    bank.app.delete(update, expected=bank.app.text(update))
+    assert bank.listed() == [move]
+    for name, quantity in usual.items():
+        assert bank.books.balance(name) == {"USD": quantity}, name
+
+
+def test_between_updates_of_both(bank: Bank) -> None:
+    """One is part of the balance and the other isn't, so no place is right for both."""
+    bank.reports(account("Checking", "500.00"), account("Savings", "80.00"))
+    bank.start("Checking", "Savings")
+    transfer(bank, "out", out=-3, into=-1)
+    bank.sync()
+    bank.app.update(CHECKING, asset="USD", quantity="1000", date=bank.day(-3))
+    bank.app.update(SAVINGS, asset="USD", quantity="1000", date=bank.day(-2))
+
+    transfer(bank, "out", "in", out=-3, into=-1)
+    answer = bank.sync()
+
+    assert (answer["added"], answer["moves"]) == (1, 0)
+    assert bank.listed() == [
+        seen(bank.day(-3), "Transfer", "-50", CHECKING, SPENT),
+        seen(bank.day(-1), "Deposit", "50", SAVINGS, EARNED),
+    ]
+    assert bank.books.balance(CHECKING) == {"USD": Decimal(1000)}
+    assert bank.books.balance(SAVINGS) == {"USD": Decimal(1050)}
+
+
 Side = tuple[str, int, str]  # account, day, amount
 
 
