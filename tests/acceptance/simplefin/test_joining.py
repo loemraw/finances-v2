@@ -92,7 +92,8 @@ def test_joined_and_taken_apart(
     [move] = bank.listed()
     assert move.changes == {CHECKING: Decimal(-200), CARD: Decimal(200)}
     assert day(-9) <= move.date <= day(-2)
-    for kept in (ON_LEFT, ON_ARRIVED, "PAYMENT 77"):
+    # What a person wrote. The bank's own description goes, and is back once they're apart.
+    for kept in (ON_LEFT, ON_ARRIVED):
         assert kept in joined["text"]
     assert bank.app.get(f"/api/entries/{joined['id']}")["recognized_move"] is True
     assert became(bank) == {(LEFT, joined["id"]), ("Thank you", joined["id"])}
