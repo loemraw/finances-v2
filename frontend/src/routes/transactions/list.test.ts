@@ -6,6 +6,8 @@ import {
 	field,
 	findAlert,
 	findAlertAsWritten,
+	follow,
+	goBack,
 	offersOlder,
 	open,
 	pick,
@@ -32,7 +34,8 @@ import {
 	searched,
 	startSearch,
 	WHOLE_FOODS,
-	words
+	words,
+	wordsAt
 } from './testing/helpers';
 
 const noPicker = (who: string) => within(row(who)).queryByRole('combobox') === null;
@@ -103,15 +106,17 @@ describe('the list', () => {
 		expectMoney(words(move), '500.00');
 		expect(words(trade)).toMatch(/\$?300(\.00)?( USD)? → 0\.8191 VTI/);
 		expect(words(trade)).not.toMatch(/[−-]\$?300/);
-		expect(words(split)).toContain('Split');
-		expect(words(split), 'the number of parts').toMatch(/\b3\b/);
-		expectMoney(words(split), '−90.50');
+		expect(row(split)).toHaveAccessibleName(/Split\W+3\b/);
+		expect(wordsAt(split)).not.toContain('90.50');
 		expectMoney(words(opening), '9,100.00');
 		for (const who of [move, trade, split]) expect(noPicker(who), who).toBe(true);
 
 		const saying = (mark: string) => names.filter((name) => words(name).includes(mark));
 		expect(saying('Upcoming')).toEqual([rent]);
 		expect(saying('To review')).toEqual([food]);
+
+		await press(`Details of ${split}`);
+		await waitFor(() => expect(wordsAt(split)).toContain('−$90.50'));
 	});
 
 	it('tells two accounts of the same name apart', async () => {
@@ -352,13 +357,30 @@ describe('searching', () => {
 		expect(after[0]!.getAttribute('href')).toMatch(/^https:\/\/hledger\.org\/.*quer/);
 	});
 
-	it('filters to what needs a look', async () => {
+	it('marks the current view through To review, All and Back', async () => {
 		addBooks();
 		await openList();
+		const all = () => screen.getByRole('link', { name: 'All' });
+		const review = () => screen.getByRole('link', { name: '3 to review' });
+		const current = () =>
+			[all(), review()].filter((link) =>
+				link.matches('[aria-current]:not([aria-current="false"])')
+			);
 
-		await pick('3 to review');
+		expect(current()).toEqual([all()]);
+		await follow(review());
 
 		expect(searched()).toBe('status:!');
 		expect(listed()).toEqual([HARDWARE, WHOLE_FOODS, MARKET]);
+		expect(current()).toEqual([review()]);
+
+		await follow(all());
+		expect(searched()).toBe('');
+		expect(listed()).toEqual([RENT, HARDWARE, WHOLE_FOODS, MARKET]);
+		expect(current()).toEqual([all()]);
+
+		await goBack();
+		expect(searched()).toBe('status:!');
+		expect(current()).toEqual([review()]);
 	});
 });
