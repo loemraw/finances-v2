@@ -1,8 +1,10 @@
-import { fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
+	backend,
 	field,
 	findAlert,
+	findAlertAsWritten,
 	findField,
 	CHANGED,
 	open,
@@ -19,14 +21,19 @@ import {
 	detailsOf,
 	editor,
 	fill,
+	HARDWARE,
+	listed,
+	markIn,
 	openText,
 	rewrite,
+	row,
 	search,
 	WHOLE_FOODS,
 	written
 } from './testing/helpers';
 
 const NOTICE = "This isn't saved yet";
+const GONE = "This isn't in your books any more, so your change wasn't saved.";
 const LIST = '/transactions';
 const FORM = '/transactions/new';
 
@@ -181,6 +188,110 @@ describe('a text that is not saved', () => {
 		expect(asksBeforeClosing()).toBe(false);
 		await openText(WHOLE_FOODS, wholeFoods);
 		expect(asksBeforeClosing()).toBe(false);
+	});
+});
+
+describe('a text whose transaction is gone', () => {
+	const dismiss = () => screen.queryByRole('button', { name: 'Dismiss' });
+	const alerts = () => screen.queryAllByRole('alert').map(textOf);
+
+	const closeRow = async () => {
+		await click(detailsOf(WHOLE_FOODS));
+		await noEditor();
+		expect(within(row(WHOLE_FOODS)).getByText('Not saved')).toBeInTheDocument();
+	};
+	/** How it goes away, and how the page gets to know. */
+	const WAYS = [
+		{
+			how: 'undone in the history',
+			lose: async (id: string) => {
+				await visit('/history');
+				transactions.drop(id);
+				await visit(LIST);
+			}
+		},
+		{
+			how: 'deleted in another tab, while another row is saved here',
+			lose: async (id: string) => {
+				transactions.drop(id);
+				await click(markIn(HARDWARE));
+				await waitFor(() => expect(backend.saved).toHaveLength(1));
+			}
+		}
+	];
+	const ROWS = [
+		{ kind: 'a closed', prepare: closeRow },
+		{ kind: 'an open', prepare: async () => {} }
+	];
+
+	/** That it's said once, with what was typed as it was typed. */
+	async function expectNotice(id: string, typed: string): Promise<void> {
+		await findAlertAsWritten(typed);
+		await settle();
+		expect(alerts()).toHaveLength(1);
+		const [said] = alerts();
+		expect(said).toContain(WHOLE_FOODS);
+		expect(said).toContain(GONE);
+		expect(said!.indexOf(WHOLE_FOODS)).toBeLessThan(said!.indexOf(GONE));
+		expect(said!.indexOf(GONE)).toBeLessThan(said!.indexOf('48.20'));
+		expect(said, 'the id is nothing to read').not.toContain(`id:${id}`);
+		expect(listed()).not.toContain(WHOLE_FOODS);
+		expect(screen.queryByText('Not saved')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+	}
+
+	it.each(WAYS.flatMap((way) => ROWS.map((row) => ({ ...way, ...row }))))(
+		'is shown until it is dismissed: $how, with $kind row',
+		async ({ lose, prepare }) => {
+			const { id, typed } = await start();
+			await prepare();
+			await lose(id);
+			await expectNotice(id, typed);
+
+			await visit('/accounts');
+			await findAlertAsWritten(typed);
+			await visit(LIST);
+			await expectNotice(id, typed);
+			await click(dismiss()!);
+			expect(alerts()).toEqual([]);
+			expect(asksBeforeClosing()).toBe(false);
+			await visit('/accounts');
+			await visit(LIST);
+			expect(alerts(), 'it does not come back').toEqual([]);
+			expect(textOf(document.body)).not.toContain('48.20');
+		}
+	);
+
+	it.each(WAYS)('is not mentioned when nothing was typed: $how', async ({ lose }) => {
+		const { wholeFoods: id } = addBooks();
+		await visit(LIST);
+		await openText(WHOLE_FOODS, id);
+		await lose(id);
+
+		await waitFor(() => expect(listed()).not.toContain(WHOLE_FOODS));
+		await settle();
+		expect(alerts()).toEqual([]);
+		expect(dismiss()).toBeNull();
+	});
+
+	it('is shown when saving it finds out, with nothing left to save', async () => {
+		const { id, typed } = await start();
+		transactions.drop(id);
+		await click(screen.getByRole('button', { name: 'Save' }));
+
+		await expectNotice(id, typed);
+		expect(backend.saved).toEqual([]);
+		expect(document.body, 'the focus is not lost').not.toHaveFocus();
+	});
+
+	it('is not called gone when only the search does not find it', async () => {
+		await start();
+		await closeRow();
+		await search('rent');
+		await waitFor(() => expect(listed()).not.toContain(WHOLE_FOODS));
+		await settle();
+		expect(alerts()).toEqual([]);
+		expect(asksBeforeClosing()).toBe(true);
 	});
 });
 

@@ -2,13 +2,13 @@ import { screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import {
 	backend,
-	CHANGED,
 	findAlert,
 	press,
 	settle,
 	textOf,
 	transactions
 } from '../accounts/testing/harness';
+import { NOT_JOINED } from './testing/fake-transactions';
 import {
 	addBooks,
 	click,
@@ -31,6 +31,8 @@ const CLOSEST = 'Payment Thank You, Dec 23';
 const FARTHER = 'Refund, Dec 18';
 const QUESTION = 'Join these two into one move?';
 const HALVES = 'Could be its other half';
+const IN_THE_WAY =
+	'Joining these would change the balance of Sapphire at Chase, because of its update on Dec 23.';
 
 /** A payment to a card, once in each account, with a refund of the same amount before it. */
 async function openPayment() {
@@ -73,6 +75,9 @@ describe('joining two transactions into a move', () => {
 		for (const half of ['Card payment', 'Payment Thank You', 'Checking', 'Sapphire']) {
 			expect(textOf(question()), 'both are shown').toContain(half);
 		}
+		const join = within(question()).getByRole('button', { name: 'Join them' });
+		expect(join, 'the main button').toHaveAttribute('data-variant', 'primary');
+		expect(document.querySelectorAll('[data-variant="primary"]')).toHaveLength(1);
 		await settle();
 		expect(backend.sent).toEqual([]);
 		const [text, otherText] = [id, other].map((one) => transactions.textOf(one));
@@ -138,15 +143,42 @@ describe('joining two transactions into a move', () => {
 		expect(document.body, 'the focus is not lost').not.toHaveFocus();
 	});
 
-	it('joins none that has changed meanwhile, and says so', async () => {
-		const { id, other } = await openPayment();
+	const changeIn = (id: string, words: string, others: string) =>
+		transactions.edit(id, transactions.textOf(id).replace(words, others));
+
+	it.each([
+		{
+			what: 'this one changed',
+			act: ({ id }: { id: string }) => changeIn(id, 'Expenses:Other', 'Expenses:Rent'),
+			why: NOT_JOINED.changed
+		},
+		{
+			what: 'the other half changed',
+			act: ({ other }: { other: string }) => changeIn(other, 'Income:Other', 'Income:Gifts'),
+			why: NOT_JOINED.otherChanged
+		},
+		{
+			what: 'the other half is gone',
+			act: ({ other }: { other: string }) => transactions.drop(other),
+			why: NOT_JOINED.otherGone
+		},
+		{
+			what: 'an update of the balance is in the way',
+			act: () => backend.failNext('POST', /\/join$/, IN_THE_WAY, 422),
+			why: IN_THE_WAY
+		}
+	])('joins nothing when $what, and says which one it is about', async ({ act, why }) => {
+		const books = await openPayment();
 		await choose(CLOSEST);
-		transactions.edit(other, transactions.textOf(other).replace('Income:Other', 'Income:Gifts'));
+		act(books);
 		await press('Join them');
 
-		await findAlert(CHANGED);
+		await findAlert(why);
+		await settle();
+		expect(screen.getAllByRole('alert').map(textOf), 'that and nothing else').toEqual([why]);
 		expect(backend.saved).toEqual([]);
-		expect(transactions.get(id).kind).toBe('spending');
+		expect(transactions.get(books.id).kind).toBe('spending');
+		expect(detailsOf(PAYMENT)).toBeInTheDocument();
 	});
 
 	it('says why it failed', async () => {

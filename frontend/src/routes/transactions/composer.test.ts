@@ -37,11 +37,15 @@ import {
 const NO_ANSWER = "Couldn't reach the app";
 const READ = /\/entries\/read$/;
 const STORE = 'Big Store, Dec 5';
+const GROCERIES = 'Food: Groceries, a category';
+/** What is said about the card when nobody knows what it takes. */
+const CARD = 'Sapphire at Chase, a credit card';
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const description = () => {
 	const ids = (editor().getAttribute('aria-describedby') ?? '').split(' ');
-	return ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
+	const said = ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
+	return said.replaceAll('\u00a0', ' ');
 };
 
 /** Opens a purchase with a card, whose line has no amount, once it has its labels. */
@@ -105,20 +109,89 @@ describe('the labels in a text', () => {
 		const release = backend.hold('POST', READ);
 		await rewrite('Food:Groceries', 'Household');
 
-		// The first line is as it was. The rest depends on every line.
-		expect(labels()).toEqual({ 1: 'To review' });
+		// Only the line with the change may say something wrong, and the rest, which depends on all.
+		expect(labels()).toEqual({ 1: 'To review', 3: CARD });
 		expect(description()).toContain('To review');
 		expect(description(), 'a screen reader hears nothing wrong either').not.toMatch(
 			/Groceries|takes the rest/
 		);
 		await waitFor(() => expect(backend.reads.length).toBeGreaterThan(length));
 		await settle();
-		expect(labels()).toEqual({ 1: 'To review' });
+		expect(labels()).toEqual({ 1: 'To review', 3: CARD });
 		release();
 
 		await waitFor(() => expect(labels()[2]).toBe('Household, a category'));
 		expect(labels()[3]).toMatch(/takes the rest, .?62\.10 USD$/);
 		expect(description()).toContain('Household, a category');
+	});
+
+	it('stay while the text has a mistake, but not on its line and not what depends on it', async () => {
+		await openStore();
+		await rewrite('62.10 USD', '62.1x USD');
+		expect(labels()).toEqual({ 1: 'To review', 3: CARD });
+
+		await waitFor(() => expect(underlinedIn(editor())).not.toBe(''), { timeout: 3000 });
+		expect(underlinedIn(editor()).trim(), 'the place of the mistake, and no other').toBe(
+			'Expenses:Food:Groceries  62.1x USD'
+		);
+		expect(labels()).toEqual({ 1: 'To review', 3: CARD });
+		expect(description()).toContain(`Line 3: ${CARD}`);
+		expect(description()).not.toMatch(/Groceries|takes the rest/);
+
+		await rewrite('62.1x', '62.15');
+		expect(underlinedIn(editor())).toBe('');
+		await waitFor(() => expect(labels()).toMatchObject({ 1: 'To review', 2: GROCERIES }));
+		expect(labels()[3]).toMatch(
+			/^Sapphire at Chase, a credit card\b.*takes the rest, .?62\.15 USD$/
+		);
+	});
+
+	it('stay at their lines when one that cannot be read yet comes in between', async () => {
+		await openStore();
+		goToEndOf(editor(), 2);
+		await pressKey(editor(), 'Enter');
+		await typeAt('Exp');
+		await pressKey(editor(), 'Escape');
+		expect(written().split('\n')[2]!.trim()).toBe('Exp');
+
+		const expectThem = () => {
+			expect(labels()).toMatchObject({ 1: 'To review', 4: CARD });
+			expect(labels()[3], 'nobody knows what the new one is').toBeUndefined();
+		};
+		expectThem();
+		await waitFor(() => expect(textOf(document.body)).toContain(UNBALANCED), { timeout: 3000 });
+		expectThem();
+	});
+
+	it('are all gone when the app stops answering, also those next to a mistake', async () => {
+		await openStore();
+		await rewrite('62.10 USD', '62.1x USD');
+		await waitFor(() => expect(underlinedIn(editor())).not.toBe(''), { timeout: 3000 });
+		expect(labels()).not.toEqual({});
+		backend.offline = true;
+		await rewrite('62.1x', '62.1y');
+
+		await waitFor(() => expect(textOf(document.body)).toContain(NO_ANSWER), { timeout: 3000 });
+		expect(labels()).toEqual({});
+		expect(underlinedIn(editor()), 'nobody knows whether it is still wrong').toBe('');
+
+		backend.offline = false;
+		await rewrite('62.1y', '62.1z');
+		await waitFor(() => expect(underlinedIn(editor())).not.toBe(''), { timeout: 3000 });
+		expect(description(), 'what was known before is no longer sure').not.toMatch(
+			/Groceries|takes the rest/
+		);
+	});
+
+	it('keep an amount and its asset on one line', async () => {
+		await openStore();
+		const label = editor().children[2]!.querySelector('[data-ui="editor-label"]')!;
+		expect(label.textContent).toMatch(/62\.10\sUSD$/);
+		// Either the space between them doesn't break, or they are in an element of their own.
+		const isTogether =
+			label.textContent.includes('62.10\u00a0USD') ||
+			[...label.querySelectorAll('*')].some((part) => /^\D?62\.10\sUSD$/.test(part.textContent));
+		expect(isTogether, label.innerHTML).toBe(true);
 	});
 
 	it('say the new rest after an amount has changed', async () => {
@@ -238,7 +311,7 @@ describe('a text that hledger cannot read', () => {
 		expect(waited).toBeGreaterThan(950);
 		expect(waited).toBeLessThan(2500);
 		expect(underlinedIn(editor()), 'the line it is about').toBe('2026-13-05 ! Big Store');
-		expect(labels(), 'nothing is known about it').toEqual({});
+		expect(labels(), 'the other lines are as they were').toEqual({ 2: GROCERIES, 3: CARD });
 
 		await rewrite('2026-13-05', '2026-12-05');
 		expect(complaints(NO_DATE), 'someone is typing again').toBe(0);
@@ -293,7 +366,7 @@ describe('a text that hledger cannot read', () => {
 		select(editor(), 'Big Store', 0);
 
 		await waitFor(() => expect(complaints(amountOfWhat('20'))).toBe(1), { timeout: 3000 });
-		expect(labels()).toEqual({});
+		expect(labels()).toEqual({ 1: 'To review', 3: CARD });
 	});
 });
 

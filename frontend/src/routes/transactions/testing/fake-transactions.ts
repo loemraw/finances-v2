@@ -81,6 +81,12 @@ export const EMPTY_LINE = "There's an empty line in between, and a transaction e
 /** And about a number that could be anything. */
 export const amountOfWhat = (quantity: string) =>
 	`What is ${quantity} an amount of? Write it after the number, such as ${quantity} USD.`;
+/** What the app says when one of two halves isn't as it was any more, before it joins them. */
+export const NOT_JOINED = {
+	changed: 'This changed since you opened it. Look at it again first.',
+	otherChanged: 'The other half changed since you opened it. Look at it again first.',
+	otherGone: "The other half isn't in your books any more."
+};
 /** What is said when something else needs a look than what the list showed. */
 export const LIST_CHANGED = 'What there is to review changed since you opened it.';
 
@@ -272,6 +278,11 @@ export class FakeTransactions {
 		for (const name of categories.filter(isCategory)) this.declared.add(name);
 	}
 
+	/** Takes a transaction out, as someone else would: by deleting it, or undoing that it was added. */
+	drop(id: string): void {
+		this.stored.splice(this.stored.indexOf(this.find(id)), 1);
+	}
+
 	/** Adds categories that no transaction uses. */
 	declare(...categories: string[]): void {
 		for (const category of categories) this.declared.add(category);
@@ -294,7 +305,7 @@ export class FakeTransactions {
 
 	private find(id: string): Stored {
 		const found = this.stored.find((stored) => stored.id === id);
-		if (!found) throw new Refusal(404, 'There is no such entry');
+		if (!found) throw new Refusal(404, "There's no such transaction.");
 		return found;
 	}
 
@@ -441,13 +452,15 @@ export class FakeTransactions {
 		return { status: 200, body: { transactions: this.halvesOf(id) } };
 	}
 
-	private join(id: string, body: Body): Answer | null {
-		if (!this.has(id)) return null;
+	private join(id: string, body: Body): Answer {
 		only(body, ['expected', 'other', 'other_expected']);
-		const asked = this.expected(id, body);
-		const other = this.expected(required(body, 'other'), {
-			expected: required(body, 'other_expected')
-		});
+		const [asked, otherId] = [this.find(id), required(body, 'other')];
+		if (required(body, 'expected') !== asked.text) throw new Refusal(409, NOT_JOINED.changed);
+		if (!this.has(otherId)) throw new Refusal(404, NOT_JOINED.otherGone);
+		const other = this.find(otherId);
+		if (required(body, 'other_expected') !== other.text) {
+			throw new Refusal(409, NOT_JOINED.otherChanged);
+		}
 		if (!this.halvesOf(id).some((half) => half.id === other.id)) {
 			throw new Refusal(422, "These aren't the two halves of a move");
 		}

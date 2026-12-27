@@ -129,11 +129,15 @@ function placeOf(element: HTMLElement, words: string): number {
 	return before.length;
 }
 
-/** What is said at the ends of the lines, by their number from 1, without what is hidden. */
+/**
+ * What is said at the ends of the lines, by their number from 1, without what is hidden. A space
+ * that keeps an amount and its asset on one line reads as any other.
+ */
 export function labelsIn(element: HTMLElement): Record<number, string> {
 	const said = [...element.children].map((line, index) => {
 		const labels = line.querySelectorAll('[data-ui="editor-label"]:not([data-hidden])');
-		return [index + 1, [...labels].map((label) => label.textContent).join(' ')];
+		const words = [...labels].map((label) => label.textContent).join(' ');
+		return [index + 1, words.replaceAll('\u00a0', ' ')];
 	});
 	return Object.fromEntries(said.filter(([, label]) => label));
 }
