@@ -349,17 +349,20 @@ def bring_in(
     work.record_holdings(kept, opening)
     work.confirm()
 
-    is_first = any(not link.progress.synced for link, _ in present)
+    reached = {
+        link.id: _reached(link.progress, at) if link.id in whole else link.progress.synced
+        for link, at in present
+    }
+    is_first = any(reached[link.id] and not link.progress.synced for link, _ in present)
     if choices or is_first or work.has_news:
-        for link, at in present:
-            if link.id in whole:
-                journal.set_progress(
-                    link.reference,
-                    since=link.progress.since,
-                    synced=_reached(link.progress, at),
-                    before=link.progress.before,
-                    continues=link.progress.continues,
-                )
+        for link, _ in present:
+            journal.set_progress(
+                link.reference,
+                since=link.progress.since,
+                synced=reached[link.id],
+                before=link.progress.before,
+                continues=link.progress.continues,
+            )
         draft.put(FILE, journal.text())
     summary = str(work.counts)
     draft.message = f"Sync {source.title}: {summary}" if summary else f"Sync {source.title}"
