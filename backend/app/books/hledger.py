@@ -18,6 +18,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
+from uuid import uuid4
 
 from ..services.errors import DomainValidationError, ServiceUnavailableError
 
@@ -33,8 +34,6 @@ _LIST_NAMES = [
     ["commodities"],
     ["commodities", "--declared"],
 ]
-# Stands between the output of two commands. No line of a report is just this.
-_BREAK = "=== next ==="
 EXACT_PLACES = 18
 # A comma may be part of an asset's name, so the next amount starts at one before a number.
 _AMOUNT_RE = re.compile(r'(-?[\d.]+)(?: (?:"([^"]*)"|(.+?)))?(?:, (?=-?\d)|$)')
@@ -107,9 +106,11 @@ class Hledger:
 
     def outputs(self, folder: Path, commands: Sequence[Sequence[str]], also: str) -> list[str]:
         """What each of several commands says, from one process that reads the files once."""
-        steps = [part for command in commands for part in (command, ["echo", _BREAK])]
+        # Stands between two answers. It's new each time, so that nothing in the books can be it.
+        between = f"=== {uuid4()} ==="
+        steps = [part for command in commands for part in (command, ["echo", between])]
         output = self._run_all(folder, *steps, also=also)
-        return output.split(f"{_BREAK}\n")[: len(commands)]
+        return output.split(f"{between}\n")[: len(commands)]
 
     def outputs_at_once(
         self, folder: Path, commands: Sequence[Sequence[str]], also: str
