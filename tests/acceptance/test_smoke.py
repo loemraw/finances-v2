@@ -12,7 +12,7 @@ from .conftest import LiveStack, run_live_stack
 from .driver import App, held, number
 
 
-def test_the_stack_serves_pages_health_and_the_bank_fakes(
+def test_the_stack_serves_pages_health_and_the_made_up_bank(
     live_stack: LiveStack,
 ) -> None:
     account = quote("Assets:Ally Bank:Savings 50/50", safe="")
@@ -31,7 +31,6 @@ def test_the_stack_serves_pages_health_and_the_bank_fakes(
     assert missing.status_code == 404
 
     assert httpx.get(f"{live_stack.simplefin_url}/_health").status_code == 200
-    assert httpx.get(f"{live_stack.plaid_url}/_health").status_code == 200
 
 
 def test_new_books_from_nothing_to_a_first_balance_and_a_restart(
