@@ -234,6 +234,7 @@ def stack_env(profile: str, *, mode: str) -> dict[str, str]:
             ),
         }
     )
+    env.setdefault("SYNC_TIMES", "")  # syncs by themselves would get in the way
     if INSTALLED_HLEDGER.is_file():
         env.setdefault("HLEDGER_BIN", str(INSTALLED_HLEDGER))
     if mode == "spa":

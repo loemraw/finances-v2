@@ -490,7 +490,14 @@ class _Reports:
 
 
 def shown_problem(problem: Problem | None) -> ProblemOut | None:
-    return ProblemOut(**problem.model_dump()) if problem else None
+    if problem is None:
+        return None
+    return ProblemOut(
+        message=problem.message,
+        url=problem.url,
+        needs_login=problem.needs_login,
+        needs_token=problem.needs == "token",
+    )
 
 
 def _rounded(number: Decimal) -> Decimal:

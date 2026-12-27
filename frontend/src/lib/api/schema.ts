@@ -74,6 +74,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Alerts */
+        get: operations["list_alerts_api_alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/book": {
         parameters: {
             query?: never;
@@ -518,6 +535,26 @@ export interface components {
             banks: components["schemas"]["BankTotalOut"][];
             total: components["schemas"]["TotalOut"];
         };
+        /**
+         * AlertOut
+         * @description `login` if only the person can help, and `stale` if syncs have failed for days.
+         */
+        AlertOut: {
+            /** Connection */
+            connection: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "login" | "stale";
+            /** Text */
+            text: string;
+        };
+        /** AlertsOut */
+        AlertsOut: {
+            /** Alerts */
+            alerts: components["schemas"]["AlertOut"][];
+        };
         /** AmountOut */
         AmountOut: {
             /** Asset */
@@ -694,12 +731,17 @@ export interface components {
             accounts: components["schemas"]["BankAccountOut"][];
             /** Id */
             id: string;
+            last_sync: components["schemas"]["LastSyncOut"] | null;
             /** Name */
             name: string;
+            /** Next Sync */
+            next_sync: string | null;
             problem: components["schemas"]["ProblemOut"] | null;
             provider: components["schemas"]["Provider"];
             /** Synced */
             synced: string | null;
+            /** Syncing */
+            syncing: boolean;
         };
         /** ConnectionsOut */
         ConnectionsOut: {
@@ -804,6 +846,25 @@ export interface components {
          * @enum {string}
          */
         Kind: "checking" | "savings" | "credit_card" | "loan" | "investments" | "other";
+        /**
+         * LastSyncOut
+         * @description What the last sync that was tried did, whoever or whatever started it.
+         */
+        LastSyncOut: {
+            /** Added */
+            added: number;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Balances */
+            balances: number;
+            /** Left Out */
+            left_out: number;
+            /** Moves */
+            moves: number;
+        };
         /** LineOut */
         LineOut: {
             actual: components["schemas"]["TotalOut"];
@@ -892,6 +953,8 @@ export interface components {
             message: string;
             /** Needs Login */
             needs_login: boolean;
+            /** Needs Token */
+            needs_token: boolean;
             /** Url */
             url: string | null;
         };
@@ -1275,6 +1338,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_alerts_api_alerts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsOut"];
                 };
             };
         };

@@ -25,6 +25,8 @@ just status                      # Check running services and print their addres
 just logs                        # Tail recent service logs
 ```
 
+Syncs by themselves are off there. To see them, set `SYNC_TIMES`, such as `SYNC_TIMES=06:30,18:30 just up`.
+
 Plaid needs keys, also locally: put those of its sandbox in two files, and name them in `PLAID_CLIENT_ID_FILE` and `PLAID_SECRET_FILE` before `just up`. Without them everything but Plaid works.
 
 Every checkout runs its own stack and explorer, so worktrees can run side by side:
@@ -107,6 +109,8 @@ Screenshots and V8 coverage are saved under `tests/explore/output/`. Visual revi
   - **An account comes in whole or not at all.** If it has a problem in its first sync, it isn't added, because its opening balance would be wrong. It stays among those left out and says why.
   - **How far an account is** (`synced`) moves no further than the day on which the service last heard from its bank, because the rest may come weeks later.
   - **One account never stops the others.** What can't be read or brought in is that account's `problem`, and nothing of it comes in. If a sync is refused or fails, `find_refused` finds out which accounts it's about, and the rest is tried again without them.
+  - **Every connection also syncs by itself** at `SYNC_TIMES` (`schedule.py` and `Banks.sync_due`). What's due is worked out from `last_sync` in `CONNECTIONS_DIR` and asked every minute, so a restart, a sync by hand or one that's in the way needs nothing special. Every sync that was tried is noted there, also one that failed, because otherwise it would be tried again each minute.
+  - **An alert is worked out, not stored** (`alerts.py`). `Problem.needs` says what only the person can do, and `synced` at each account when a sync last got everything for it.
   - **SimpleFIN turns an access off if it's asked too often.** Count every request with `Connection.count_request` before making it. A setup token works once, so whatever can fail is tried before exchanging it.
   - **Plaid's trial plan allows 10 connections in total**, also counting the ones that are gone. So one that someone made at Plaid is never lost: each page that was opened is kept in `CONNECTIONS_DIR` until its outcome is known, and the access is stored before anything else.
   - **Plaid first answers with part of the history, without saying so.** Only `transactions_update_status` tells when all of it is there. "Bring in" waits for that, for up to `PLAID_HISTORY_WAIT_SECONDS` (120, and 0 asks once), without holding up the books.

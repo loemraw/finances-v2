@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import shutil
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -16,7 +14,6 @@ from app.services.bank_books import Choice, Source, bring_in
 from app.services.errors import ConflictError
 from app.services.history import read_history, undo_change
 
-ROOT = Path(__file__).resolve().parent.parent.parent
 # Every sync here is of this day, whenever the test runs.
 DAY = date(2026, 3, 10)
 SINCE = date(2026, 3, 1)
@@ -85,12 +82,8 @@ class Bank:
 
 
 @pytest.fixture()
-def books(tmp_path: Path) -> Books:
-    program = shutil.which(os.environ.get("HLEDGER_BIN") or "") or shutil.which(
-        ROOT / ".local" / "bin" / "hledger"
-    )
-    assert program, "Run scripts/install-hledger, or set HLEDGER_BIN."
-    return Books.create(tmp_path / "books", hledger=program)
+def books(tmp_path: Path, hledger: str) -> Books:
+    return Books.create(tmp_path / "books", hledger=hledger)
 
 
 def balance(books: Books, account: str) -> str:

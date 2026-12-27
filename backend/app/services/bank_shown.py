@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 
 from ..money import plain
 from ..schemas import AmountOut, BankAccountOut, ConnectionOut
@@ -31,6 +32,7 @@ def remember(kept: Kept, answer: Answer) -> None:
             is_signed=account.is_signed,
             kind=account.kind,
             last4=account.last4,
+            synced=before[key].synced if key in before else None,
         )
         for key, account in answer.accounts.items()
     }
@@ -57,7 +59,15 @@ def remember(kept: Kept, answer: Answer) -> None:
             kept.accounts[key] = last.model_copy(update=now)
 
 
-def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
+def shown(
+    connection_id: str,
+    prefix: str,
+    kept: Kept,
+    tags_of: TagsOf,
+    *,
+    next_sync: datetime | None,
+    is_syncing: bool,
+) -> ConnectionOut:
     here = {tags["synced"]: name for name, tags in tags_of.items() if tags.get("synced")}
     known = identities(here.values(), tags_of)
     accounts = []
@@ -96,6 +106,9 @@ def shown(connection_id: str, prefix: str, kept: Kept, tags_of: TagsOf) -> Conne
         provider=kept.provider,
         name=kept.name,
         synced=kept.synced,
+        next_sync=next_sync,
+        syncing=is_syncing,
+        last_sync=kept.last_sync,
         problem=shown_problem(kept.problem),
         accounts=accounts,
     )

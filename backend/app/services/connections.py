@@ -19,12 +19,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from ..config import Settings
 from ..crypto import SecretConfigurationError, decrypt_secret, encrypt_secret
-from ..schemas import Kind, Provider
+from ..schemas import Kind, LastSyncOut, Provider
 from .errors import (
     ConflictError,
     NotFoundError,
@@ -39,10 +40,19 @@ _A_DAY = timedelta(hours=24)
 _KEEP_LINKS = timedelta(hours=6)
 
 
+# What only the person can do about a problem.
+type Needs = Literal["login", "token", "renewal", "reconnecting"]
+
+
 class Problem(BaseModel):
     message: str
-    url: str | None = None
-    needs_login: bool = False  # which the app can ask for, at Plaid
+    url: str | None = None  # where to do it, if it isn't in the app
+    needs: Needs | None = None
+
+    @property
+    def needs_login(self) -> bool:
+        """Which the app can ask for, at Plaid."""
+        return self.needs == "login" and self.url is None
 
 
 class KeptAccount(BaseModel):
@@ -60,6 +70,8 @@ class KeptAccount(BaseModel):
     is_signed: bool = False
     kind: Kind | None = None
     last4: str | None = None
+    # When a sync last got everything there was.
+    synced: datetime | None = None
     # Whether the bank's last answer had it.
     is_listed: bool = True
 
@@ -71,6 +83,7 @@ class Kept(BaseModel):
     name: str = "SimpleFIN"
     item: str | None = None  # what Plaid calls the connection
     synced: datetime | None = None
+    last_sync: LastSyncOut | None = None
     problem: Problem | None = None
     requests: list[datetime] = Field(default_factory=list)
     accounts: dict[str, KeptAccount] = Field(default_factory=dict)  # by the bank's ids
@@ -105,11 +118,8 @@ class Connection:
         too_many = len(recent) + needed - MOST_REQUESTS
         if too_many > 0:
             works_again = recent[min(too_many, len(recent)) - 1] + _A_DAY
-            local = works_again.astimezone() + timedelta(minutes=1)  # the seconds aren't shown
             raise TooManyRequestsError(
-                "SimpleFIN allows only so many requests a day. Sync works again on "
-                f"{local:%b} {local.day} at {local:%H:%M}.",
-                works_again=works_again,
+                "SimpleFIN allows only so many requests a day.", works_again=works_again
             )
         self.kept.requests = [*recent, now]
         self.save()
