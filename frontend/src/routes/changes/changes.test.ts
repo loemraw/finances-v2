@@ -8,7 +8,9 @@ import {
 	expectAmount,
 	field,
 	findAlert,
+	follow,
 	hrefOf,
+	listen,
 	noField,
 	open,
 	optionsOf,
@@ -29,6 +31,7 @@ import {
 	CHECKING,
 	chooseSince,
 	expectDrawable,
+	expectSaidOnce,
 	from,
 	hasTable,
 	ofField,
@@ -40,7 +43,8 @@ import {
 	sinceField,
 	table,
 	TODAY,
-	TWO_DAYS_AGO
+	TWO_DAYS_AGO,
+	VANGUARD
 } from './testing/helpers';
 
 const inMoney = (name: string) => textOf(rowOf(table('Money'), name));
@@ -70,6 +74,58 @@ describe('why the net worth changed', () => {
 		expectAmount(textOf(document.body), '+$1,202.58');
 		expect(said()).not.toMatch(/not explained/i);
 	});
+
+	it.each([
+		{
+			money: '-856.51',
+			prices: '1202.58',
+			says: 'Prices +$1,202.58, money −$856.51',
+			order: ['Prices', 'Money']
+		},
+		{
+			money: '1202.58',
+			prices: '-856.51',
+			says: 'Money +$1,202.58, prices −$856.51',
+			order: ['Money', 'Prices']
+		},
+		{
+			money: '-1000',
+			prices: '999.5',
+			says: 'Money −$1,000.00, prices +$999.50',
+			order: ['Money', 'Prices']
+		},
+		{
+			money: '99.5',
+			prices: '-100',
+			says: 'Prices −$100.00, money +$99.50',
+			order: ['Prices', 'Money']
+		}
+	])(
+		'says right under the figure what it mostly was: $says',
+		async ({ money, prices, says, order }) => {
+			addAccounts();
+			const change = {
+				...from('1000', '346.07', '1346.07'),
+				money: { total: money, reasons: [because('income', 'Income:Salary', money)] },
+				prices: { total: prices, reasons: [priced('VTI', prices)] }
+			};
+			changes.between(TWO_DAYS_AGO, TODAY, change);
+			changes.between(TWO_DAYS_AGO, TODAY, change, CHECKING);
+			await openChanges();
+
+			// Nothing is between the two, and each comma is next to its word.
+			const isAsTold = () => {
+				const words = said().replaceAll(' ,', ',');
+				expect(words).toContain(`+$346.07 since Dec 22 ${says}`);
+				const tables = screen.getAllByRole('table').map((one) => one.getAttribute('aria-label'));
+				expect(tables.filter((name) => name === 'Money' || name === 'Prices')).toEqual(order);
+			};
+			isAsTold();
+			await choose(ofField(), 'Checking');
+			await settle();
+			isAsTold();
+		}
+	);
 
 	it('lists where money came from and went, in the order it was given', async () => {
 		addTwoDays();
@@ -140,8 +196,8 @@ describe('why the net worth changed', () => {
 
 			const gold = inPrices(says);
 			expect(gold).toMatch(/XAU|Gold/);
-			expect(gold).toMatch(/It has no price, so it isn['’]t counted/);
-			expect(gold).not.toMatch(/null|\$0\.00|→|Got its first price/);
+			expect(gold).toMatch(/It has no price, so only the money paid or received for it counts/);
+			expect(gold).not.toMatch(/null|\$0\.00|→|Got its first price|isn['’]t counted/);
 			if (held !== '0') expect(gold).toMatch(/(?<![\d.,])12(?![\d.,]\d)/);
 			expect(inPrices('+$10.00')).not.toMatch(/no price|counted/i);
 		}
@@ -429,6 +485,101 @@ describe('choosing what to ask', () => {
 		expect(askedChange()).toEqual({ from: '2026-12-17', to: TODAY });
 	});
 
+	describe('a transaction that is split between several places', () => {
+		const SALARY = 'Income:Salary';
+		const SAVINGS = 'Assets:Ally Bank:Savings';
+		type Part = [
+			kind: 'income' | 'spending' | 'account',
+			name: string,
+			effect: string,
+			who: string
+		];
+
+		/** Opens what happened to Checking, or to the net worth. */
+		async function openWith(
+			parts: Part[],
+			split: string[],
+			account: string | null = CHECKING,
+			total = '2400'
+		): Promise<void> {
+			addTwoDays();
+			const reasons = parts.map(([kind, name, effect, who]) => because(kind, name, effect, [who]));
+			const says = { ...from('100', '2400', '2500'), money: { total, reasons, split } };
+			changes.between(TWO_DAYS_AGO, TODAY, says, account);
+			await openChanges();
+			if (account !== null) {
+				await choose(ofField(), 'Checking');
+				await settle();
+			}
+			expect(table('Money')).toBeVisible();
+		}
+
+		it('is explained for one account, with all of its parts', async () => {
+			await openWith(
+				[
+					['income', SALARY, '3000', 'Acme payroll'],
+					['account', VANGUARD, '-600', 'Acme payroll'],
+					['spending', 'Expenses:Food', '-20', 'Corner Market']
+				],
+				['Acme payroll']
+			);
+			expect(said()).toMatch(
+				/Acme payroll was split between several places\. All of its parts are listed, and together they['’]re what came in or went out here\./
+			);
+			expect(said()).not.toContain('Corner Market');
+			for (const amount of ['+$3,000.00', '−$600.00']) {
+				expectAmount(textOf(table('Money')), amount);
+			}
+		});
+
+		it('is explained for each of several', async () => {
+			await openWith(
+				[
+					['income', SALARY, '3000', 'Acme payroll'],
+					['income', 'Income:Side jobs', '500', 'Night School'],
+					['account', VANGUARD, '-600', 'Acme payroll'],
+					['account', SAVINGS, '-50', 'Night School']
+				],
+				['Acme payroll', 'Night School']
+			);
+			expect(said()).toContain('split between several places');
+			for (const payee of ['Acme payroll', 'Night School']) expect(said()).toContain(payee);
+		});
+
+		it.each([
+			['what came in here', '2400', '3000', '-600'],
+			['what went out here', '-800', '100', '-900']
+		])('says which way it went when it is all there is: %s', async (way, total, more, less) => {
+			await openWith(
+				[
+					['income', SALARY, more, 'Acme payroll'],
+					['account', VANGUARD, less, 'Acme payroll']
+				],
+				['Acme payroll'],
+				CHECKING,
+				total
+			);
+			expect(said()).toMatch(
+				new RegExp(`Acme payroll was split between several places\\. .* they['’]re ${way}\\.`)
+			);
+		});
+
+		it.each([
+			{ what: 'a purchase and a refund at one shop', account: CHECKING },
+			{ what: 'the net worth, which has all of it', account: null }
+		])('is no matter for $what', async ({ account }) => {
+			await openWith(
+				[
+					['spending', 'Expenses:Food', '-600', 'Corner Market'],
+					['spending', 'Expenses:Household', '3000', 'Corner Market']
+				],
+				[],
+				account
+			);
+			expect(said()).not.toMatch(/\bsplit\b|Corner Market/);
+		});
+	});
+
 	it('tells accounts of the same name apart', async () => {
 		addTwoDays();
 		const other = backend.addAccount({ name: 'Checking', bank: 'Chase' });
@@ -497,6 +648,67 @@ describe('choosing what to ask', () => {
 		await choose(ofField(), 'Checking');
 		await settle();
 		expect(ofField()).toHaveFocus();
+	});
+});
+
+describe('what a screen reader says by itself', () => {
+	/** Two periods and an account besides the usual ones, each with a figure of its own. */
+	async function openAndListen(): Promise<string[]> {
+		addTwoDays();
+		changes.between('2026-12-17', TODAY, from('40', '2.5', '42.5'));
+		changes.between('2026-12-18', '2026-12-20', from('70', '-0.5', '69.5'));
+		changes.between(TWO_DAYS_AGO, TODAY, from('900', '-400', '500'), CHECKING);
+		changes.between('2026-11-24', TODAY, from('5', '346.07', '351.07'));
+		await openChanges();
+		return listen();
+	}
+
+	it.each([
+		{ what: 'a day', figure: '+$2.50', act: () => chooseSince('A week ago') },
+		{ what: 'the last day', figure: '−$0.50', act: () => pickDay(field('Until'), '2026-12-20') },
+		{ what: 'an account', figure: '−$400.00', act: () => choose(ofField(), 'Checking') },
+		{
+			what: 'a day since which it is the same',
+			figure: '+$346.07',
+			act: () => chooseSince('A month ago')
+		}
+	])('is the new figure, once, after choosing $what', async ({ figure, act }) => {
+		const heard = await openAndListen();
+		await act();
+		await settle();
+		expectAmount(said(), figure);
+		expectSaidOnce(heard, figure);
+	});
+
+	it('is said again when it stays the same for another day', async () => {
+		const heard = await openAndListen();
+		changes.between('2025-12-24', TODAY, from('5', '346.07', '351.07'));
+		await chooseSince('A month ago');
+		heard.length = 0;
+		await chooseSince('A year ago');
+		expectSaidOnce(heard, '+$346.07');
+	});
+
+	it('is only what was chosen last when someone was faster than the server', async () => {
+		const heard = await openAndListen();
+		const release = backend.hold('GET', /\/api\/changes\?.*from=2026-12-17/);
+		await choose(sinceField(), 'A week ago');
+		await choose(sinceField(), 'A month ago');
+		release();
+		await settle();
+		expectSaidOnce(heard, '+$346.07');
+		expect(heard.join()).not.toContain('2.50');
+	});
+
+	it('is not the figure once more after a link, where the focus is on it already', async () => {
+		addTwoDays();
+		changes.between('2026-12-14', '2026-12-15', from('40', '1.25', '41.25'));
+		await openChanges();
+		const heard = listen();
+		await follow(within(rowOf(table('Day by day'), 'Dec 15')).getByRole('link'));
+		expect(textOf(document.activeElement!)).toContain('+$1.25');
+		expect(document.activeElement).not.toBe(document.body);
+		expect(heard.join()).not.toContain('1.25');
 	});
 });
 
