@@ -33,6 +33,8 @@ Control endpoints, all with JSON:
                                for what's to be compared.
   POST /_control/ids           {id: another}: gives accounts another id, as when Plaid can't match
                                them any more after a login.
+  POST /_control/hide          {"accounts": [id]}: these aren't shared with the app, and nothing of
+                               theirs is in an answer. It's until it's sent again.
   POST /_control/behind        {"heard", "balances": {id: current}, "history"}: Plaid heard from the
                                bank last at this time (or never, if it's null), has these old
                                balances, and says this about its history, such as
@@ -79,6 +81,7 @@ class Between:
         self.changes: Json = {}
         self.ids: dict[str, str] = {}
         self.behind: Json = {}
+        self.hidden: list[str] = []
         self.count = 0
 
     # What the app asks
@@ -98,7 +101,7 @@ class Between:
                 "display_message": None,
             }
         body = replaced(body, {new: old for old, new in self.ids.items()})
-        if path == "/transactions/get" and self.changes:
+        if path == "/transactions/get" and (self.changes or self.hidden):
             status, answer = self.changed_transactions(body)
         else:
             status, answer = ask(path, body)
@@ -140,6 +143,10 @@ class Between:
             self.accesses.append(answer["access_token"])
 
     def set_back(self, answer: Json) -> None:
+        for what in ("accounts", "holdings"):
+            if what in answer:
+                items = answer[what]
+                answer[what] = [i for i in items if i["account_id"] not in self.hidden]
         old = self.behind.get("balances", {})
         for account in answer.get("accounts", []):
             if account["account_id"] in old:
@@ -173,6 +180,7 @@ class Between:
             item | change.get(item["transaction_id"], {})
             for item in found
             if item["transaction_id"] not in leave_out
+            and item["account_id"] not in self.hidden
         ]
         if changes.get("answers"):
             changes["answers"] -= 1
@@ -198,6 +206,8 @@ class Between:
                 self.changes = body
             case "ids":
                 self.ids = body
+            case "hide":
+                self.hidden = body["accounts"]
             case "behind":
                 self.behind = body
                 self.count = 0

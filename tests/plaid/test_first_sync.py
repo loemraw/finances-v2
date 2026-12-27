@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -329,3 +329,50 @@ def test_another_problem_isnt_waited_for(banks: Banks) -> None:
     banks.bring_in(PLATYPUS, new("Checking", "Card"))
     assert banks.books.balance(CHECKING) == {"USD": Decimal("1000.10")}
     assert banks.at(PLATYPUS)["problem"] is None
+
+
+@pytest.mark.parametrize("banks", [{WAIT: "1"}], indirect=True, ids=[""])
+def test_an_account_that_is_shared_later(banks: Banks) -> None:
+    """Someone chose it at the bank just now. Plaid lists it before it has its history.
+
+    That nothing can be chosen in the sandbox without a browser is why it's hidden at first.
+    """
+    connection = banks.at(PLATYPUS)
+    [savings] = [a["id"] for a in connection["accounts"] if a["name"] == "Savings"]
+    banks.plaid.tell("hide", accounts=[savings])
+    banks.bring_in(PLATYPUS, new("Checking"))
+    names = {a["name"] for a in banks.sync_at(PLATYPUS)["connection"]["accounts"]}
+    assert "Checking" in names and "Savings" not in names
+
+    banks.open_page(connection["id"])
+    sent = banks.plaid.transactions(banks.day(-30), banks.day(0), 0)
+    its = [t["transaction_id"] for t in sent if t["account_id"] == savings]
+    assert len(its) == 2
+    banks.plaid.tell("transactions", leave_out=its)
+    banks.plaid.tell("hide", accounts=[])
+    banks.plaid.person("finish")
+    assert [c["id"] for c in banks.finish()["connections"]] == [connection["id"]]
+    banks.bring_in(PLATYPUS, new("Savings"))
+
+    # Now the history is there. If it stayed out until then, it's brought in again.
+    banks.plaid.tell("transactions")
+    banks.plaid.tell("behind", heard=datetime.now(UTC).isoformat())
+    [at] = [a for a in banks.at(PLATYPUS)["accounts"] if a["id"] == savings]
+    if at["account"] is None:
+        assert at["problem"]["message"]
+        is_out(banks, "Savings")
+        banks.bring_in(PLATYPUS, new("Savings"))
+    else:
+        banks.sync_at(PLATYPUS)
+
+    halves = ("To savings", "From checking")  # which are one move
+    expected = banks.expected({"Checking": CHECKING, "Savings": SAVINGS}, 0)
+    assert [e for e in banks.listed() if SAVINGS not in e.changes] == in_order(
+        e for e in expected if SAVINGS not in e.changes and not e.text.endswith(halves)
+    )
+    of_savings = [e.changes[SAVINGS] for e in banks.listed() if SAVINGS in e.changes]
+    assert sorted(of_savings) == [Decimal("1.01"), Decimal(200)]
+    assert banks.books.balance(SAVINGS) == {"USD": Decimal("5000.01")}
+    assert banks.books.balance(CHECKING) == {"USD": Decimal("1000.10")}
+    assert opening(banks, SAVINGS) == (day_before(banks), Decimal("4799.00"))
+    assert banks.sync_at(PLATYPUS)["added"] == 0

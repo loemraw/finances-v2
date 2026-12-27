@@ -318,6 +318,9 @@ def test_plaid_changes_what_it_was_told(
     found = between.post("/transactions/sync", json=body).json()
     assert found == {"transactions_update_status": "PART"}
     assert between.post("/_control/count", json={}).json() == {"count": 1}
+    between.post("/_control/hide", json={"accounts": ["a"]})
+    assert between.post("/accounts/get", json=body).json() == {"accounts": []}
+    assert ask(0) == ([], 0)
     # The app knows the new id, and the sandbox the old one.
     asked: list[Any] = []
     sandbox["/x"] = lambda body: asked.append(body["options"]) or {}
