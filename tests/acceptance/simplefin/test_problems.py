@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -334,7 +334,9 @@ def test_too_many_requests(bank: Bank) -> None:
     asked = len(bank.asked())
     # The token's exchange may count as one, and a sync may need more than one that's left.
     assert 18 <= asked <= 20
-    assert re.search(r"\d", bank.app.refused("POST", path, {}, status=429))
+    bank.app.refused("POST", path, {}, status=429)
+    again = datetime.fromisoformat(bank.app.client.post(path, json={}).json()["again"])
+    assert again > datetime.now(UTC)
     assert len(bank.asked()) == asked
 
 

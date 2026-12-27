@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -18,19 +19,22 @@ from .routers.deps import answer_errors
 from .routers.guard import WriteGuard
 from .services.bank_sync import Banks
 from .services.overview import UNEXPLAINED
+from .services.schedule import at_times
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
+    banks = Banks(cfg)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.books = open_books(cfg)
-        yield
+        app.state.books = books = open_books(cfg)
+        with at_times(cfg.sync_time_list(), partial(banks.sync_due, books)):
+            yield
 
     app = FastAPI(title="finances-v2 API", version=cfg.app_version, lifespan=lifespan)
     app.state.settings = cfg
-    app.state.banks = Banks(cfg)
+    app.state.banks = banks
     answer_errors(app)
     app.add_middleware(WriteGuard, allowed_origins=cfg.cors_origin_list())
     app.add_middleware(

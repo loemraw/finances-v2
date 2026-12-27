@@ -183,7 +183,8 @@ describe('loading a page', () => {
 	it.each(PAGES)('shows $page with "Try again" whichever request fails', async (page) => {
 		const path = openAddress(page);
 		await prepare(path);
-		const asked = [...new Set(backend.reads)];
+		// A page does without the alerts about banks.
+		const asked = [...new Set(backend.reads)].filter((request) => request !== '/api/alerts');
 		expect(asked).not.toEqual([]);
 
 		for (const request of asked) {
