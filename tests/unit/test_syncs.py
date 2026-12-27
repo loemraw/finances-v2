@@ -486,7 +486,16 @@ def test_one_with_nothing_brought_in_does_not_sync_by_itself(
     with start(TIMES) as app:
         time.sleep(0.5)
         assert bank.asked() == asked
-        assert connections(app)[0]["last_sync"] is None
+        [connection] = connections(app)
+        assert connection["last_sync"] is None
+        assert connection["next_sync"] is None  # so nobody waits for it
+
+        new = {"name": "Checking", "bank": "River Bank", "kind": "checking"}
+        account = {"id": connection["accounts"][0]["id"], "new": new}
+        path = f"/api/connections/{connection['id']}/accounts"
+        brought = app.post(path, json={"since": SINCE, "accounts": [account]}).json()
+        assert brought["connection"]["next_sync"] is not None
+        assert connections(app) == [brought["connection"]]
 
 
 def test_the_earliest_day_leaves_room_for_the_syncs_of_a_day(

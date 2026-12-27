@@ -280,7 +280,7 @@ class ConnectionOut(BaseModel):
     provider: Provider
     name: str
     synced: datetime | None
-    next_sync: datetime | None  # null if there are no syncs by themselves
+    next_sync: datetime | None  # null if it doesn't sync by itself
     syncing: bool
     last_sync: LastSyncOut | None
     problem: ProblemOut | None

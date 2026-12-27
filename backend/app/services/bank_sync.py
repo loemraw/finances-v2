@@ -314,12 +314,14 @@ class Banks:
         return self._services[kept.provider].source(connection_id, kept.name)
 
     def _shown(self, connection_id: str, kept: Kept, tags_of: TagsOf) -> ConnectionOut:
+        prefix = self._source(connection_id, kept).prefix
+        syncs_by_itself = bool(_to_sync(tags_of, prefix))
         return shown(
             connection_id,
-            self._source(connection_id, kept).prefix,
+            prefix,
             kept,
             tags_of,
-            next_sync=next_time(self._sync_times, datetime.now(UTC)),
+            next_sync=next_time(self._sync_times, datetime.now(UTC)) if syncs_by_itself else None,
             is_syncing=connection_id in self._syncing,
         )
 
@@ -503,14 +505,9 @@ class Banks:
         """Its accounts that a sync updates, or None if the books can't be read."""
         prefix = self._source(connection.id, connection.kept).prefix
         try:
-            tags_of = books.accounts()
+            return _to_sync(books.accounts(), prefix)
         except (DomainError, OSError):
             return None
-        return {
-            reference
-            for tags in tags_of.values()
-            if (reference := tags.get("synced", "")).startswith(prefix) and "closed" not in tags
-        }
 
     def _refuse_taken(self, books: Books, prefix: str, asked: Sequence[BankAccountIn]) -> None:
         """Keep each account with one bank account, and the other way around."""
@@ -528,6 +525,15 @@ class Banks:
         both = [item.id for item in asked], [item.account for item in asked if item.account]
         if any(count > 1 for listed in both for count in Counter(listed).values()):
             raise ConflictError("Each account can only be chosen once.")
+
+
+def _to_sync(tags_of: TagsOf, prefix: str) -> set[str]:
+    """The accounts of a connection that a sync updates, by reference."""
+    return {
+        reference
+        for tags in tags_of.values()
+        if (reference := tags.get("synced", "")).startswith(prefix) and "closed" not in tags
+    }
 
 
 def _is_due(kept: Kept, since: datetime) -> bool:
