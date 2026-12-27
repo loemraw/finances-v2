@@ -305,10 +305,9 @@ class _Changes:
 
     def changes(self) -> list[_Change]:
         own = f"acct:{self._own}"
-        others = [f"not:{own}"]
-        if self._account is not None:
-            in_quotes = own.replace('"', ".")
-            others.append(f'any:"{in_quotes}"')
+        # Not what never touched them, such as what's spent from a closed account that's left out.
+        in_quotes = own.replace('"', ".")
+        others = [f"not:{own}", f'any:"{in_quotes}"']
         exact = exactly(self._symbols)
         within = ["-b", str(self._bounds[0] + _ONE_DAY), "-e", str(self._bounds[-1] + _ONE_DAY)]
         moves = ["register", "-E", "-O", "csv", *exact, *within]
@@ -470,7 +469,6 @@ class _Changes:
     def reason(self, change: _Change, reason: _Reason) -> ReasonOut:
         days = f"date:{change.since + _ONE_DAY}..{change.until + _ONE_DAY}"
         account = exact_account(reason.account).replace('"', ".")
-        inside = f" {account_inside(self._own)}" if self._account is not None else ""
         payees = sorted(
             (one for one in reason.payees.items() if one[1]), key=lambda one: (-abs(one[1]), one[0])
         )
@@ -480,7 +478,7 @@ class _Changes:
             effect=plain(reason.effect),
             payees=[payee for payee, _ in payees[:_MOST_PAYEES]],
             count=len(reason.transactions),
-            query=f'{days} acct:"{account}"{inside}',
+            query=f'{days} acct:"{account}" {account_inside(self._own)}',
         )
 
     def price_reason(self, change: _Change, asset: str, effect: Decimal) -> PriceReasonOut:

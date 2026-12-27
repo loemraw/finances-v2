@@ -657,7 +657,10 @@ export interface components {
             bank: string | null;
             total: components["schemas"]["TotalOut"];
         };
-        /** BookOut */
+        /**
+         * BookOut
+         * @description `today` is the last day that figures can be about, which a browser elsewhere may not have.
+         */
         BookOut: {
             /** Assets */
             assets: components["schemas"]["AssetOut"][];
@@ -667,6 +670,8 @@ export interface components {
             main: string | null;
             /** Problem */
             problem: string | null;
+            /** Today */
+            today: string;
         };
         /** BudgetOut */
         BudgetOut: {

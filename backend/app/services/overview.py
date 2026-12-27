@@ -297,6 +297,7 @@ def _overview(
 
         return Overview(
             book=BookOut(
+                today=date.today().isoformat(),
                 main=reports.main,
                 assets=reports.assets({h.asset for a in listed for h in a.holdings if _is_real(h)}),
                 banks=_banks(reports.accounts.values()),
@@ -526,6 +527,7 @@ def read_book(books: Books) -> BookOut:
     declared = books.assets()
     accounts = books.accounts()
     return BookOut(
+        today=date.today().isoformat(),
         main=main_asset(declared),
         assets=[
             AssetOut(

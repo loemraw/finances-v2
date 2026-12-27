@@ -89,6 +89,9 @@ class AssetOut(BaseModel):
 
 
 class BookOut(BaseModel):
+    """`today` is the last day that figures can be about, which a browser elsewhere may not have."""
+
+    today: str
     main: str | None
     assets: list[AssetOut]
     banks: list[str]

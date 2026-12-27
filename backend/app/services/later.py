@@ -59,11 +59,15 @@ def _answer(
     then: Holdings, now: Holdings, main: str, listed: list[tuple[TransactionOut, _Changed]]
 ) -> LaterOut:
     effect = Decimal(0)
+    transactions = []
     for transaction, changed in listed:
         values = (value_of(asset, n, main, now.prices) for asset, n in changed.items())
         part = sum((value for value in values if value is not None), Decimal(0))
-        transaction.counted = plain(part)
-        effect += part
+        # A purchase at the day's price did nothing to the total, like a move between accounts.
+        if abs(part) > len(changed) * Decimal(1).scaleb(-EXACT_PLACES):
+            transaction.counted = plain(part)
+            transactions.append(transaction)
+            effect += part
     others = now.amount - then.amount - effect
     rounded = len(then.values) + len(now.values) + sum(len(changed) for _, changed in listed)
     if abs(others) <= rounded * Decimal(1).scaleb(-EXACT_PLACES):
@@ -71,7 +75,7 @@ def _answer(
     return LaterOut(
         said=plain(then.amount),
         says=plain(now.amount),
-        transactions=[transaction for transaction, _ in listed],
+        transactions=transactions,
         effect=plain(effect),
         others=plain(others),
     )
