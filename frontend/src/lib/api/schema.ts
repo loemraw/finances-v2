@@ -844,6 +844,8 @@ export interface components {
             connections: components["schemas"]["ConnectionOut"][];
             /** Gave Up */
             gave_up: boolean;
+            /** Gave Up On */
+            gave_up_on: string | null;
             /** Waiting */
             waiting: boolean;
         };

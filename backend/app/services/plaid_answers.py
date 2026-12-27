@@ -131,14 +131,24 @@ def add_holdings(accounts: Mapping[str, BankAccount], answer: Json) -> None:
             account.holdings = list(filter(None, holdings))
 
 
-def last_heard(item: Json, product: str) -> date | None:
-    """The day on which Plaid last got something from the bank, as `/item/get` says."""
+def last_update(item: Json, product: str) -> datetime | None:
+    """When Plaid last got something from the bank, as `/item/get` says."""
     try:
-        said = item["status"][product]["last_successful_update"]
-        moment = datetime.fromisoformat(said)
-        return min(moment.replace(tzinfo=moment.tzinfo or UTC).astimezone().date(), date.today())
+        return read_moment(item["status"][product]["last_successful_update"])
     except NOT_READ:
         return None
+
+
+def last_heard(item: Json, product: str) -> date | None:
+    """The day of that."""
+    moment = last_update(item, product)
+    return min(moment.astimezone().date(), date.today()) if moment else None
+
+
+def read_moment(said: str) -> datetime:
+    """Raises one of `NOT_READ` if it isn't one."""
+    moment = datetime.fromisoformat(said)
+    return moment.replace(tzinfo=moment.tzinfo or UTC)
 
 
 def _kind(item: Json) -> Kind:

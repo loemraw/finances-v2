@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     plaid_secret_file: Path | None = None
     # How long bringing accounts in waits for a bank that's still sending its history.
     plaid_history_wait_seconds: float = 120
+    # An account that's shared later has all of its history, even if it's short, once Plaid has got
+    # nothing new for so long.
+    plaid_history_quiet_seconds: float = 600
 
     cors_origins: str = "http://127.0.0.1:5180,http://localhost:5180"
     web_dir: Path | None = None
