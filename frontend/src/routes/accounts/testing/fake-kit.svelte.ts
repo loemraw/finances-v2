@@ -2,6 +2,7 @@
 
 import { onMount, tick, type Component } from 'svelte';
 import { SvelteURL } from 'svelte/reactivity';
+import type { Snapshot } from '@sveltejs/kit';
 
 const ORIGIN = 'http://localhost:3000';
 
@@ -69,12 +70,20 @@ class FakePage {
 
 export const page = new FakePage();
 
+/** What a page may export for SvelteKit to use. */
+interface Exports {
+	snapshot?: Snapshot<unknown>;
+}
+
 class Shown {
-	Page = $state.raw<Component<{ data: Record<string, unknown> }>>(() => ({}));
+	Page = $state.raw<Component<{ data: Record<string, unknown> }, Exports>>(() => ({}));
+	instance = $state.raw<Exports | null>(null);
 }
 
 /** The component of the page that is open. */
 export const shown = new Shown();
+
+export type MoveType = 'enter' | 'link' | 'goto' | 'popstate';
 
 interface Move {
 	from: { url: URL } | null;
@@ -109,16 +118,16 @@ class FakeNavigating implements Move {
 	}
 
 	/** Sets out for `path`, and returns what ends the move. */
-	start(path: string): () => void {
+	start(path: string, type: MoveType = 'link'): () => void {
 		let end = () => {};
 		const complete = new Promise<void>((resolve) => (end = resolve));
 		const to = { url: new URL(path, ORIGIN) };
 		this.move = {
 			from: { url: page.url },
 			to,
-			type: 'link',
+			type,
 			willUnload: false,
-			delta: null,
+			delta: type === 'popstate' ? -1 : null,
 			complete
 		};
 		const mine = this.move;
@@ -147,6 +156,38 @@ export const move = {
 	reload: async (path: string): Promise<Record<string, unknown>> => ({ path })
 };
 
+/** The addresses of a tab, for Back, each with what the page kept for when it's shown again. */
+interface Entry {
+	path: string;
+	state: object;
+	snapshot?: unknown;
+}
+let entries: Entry[] = [];
+let position = -1;
+
+/** Starts a new tab. */
+export function forgetHistory(): void {
+	entries = [];
+	position = -1;
+	sessionStorage.clear();
+}
+
+/** What Back leads to. */
+export function previous(): Entry {
+	const entry = entries[position - 1];
+	if (!entry) throw new Error('There is nothing to go back to');
+	return entry;
+}
+
+/** Keeps what the page that is open wants to have again, and goes on to another entry. */
+export function enter(path: string, type: MoveType): void {
+	const snapshot = shown.instance?.snapshot;
+	const left = entries[position];
+	if (left && snapshot) left.snapshot = snapshot.capture();
+	if (type === 'popstate') position--;
+	else entries = [...entries.slice(0, ++position), { path, state: {} }];
+}
+
 let latest: object;
 
 /**
@@ -170,7 +211,9 @@ export function visit(path: string, data: Record<string, unknown> = {}): void {
 	page.status = 200;
 	page.error = null;
 	page.data = data;
-	page.state = asked?.path === normal(page.url) ? asked.state : {};
+	const entry = entries[position];
+	if (asked?.path === normal(page.url) && entry) entry.state = asked.state;
+	page.state = entry?.state ?? {};
 	asked = null;
 }
 
@@ -202,16 +245,50 @@ interface GotoOptions {
 /** Where `goto` was last asked to go, with what it was given to keep. */
 let asked: { path: string; state: object } | null = null;
 
-let callbacks: (() => void)[] = [];
+/** Changes what is kept with the address, without going anywhere. */
+export function replaceState(_: string | URL, state: object): void {
+	page.state = state;
+	const entry = entries[position];
+	if (entry) entry.state = state;
+}
 
-/** Calls back whenever the app has arrived somewhere, also where the component came from. */
-export function afterNavigate(callback: () => void): void {
+type Callback = (move: object) => void;
+type When = 'before' | 'on' | 'after';
+const callbacks: Record<When, Callback[]> = { before: [], on: [], after: [] };
+
+const calls = (when: When) => (callback: Callback) =>
 	onMount(() => {
-		callbacks.push(callback);
+		callbacks[when].push(callback);
 		return () => {
-			callbacks = callbacks.filter((other) => other !== callback);
+			callbacks[when] = callbacks[when].filter((other) => other !== callback);
 		};
 	});
+
+export const beforeNavigate = calls('before');
+export const onNavigate = calls('on');
+/** Calls back whenever the app has arrived somewhere, also where the component came from. */
+export const afterNavigate = calls('after');
+
+/** Tells the page that is open about a move, as SvelteKit describes it. */
+export function tell(when: When, from: URL | null, type: MoveType, to: URL, more = {}): void {
+	const place = (url: URL) => {
+		const { id, params } = routeOf(url);
+		return { url, params, route: { id } };
+	};
+	const move = {
+		...{ from: from && place(from), to: place(to), type, willUnload: false },
+		...{ delta: type === 'popstate' ? -1 : undefined, complete: Promise.resolve() },
+		...more
+	};
+	for (const callback of callbacks[when]) callback(move);
+}
+
+/** Whether the page that is open lets someone go to an address. */
+export function mayLeave(path: string, type: MoveType): boolean {
+	let isCancelled = false;
+	const cancel = () => (isCancelled = true);
+	tell('before', page.url, type, new SvelteURL(path, ORIGIN), { cancel });
+	return !isCancelled;
 }
 
 /**
@@ -224,7 +301,12 @@ export function arrived(focused: Element | null, keepFocus: boolean): void {
 		if (field) field.focus();
 		else focused.blur();
 	}
-	for (const callback of callbacks) callback();
+}
+
+/** Gives a page that is shown again what it kept. */
+export function restore(): void {
+	const entry = entries[position];
+	if (entry && 'snapshot' in entry) shown.instance?.snapshot?.restore(entry.snapshot);
 }
 
 /** Runs `load` again for the address the app is at, and gives the page what it returns. */

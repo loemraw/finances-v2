@@ -1,35 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { splitWords, type Change, type Reason } from './data';
+import { splitWords } from './data';
 
-const reason = (effect: string, ...payees: string[]): Reason => ({
-	kind: 'account',
-	account: 'Assets:Checking',
-	effect,
-	payees,
-	count: 1,
-	query: ''
-});
-
-const money = (total: string, split: string[], ...reasons: Reason[]): Change['money'] => ({
-	total,
-	reasons,
-	split
-});
+const money = (...split: string[]) => ({ total: '600', reasons: [], split });
 
 describe('a transaction split between several places', () => {
-	it('says which way all of it went only if the total tells', () => {
-		const parts = [
-			reason('-4500', 'Payroll'),
-			reason('3000', 'Payroll'),
-			reason('2100', 'Payroll')
-		];
-		expect(splitWords(money('600', ['Payroll'], ...parts))).toBe(
-			"Payroll was split between several places. All of its parts are listed, and together they're what came in here."
+	it('is named with its payee, and nothing is said without one', () => {
+		expect(splitWords(money('Payroll'))).toBe(
+			'Payroll was split between several places. All of its parts are listed, and together they add up to what it changed here.'
 		);
-		expect(splitWords(money('-600', ['Payroll'], ...parts))).toContain('what went out here');
-		expect(splitWords(money('-900', ['Payroll'], ...parts, reason('-1500', 'Broker')))).toContain(
-			'what came in or went out here'
+		expect(splitWords(money('Payroll', 'Landlord'))).toBe(
+			'Payroll and Landlord were split between several places. All of their parts are listed, and together they add up to what they changed here.'
 		);
-		expect(splitWords(money('600', [], ...parts))).toBeNull();
+		expect(splitWords(money())).toBeNull();
 	});
 });
