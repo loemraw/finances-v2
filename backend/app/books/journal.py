@@ -74,7 +74,7 @@ class _Tag:
     end: int
 
 
-def _comment_start(header: str) -> int:
+def comment_start(header: str) -> int:
     before = _ACCOUNT_RE.match(header) or _BEFORE_COMMENT_RE.match(header)
     return header.find(";", before.end() if before else 0)
 
@@ -85,7 +85,7 @@ def _tags(text: str, *, of_postings: bool = False) -> Iterator[_Tag]:
         if number and not of_postings and not line.lstrip().startswith(";"):
             return
         line = line.rstrip("\r")
-        position = (line.find(";") if number else _comment_start(line)) + 1
+        position = (line.find(";") if number else comment_start(line)) + 1
         while position and (colon := line.find(":", position)) >= 0:
             words = line[position:colon]
             if not words or words[-1].isspace():
@@ -175,7 +175,7 @@ def _with_comment(line: str, text: str) -> str:
     """The first line of an entry with this at the end of its comment."""
     header = line.rstrip()
     ending = "\r" if line.endswith("\r") else ""
-    start = _comment_start(header)
+    start = comment_start(header)
     separator = "  ; "
     if start >= 0:
         # After a comma, an existing tag keeps its value.
@@ -229,7 +229,7 @@ class Parts:
 
 def parts_of(text: str) -> Parts:
     header, *lines = _without_id(text).replace("\r\n", "\n").split("\n")
-    start = _comment_start(header)
+    start = comment_start(header)
     before = _BEFORE_COMMENT_RE.match(header)
     first = before[0] if before else ""
     comments: list[list[str]] = [[header[start + 1 :]] if start >= 0 else []]

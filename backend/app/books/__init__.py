@@ -30,7 +30,7 @@ from .journal import (
 )
 from .names import asset_name
 from .past import PastBooks
-from .reading import ReadText, UnreadableError
+from .reading import ReadText, UnreadableError, refuse_lost
 from .records import Change, Entry
 from .rules import MonthlyRule, Months, OtherRule, Rule, month_number, month_text
 from .state import State
@@ -68,6 +68,7 @@ __all__ = [
     "priced",
     "quantity",
     "query_terms",
+    "refuse_lost",
     "rows",
     "table",
     "with_comments",

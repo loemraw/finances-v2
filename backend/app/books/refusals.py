@@ -67,11 +67,20 @@ def explain(
     if "more than one" in said and "with no amount" in said:
         return _explain_missing_amounts(lines, known)
     if total := _SUM_RE.search(said):
+        for number, text in enumerate(lines[1:], 2):
+            if ":" in _amount_in(text):  # the next line ran into it, without a space in between
+                return _explain_line(text, False, example), number
         if len(list(filter(_POSTING_RE.match, lines[1:]))) == 1:
             return "This has only one part. Add a line for where the money went or came from.", None
         return (
             f"The amounts add up to {total[1].strip()} instead of 0. Change one of them, or leave "
             "one out, which then takes the rest.",
+            None,
+        )
+    if "all have the same sign" in said:
+        return (
+            "All amounts have the same sign, so one side is missing. Add a line for where the "
+            "money went or came from.",
             None,
         )
     if balance := _BALANCE_RE.search(said):
