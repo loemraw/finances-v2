@@ -259,6 +259,36 @@ describe('a text that nobody has typed in', () => {
 	});
 });
 
+describe('an error that nobody expected', () => {
+	it.each([
+		{ what: 'saving', method: 'PUT', act: () => press('Save') },
+		{
+			what: 'deleting',
+			method: 'DELETE',
+			act: async () => {
+				await askToDelete();
+				await press('Delete');
+			}
+		}
+	])('is told in words, with what to do: $what', async ({ method, act }) => {
+		const { wholeFoods } = addBooks();
+		await openList();
+		const before = await openText(WHOLE_FOODS, wholeFoods);
+		const typed = before.replace('84.20', '48.20');
+		await write(typed);
+		backend.failNext(method, /./, undefined, 500); // the server has nothing to say about it
+		await act();
+
+		const alert = await screen.findByRole('alert');
+		expect(textOf(alert)).toBe(
+			"Something went wrong in the app (error 500). Try again. If it happens again, the app's log says why."
+		);
+		await settle();
+		expect(written()).toBe(typed);
+		expect(inBooks(wholeFoods)).toBe(before);
+	});
+});
+
 describe('deleting', () => {
 	it('asks first, and then deletes only this one', async () => {
 		const { wholeFoods } = addBooks();
