@@ -56,7 +56,7 @@ def add_transaction(books: Books, body: TransactionCreateIn) -> TransactionOut:
             raise DomainValidationError("Choose two different accounts.")
         amount = amount.copy_negate()  # a plain minus would round
 
-    with books.write(f"Add {payee} ({body.date})") as draft:
+    with books.plainly(), books.write(f"Add {payee} ({body.date})") as draft:
         names = draft.names()
         for account in filter(None, (body.account, body.to_account)):
             if not is_owned(account) or account not in names.accounts:
@@ -96,7 +96,7 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
     if not has_category and "review" not in given:
         raise DomainValidationError("Say what to change: the category, or the review mark.")
 
-    with books.write("Change a transaction") as draft:
+    with books.plainly(), books.write("Change a transaction") as draft:
         text = draft.unchanged(entry_id, body.expected).text
         payee = titled(text)
         names = draft.names()
@@ -138,7 +138,7 @@ def change_transaction(books: Books, entry_id: str, body: TransactionUpdateIn) -
 def replace_entry(
     books: Books, entry_id: str, *, expected: str, text: str, new_categories: Sequence[str]
 ) -> EntryOut:
-    with books.write("Edit a transaction") as draft:
+    with books.plainly(text, entry_id), books.write("Edit a transaction") as draft:
         draft.message = f"Edit {titled(draft.unchanged(entry_id, expected).text)}"
         names = draft.names()
         draft.replace(entry_id, text, expected=expected)

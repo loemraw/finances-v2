@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from ..books import Books, Draft, Parts, parts_of, with_comments
+from ..books import Books, Draft, Parts, parts_of, with_comments, with_own_id
 from ..money import plain
 from ..schemas import HalvesOut, JoinIn, Review, TransactionOut
 from .accounts import accounts_in
@@ -93,7 +93,7 @@ def read_halves(books: Books, entry_id: str) -> HalvesOut:
 
 def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
     """Write the move in the place of the one where the money left, and take out the other."""
-    with books.write("Join two transactions") as draft:
+    with books.plainly(), books.write("Join two transactions") as draft:
         given = [(entry_id, body.expected), (body.other, body.other_expected)]
         texts = [draft.unchanged(some_id, expected).text for some_id, expected in given]
         assets = draft.names().assets
@@ -122,7 +122,7 @@ def join(books: Books, entry_id: str, body: JoinIn) -> TransactionOut:
         around = [updates.around(half.transaction.id, half.account, half.asset) for half in halves]
         day, place = choose_place(days, around, accounts, refuse=_WOULD_CHANGE)
         text = _compose(draft, day, halves, lines, accounts)
-        draft.replace(move_id, text, expected=was)
+        draft.replace(move_id, with_own_id(text, move_id), expected=was)
         if not place.has(updates.number_of(move_id)):
             draft.move(move_id, **place.ids)
         draft.delete(gone.id, expected=gone.text)

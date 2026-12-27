@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from ..services.errors import DomainValidationError
+from .refusals import only_one
 
 ACCOUNTS = "accounts.journal"
 
@@ -115,8 +116,13 @@ def with_id(text: str, entry_id: str) -> str:
         line = lines[tag.line]
         lines[tag.line] = f"{line[: tag.start]}{entry_id}{line[tag.end :]}"
         return "\n".join(lines)
-    lines[0] = _with_comment(lines[0], f"id:{entry_id}")
-    return "\n".join(lines)
+    return with_own_id(text, entry_id)
+
+
+def with_own_id(text: str, entry_id: str) -> str:
+    """The transaction with this id in its first line, before one that a person wrote below it."""
+    header, *rest = text.split("\n")
+    return "\n".join([_with_comment(header, f"id:{entry_id}"), *rest])
 
 
 def tags(text: str) -> dict[str, str]:
@@ -133,22 +139,36 @@ def with_tags(text: str, changes: Mapping[str, str | None]) -> str:
     left = dict(changes)
     for tag in reversed([tag for tag in _tags(text) if tag.name in changes]):
         value = left.pop(tag.name, None)
-        line = lines[tag.line]
-        before, after = line[: tag.start - len(tag.name) - 1], line[tag.end :]
-        if value is not None:
-            lines[tag.line] = f"{before}{tag.name}:{value}{after}"
-            continue
-        if after.startswith(",") and before.rstrip()[-1:] in (";", ","):
-            line = before + after[1:].lstrip(" ")
+        if value is None:
+            _remove(tag, lines)
         else:
-            line = before.rstrip().removesuffix(",") + after
-        lines[tag.line] = line = _EMPTY_COMMENT_RE.sub("", line)
-        if tag.line and not line.strip():
-            del lines[tag.line]
+            line = lines[tag.line]
+            lines[tag.line] = f"{line[: tag.start]}{value}{line[tag.end :]}"
     added = ", ".join(f"{name}:{value}" for name, value in left.items() if value is not None)
     if added:
         lines[0] = _with_comment(lines[0], added)
     return "\n".join(lines)
+
+
+def _without_id(text: str) -> str:
+    """The transaction without its own id. Another one that a person wrote is only a comment."""
+    lines = text.split("\n")
+    own = next((tag for tag in _tags(text) if tag.name == "id" and tag.value), None)
+    if own:
+        _remove(own, lines)
+    return "\n".join(lines)
+
+
+def _remove(tag: _Tag, lines: list[str]) -> None:
+    line = lines[tag.line]
+    before, after = line[: tag.start - len(tag.name) - 1], line[tag.end :]
+    if after.startswith(",") and before.rstrip()[-1:] in (";", ","):
+        line = before + after[1:].lstrip(" ")
+    else:
+        line = before.rstrip().removesuffix(",") + after
+    lines[tag.line] = line = _EMPTY_COMMENT_RE.sub("", line)
+    if tag.line and not line.strip():
+        del lines[tag.line]
 
 
 def _with_comment(line: str, text: str) -> str:
@@ -208,7 +228,7 @@ class Parts:
 
 
 def parts_of(text: str) -> Parts:
-    header, *lines = with_tags(text, {"id": None}).replace("\r\n", "\n").split("\n")
+    header, *lines = _without_id(text).replace("\r\n", "\n").split("\n")
     start = _comment_start(header)
     before = _BEFORE_COMMENT_RE.match(header)
     first = before[0] if before else ""
@@ -545,10 +565,7 @@ def single_transaction(text: str) -> tuple[str, str]:
     while lines and not lines[0].strip():
         lines.pop(0)
     text = "\n".join(lines)
-    blocks = Document(text).blocks
     date = _FULL_DATE_RE.match(text)
-    if len(blocks) != 1 or not date:
-        raise DomainValidationError(
-            "Write exactly one transaction, starting with its full date, such as 2026-01-31."
-        )
+    if len(Document(text).blocks) != 1 or not date:
+        raise DomainValidationError(only_one(lines, has_date=bool(date)))
     return text, date[1]

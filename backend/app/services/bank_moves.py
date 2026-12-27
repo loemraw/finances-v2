@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
-from ..books import Books, Draft, parts_of, posted_accounts, with_comments
+from ..books import Books, Draft, new_id, parts_of, posted_accounts, with_comments, with_own_id
 from ..money import plain
 from .accounts import accounts_in
 from .bank_books import compose, days_to_write, last_categories, reviewed_command
@@ -26,7 +26,7 @@ def is_recognized_move(books: Books | Draft, entry_id: str, text: str) -> bool:
 
 def take_apart(books: Books, entry_id: str) -> None:
     """Make two transactions out of a move. A later sync doesn't join them again."""
-    with books.write("Take a move apart") as draft:
+    with books.plainly(), books.write("Take a move apart") as draft:
         text = draft.entry(entry_id).text
         journal = BankJournal(draft.read(FILE))
         halves = journal.halves_of(entry_id)
@@ -92,9 +92,9 @@ def take_apart(books: Books, entry_id: str) -> None:
                     on_their_days.add(account_id)
                 _, place = choose_place([day], [on_day], accounts, refuse=_WOULD_CHANGE)
                 if is_replaced:
-                    single_id = draft.add(single, **place.ids)
+                    single_id = draft.add(with_own_id(single, new_id()), **place.ids)
                 else:
-                    draft.replace(entry_id, single, expected=text)
+                    draft.replace(entry_id, with_own_id(single, entry_id), expected=text)
                     if not place.has(updates.number_of(entry_id)):
                         draft.move(entry_id, **place.ids)
                     single_id, is_replaced = entry_id, True

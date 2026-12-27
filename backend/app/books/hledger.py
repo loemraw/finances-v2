@@ -52,6 +52,10 @@ _QUERY_TERM_RE = re.compile(
 )
 
 
+class HledgerRefusal(DomainValidationError):
+    """hledger refuses the books or a command. This is its message, for whoever edits the files."""
+
+
 @dataclass(frozen=True)
 class Transaction:
     """Where hledger found a transaction, and the id it read there."""
@@ -96,7 +100,7 @@ class Hledger:
         result = self._run("-n", *files, *args, also=also)
         if result.returncode:
             message = result.stderr.strip().removeprefix("hledger: ").removeprefix("Error: ")
-            raise DomainValidationError(without_folder(message, folder))
+            raise HledgerRefusal(without_folder(message, folder))
         return result.stdout
 
     def outputs(self, folder: Path, commands: Sequence[Sequence[str]], also: str) -> list[str]:
@@ -159,7 +163,7 @@ class Hledger:
                     if not amount["acommodity"] and (number := quantity(amount)):
                         [found] = _transactions([entry], folder)
                         what = nameless(posting["paccount"], number)
-                        raise DomainValidationError(f"{found.file}:{found.line}: {what}")
+                        raise HledgerRefusal(f"{found.file}:{found.line}: {what}")
 
     def undeclared(self, folder: Path) -> set[tuple[str, ...]]:
         """The accounts and assets that are used without a declaration, as in `Block.key`.

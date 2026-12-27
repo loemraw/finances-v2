@@ -21,11 +21,12 @@ from ..services.errors import (
 from .accept import Accepted, Workspace, accept
 from .draft import BANK, Draft, find_entry, texts_of
 from .git import Commit
-from .hledger import MAIN, Hledger, Names, parse_report
+from .hledger import MAIN, Hledger, HledgerRefusal, Names, parse_report
 from .journal import ACCOUNTS, Document, declared, decode, shown_decimals
 from .names import account_name
-from .reading import ReadText, read_text
+from .reading import ReadText, UnreadableError, read_text
 from .records import Change, Entry, Snapshot
+from .refusals import Known, explain_elsewhere
 from .rules import Rule, read_rules
 from .state import State
 from .store import Store
@@ -169,8 +170,12 @@ class Books:
         hledger refuses it. This doesn't wait for a write that's going
         on, apart from the moment in which that one replaces the files.
         """
-        documents, assets = self._documents(), self.names().assets
-        return read_text(text, entry_id, documents=documents, assets=assets, hledger=self._hledger)
+        documents, known = self._documents(), self._known()
+        return read_text(text, entry_id, documents=documents, known=known, hledger=self._hledger)
+
+    def _known(self) -> Known:
+        names = self.names()
+        return Known(names.accounts, names.assets)
 
     def names(self) -> Names:
         """The names of the accounts and assets. The last check has listed them already."""
@@ -243,6 +248,23 @@ class Books:
             with self._store.scratch() as scratch, self._draft(start, scratch, message) as draft:
                 yield draft
                 self._apply(start, draft.finish(), draft.message)
+
+    @contextmanager
+    def plainly(self, text: str | None = None, entry_id: str | None = None) -> Iterator[None]:
+        """Say in a sentence why hledger refuses a change of one transaction, not with its message.
+
+        That one is about the files as they would become, which nobody can look at. `text` is what
+        someone wrote for the transaction `entry_id`, if it's likely about that.
+        """
+        try:
+            yield
+        except HledgerRefusal as exc:
+            if text is not None:
+                try:
+                    self.read_text(text, entry_id)
+                except UnreadableError as unreadable:
+                    raise unreadable from exc
+            raise DomainValidationError(explain_elsewhere(str(exc), self._known())) from exc
 
     def prepare_and_write[T](self, message: str, work: Callable[[Draft], T]) -> T:
         """Like `write`, but others can write as well while `work` changes the draft.

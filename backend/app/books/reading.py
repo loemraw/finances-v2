@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +21,15 @@ from typing import Any
 
 from ..services.errors import DomainValidationError
 from .accept import Workspace
-from .hledger import MAIN, Hledger, exact_name, exactly, nameless, table, without_lot
+from .hledger import (
+    MAIN,
+    Hledger,
+    HledgerRefusal,
+    exact_name,
+    exactly,
+    table,
+    without_lot,
+)
 from .journal import (
     OTHER_ID,
     Document,
@@ -33,13 +41,13 @@ from .journal import (
     with_id,
 )
 from .records import Snapshot
+from .refusals import Known, ask_for_asset, example_asset, explain
 
 # In a file of its own, hledger's messages have the line numbers of the text itself. An included
 # file is read as if it stood where the `include` is. It's kept outside of the books' folder, where
 # no `include` with a pattern finds it.
 _FILE = "the-text.journal"
-_PLACE_RE = re.compile(rf"^.*{re.escape(_FILE)}:(\d+)(?:-(\d+))?(?::\d+)?:\n?", re.MULTILINE)
-_INCLUDED_RE = re.compile(r"^(Error: )?in file included from .*,\n", re.MULTILINE)
+_PLACE_RE = re.compile(rf"{re.escape(_FILE)}:(\d+)(?:-(\d+))?(?::\d+)?:")
 # These say nothing about how a transaction is read.
 _NO_CONTEXT = ("price", "rule")
 # What it takes to read a transaction without the others.
@@ -75,7 +83,7 @@ def read_text(
     entry_id: str | None,
     *,
     documents: Mapping[str, Document],
-    assets: Collection[str],
+    known: Known,
     hledger: Hledger,
 ) -> ReadText:
     """What the transaction in the text would be if it were saved. Raises if hledger refuses it.
@@ -93,7 +101,7 @@ def read_text(
         entry_id=given or entry_id,
         year=year,
         documents=documents,
-        assets=assets,
+        known=known,
         hledger=hledger,
     )
     try:
@@ -105,7 +113,7 @@ def read_text(
         needs_others = True
     if needs_others:
         found = reader.ask([], with_others=True)
-    return found.read(posting_lines(above + cleaned))
+    return found.read(posting_lines(above + cleaned), example_asset(reader.lines, known.assets))
 
 
 class _Reader:
@@ -117,7 +125,7 @@ class _Reader:
         entry_id: str | None,
         year: str,
         documents: Mapping[str, Document],
-        assets: Collection[str],
+        known: Known,
         hledger: Hledger,
     ) -> None:
         self._above = above
@@ -125,7 +133,8 @@ class _Reader:
         self._text = text
         self._file, self._index = self._place(documents, f"transactions/{year}.journal")
         self._documents = documents
-        self._assets = assets
+        self._known = known
+        self.lines = f"{above}{text}".split("\n")
         self._hledger = hledger
 
     def _place(self, documents: Mapping[str, Document], new_file: str) -> tuple[str, int | None]:
@@ -146,7 +155,7 @@ class _Reader:
         commands = [
             ["check", "commodities", *options],
             ["accounts", "--declared", *options],
-            [*listed, "-O", "csv", *exactly(self._assets)],
+            [*listed, "-O", "csv", *exactly(self._known.assets)],
             listed,
             [*listed, "-O", "json"],
         ]
@@ -156,9 +165,14 @@ class _Reader:
             workspace.show(self._files(with_others))
             try:
                 [_, *answers] = workspace.outputs(commands, "")
-            except DomainValidationError as exc:
-                raise _unreadable(str(exc)) from exc
+            except HledgerRefusal as exc:
+                raise self._unreadable(str(exc)) from exc
         return _Answer(*answers)
+
+    def _unreadable(self, said: str) -> UnreadableError:
+        found = _PLACE_RE.search(said)
+        line = int(found[1]) if found and found[2] in (None, found[1]) else None
+        return UnreadableError(*explain(said, line, lines=self.lines, known=self._known))
 
     def _files(self, with_others: bool) -> Snapshot:
         files = {}
@@ -209,19 +223,23 @@ class _Answer:
     def has_balance(self) -> bool:
         return any(posting["pbalanceassertion"] is not None for posting in self._postings)
 
-    def read(self, lines: Sequence[int]) -> ReadText:
+    def read(self, lines: Sequence[int], example: str) -> ReadText:
+        """`example` is an asset for the message about an amount that has none."""
         rows = iter(self._rows)
         postings = []
         # What a sale gained is added after the postings that are written, if it isn't among them.
         places = [*lines, *[1] * (len(self._postings) - len(lines))]
         for posting, line, written in zip(self._postings, places, self._written, strict=True):
             amounts = []
-            for _ in posting["pamount"] or [None]:
+            found = posting["pamount"]
+            # What's nothing in several assets is a single row.
+            is_nothing = not any(amount["aquantity"]["decimalMantissa"] for amount in found)
+            for _ in [None] if is_nothing else found:
                 row = next(rows)
                 number = Decimal(row["amount"])
                 amounts.append((row["commodity"], number))
                 if number and not row["commodity"]:
-                    raise UnreadableError(nameless(posting["paccount"], number), line)
+                    raise UnreadableError(ask_for_asset(f"{number:f}", example), line)
             account = without_lot(posting["paccount"])
             is_rest = posting["pbalanceassertion"] is None and _has_no_amount(written)
             postings.append(
@@ -239,10 +257,3 @@ def _has_no_amount(line: str) -> bool:
     """Whether a posting that hledger printed has only an account, or also what it should hold."""
     after = re.split(r"\s{2,}", line.strip(), maxsplit=1)[1:]
     return not after or after[0][0] in ";="
-
-
-def _unreadable(message: str) -> UnreadableError:
-    message = _INCLUDED_RE.sub("", message)
-    found = _PLACE_RE.search(message)
-    line = int(found[1]) if found and found[2] in (None, found[1]) else None
-    return UnreadableError(_PLACE_RE.sub("", message).strip("\n"), line)

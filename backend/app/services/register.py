@@ -133,7 +133,7 @@ def read_entry(books: Books | Draft, entry_id: str) -> EntryOut:
 
 
 def delete_entry(books: Books, entry_id: str, *, expected: str) -> None:
-    with books.write("Delete a transaction") as draft:
+    with books.plainly(), books.write("Delete a transaction") as draft:
         draft.entry(entry_id)  # raises if it's gone
         accounts = identities(draft.names().accounts, draft.accounts())
 
