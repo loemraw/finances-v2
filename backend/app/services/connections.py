@@ -8,6 +8,7 @@ that someone may still be at has one, `<id>.link`, encrypted too.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tempfile
@@ -31,6 +32,8 @@ from .errors import (
     ServiceUnavailableError,
     TooManyRequestsError,
 )
+
+logger = logging.getLogger(__name__)
 
 _ID_RE = re.compile(r"[0-9a-f]{12}")
 # SimpleFIN allows about 24 a day, and turns the access off when an app goes far over.
@@ -179,11 +182,34 @@ class OpenLink(BaseModel):
         return not self.is_given_up and datetime.now(UTC) < self.expires
 
 
+class _Folder:
+    """CONNECTIONS_DIR. A new app doesn't have it yet."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._was_there = path.exists()
+
+    def files(self, ending: str) -> list[Path]:
+        """Those with this ending, in order. Raises if there's no telling, because the folder can't
+        be read or is gone. That mustn't look as if nothing had ever been connected."""
+        with _explained():
+            try:
+                names = os.listdir(self._path)
+            except OSError as exc:
+                if isinstance(exc, FileNotFoundError) and not self._was_there:
+                    return []
+                logger.error("CONNECTIONS_DIR can't be read: %s", exc.strerror)
+                raise
+        self._was_there = True
+        return [self._path / name for name in sorted(names) if name.endswith(ending)]
+
+
 class Links:
     """What's known about those pages, so that nothing is lost if the app restarts meanwhile."""
 
     def __init__(self, settings: Settings) -> None:
         self._folder = settings.connections_dir
+        self._listed = _Folder(self._folder)
         self._key_file = settings.fernet_key_file
         self.in_use = Lock()  # something only happens once with what comes out
 
@@ -203,7 +229,7 @@ class Links:
         """The oldest one first. What's too old to lead to anything is removed."""
         found = []
         with _explained():
-            for file in sorted(self._folder.glob("*.link")):
+            for file in self._listed.files(".link"):
                 if time.time() - file.stat().st_mtime > _KEEP_LINKS.total_seconds():
                     file.unlink(missing_ok=True)
                     continue
@@ -220,12 +246,14 @@ class Links:
 class Connections:
     def __init__(self, settings: Settings) -> None:
         self._folder = settings.connections_dir
+        self._listed = _Folder(self._folder)
         self._key_file = settings.fernet_key_file
         self._in_use: dict[str, Lock] = {}
         self._unsaved: dict[str, Kept] = {}  # what couldn't be stored
 
     def make_sure_it_can_store(self) -> None:
         """Try what storing an access takes. A setup token works only once, so this comes first."""
+        self.ids()  # raises if the folder is gone, so that no new one takes its place
         with _explained():
             self._folder.mkdir(0o700, parents=True, exist_ok=True)
             self._folder.chmod(0o700)
@@ -245,9 +273,8 @@ class Connections:
 
     def ids(self) -> list[str]:
         """The oldest one first."""
-        with _explained():
-            names = [path.stem for path in self._folder.glob("*.access")]
-        return sorted(filter(_ID_RE.fullmatch, names))
+        names = [path.stem for path in self._listed.files(".access")]
+        return list(filter(_ID_RE.fullmatch, names))
 
     def kept(self, connection_id: str) -> Kept:
         """What's known about a connection right now, also while it's in use."""

@@ -22,7 +22,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from dev.fakes.simplefin import made_up_accounts
+from dev.fakes.simplefin import made_up_accounts, made_up_connections
 
 SINCE = str(date.today() - timedelta(days=30))
 # Always on another day than now, or else a while ago.
@@ -446,6 +446,7 @@ def test_a_bank_that_has_gone_quiet_has_an_alert(bank: Bank, start: Start) -> No
     def hear(**days_ago: int) -> date:
         """Say when the bank last sent something for each account."""
         accounts = made_up_accounts(time.time())
+        days_ago = {"card": days_ago["checking"]} | days_ago
         for account in accounts:
             for name, days in days_ago.items():
                 if name in account["name"].lower():
@@ -472,9 +473,85 @@ def test_a_bank_that_has_gone_quiet_has_an_alert(bank: Bank, start: Start) -> No
         ]
         assert connections(app)[0]["problem"] is None
 
-        hear(checking=8, savings=0)
+        for heard in ({"savings": 0}, {"savings": 8, "card": 0}):  # that one isn't here
+            hear(checking=8, savings=8)
+            app.post(path)
+            assert len(alerts(app)) == 1
+            hear(checking=8, **heard)
+            app.post(path)
+            assert alerts(app) == []
+
+
+def test_a_quiet_login_is_not_hidden_by_another_one_at_the_same_bank(
+    bank: Bank, start: Start
+) -> None:
+    def hear(**days_ago: int) -> None:
+        """Say when each of two logins, for checking and for savings, last sent anything."""
+        logins = [
+            made_up_connections()[0] | {"conn_id": f"CON-{name}"} for name in days_ago
+        ]
+        accounts = [
+            account
+            | {
+                "conn_id": f"CON-{name}",
+                "balance-date": int(time.time()) - days * 24 * 60 * 60,
+            }
+            for name, days in days_ago.items()
+            for account in made_up_accounts(time.time())
+            if name in account["id"]
+        ]
+        bank.set(connections=logins, accounts=accounts)
+
+    hear(checking=8, savings=0)
+    with start() as app:
+        path = f"/api/connections/{bank.connect(app, 'Checking', 'Savings')}/sync"
+        [(kind, text)] = alerts(app)
+        assert kind == "stale"
+        assert text.startswith("River Bank hasn't sent anything since ")
+        one = text
+
+        hear(checking=8, savings=9)
+        app.post(path)
+        [(_, both)] = alerts(app)  # still one for the bank, since the first day
+        assert both != one
+
+        hear(checking=0, savings=0)
         app.post(path)
         assert alerts(app) == []
+
+
+@pytest.mark.parametrize("is_gone", [False, True])
+def test_a_folder_that_cannot_be_read_does_not_look_empty(
+    bank: Bank, start: Start, caplog: pytest.LogCaptureFixture, is_gone: bool
+) -> None:
+    aside = bank.folder.with_name("aside")
+    with start() as app:
+        assert connections(app) == []  # a new app has none
+        assert not caplog.records
+        bank.connect(app, "Checking")
+        if is_gone:
+            bank.folder.rename(aside)
+        else:
+            bank.folder.chmod(0o000)
+        try:
+            why = "No such file or directory" if is_gone else "Permission denied"
+            for path in ("/api/connections", "/api/alerts"):
+                refused = app.get(path)
+                assert refused.status_code == 503
+                assert why in refused.json()["detail"]
+            assert why in caplog.text
+            token = bank.bridge.post("/_control/token", json={}).json()["token"]
+            path = "/api/connections/simplefin"
+            assert app.post(path, json={"token": token}).status_code == 503
+        finally:
+            if is_gone:
+                assert not bank.folder.exists()  # no empty one took its place
+                aside.rename(bank.folder)
+            else:
+                bank.folder.chmod(0o700)
+        assert len(connections(app)) == 1
+        # The token wasn't used up.
+        assert app.post(path, json={"token": token}).status_code == 201
 
 
 def test_one_with_nothing_brought_in_does_not_sync_by_itself(
