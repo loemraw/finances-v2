@@ -555,6 +555,7 @@ def _failure(exc: PlaidError) -> DomainError:
         return TooManyRequestsError(
             "Plaid asks to wait.",
             works_again=datetime.now(UTC) + timedelta(minutes=1),
+            was_asked=True,
         )
     # Plaid says it differently if they don't even look like keys.
     is_malformed = exc.code == "INVALID_FIELD" and str(exc).startswith(("client_id ", "secret "))

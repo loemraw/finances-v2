@@ -12,7 +12,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -98,6 +98,8 @@ class Kept(BaseModel):
     item: str | None = None  # what Plaid calls the connection
     synced: datetime | None = None
     last_sync: LastSyncOut | None = None
+    # Whether something that was in the way of syncing is over, and none was tried since.
+    wants_sync: bool = False
     problem: Problem | None = None
     requests: list[datetime] = Field(default_factory=list)
     accounts: dict[str, KeptAccount] = Field(default_factory=dict)  # by the bank's ids
@@ -107,12 +109,16 @@ class Kept(BaseModel):
 class Connection:
     """One connection, while nothing else uses it."""
 
-    def __init__(self, folder: Path, connection_id: str, key_file: Path | None) -> None:
+    def __init__(
+        self, folder: Path, connection_id: str, key_file: Path | None, unsaved: dict[str, Kept]
+    ) -> None:
         self.id = connection_id
         self._access_file = folder / f"{connection_id}.access"
         self._kept_file = folder / f"{connection_id}.json"
         self._key_file = key_file
-        self.kept = _read_kept(self._kept_file)
+        self._unsaved = unsaved
+        self._has_asked = False
+        self.kept = _read_kept(self._kept_file, unsaved)
 
     def access(self) -> str:
         with _explained():
@@ -123,26 +129,39 @@ class Connection:
             _write_private(self._access_file, encrypt_secret(access, self._key_file))
 
     def save(self) -> None:
+        """Store what's known. If that fails, the app still knows it for as long as it runs."""
+        self.keep_unsaved()
         with _explained():
             _write_private(self._kept_file, self.kept.model_dump_json(indent=1))
+        del self._unsaved[self.id]
+
+    def keep_unsaved(self) -> None:
+        self._unsaved[self.id] = self.kept.model_copy(deep=True)
 
     def count_request(self, *, needed: int = 1) -> None:
         """Count one more request, before it's made. Raises unless `needed` of them are allowed."""
         now = datetime.now(UTC)
-        recent = sorted(at for at in self.kept.requests if at > now - _A_DAY)
+        is_ahead = any(at > now for at in self.kept.requests)  # the clock was wrong then
+        recent = sorted(min(at, now) for at in self.kept.requests if at > now - _A_DAY)
         too_many = len(recent) + needed - MOST_REQUESTS
         if too_many > 0:
-            works_again = recent[min(too_many, len(recent)) - 1] + _A_DAY
+            if is_ahead:
+                self.kept.requests = recent
+                self.save()  # or they would never be a day old
             raise TooManyRequestsError(
-                "SimpleFIN allows only so many requests a day.", works_again=works_again
+                "SimpleFIN allows only so many requests a day.",
+                works_again=recent[min(too_many, len(recent)) - 1] + _A_DAY,
+                was_asked=self._has_asked,
             )
         self.kept.requests = [*recent, now]
         self.save()
+        self._has_asked = True
 
     def remove(self) -> None:
         with _explained():
             self._access_file.unlink(missing_ok=True)
             self._kept_file.unlink(missing_ok=True)
+        self._unsaved.pop(self.id, None)
 
 
 class OpenLink(BaseModel):
@@ -203,6 +222,7 @@ class Connections:
         self._folder = settings.connections_dir
         self._key_file = settings.fernet_key_file
         self._in_use: dict[str, Lock] = {}
+        self._unsaved: dict[str, Kept] = {}  # what couldn't be stored
 
     def make_sure_it_can_store(self) -> None:
         """Try what storing an access takes. A setup token works only once, so this comes first."""
@@ -216,7 +236,7 @@ class Connections:
     def add(self, access: str, kept: Kept) -> str:
         """Store the access to a new connection, and return the id of that."""
         connection_id = _new_id()
-        connection = Connection(self._folder, connection_id, self._key_file)
+        connection = self._connection(connection_id)
         # First, because the connection is there as soon as its access is.
         connection.kept = kept
         connection.save()
@@ -231,7 +251,7 @@ class Connections:
 
     def kept(self, connection_id: str) -> Kept:
         """What's known about a connection right now, also while it's in use."""
-        return _read_kept(self._folder / f"{connection_id}.json")
+        return _read_kept(self._folder / f"{connection_id}.json", self._unsaved)
 
     @contextmanager
     def using(self, connection_id: str) -> Iterator[Connection]:
@@ -242,9 +262,12 @@ class Connections:
             raise ConflictError("This connection is syncing right now. Wait until it's done.")
         try:
             self._find(connection_id)  # it may have been removed just before
-            yield Connection(self._folder, connection_id, self._key_file)
+            yield self._connection(connection_id)
         finally:
             lock.release()
+
+    def _connection(self, connection_id: str) -> Connection:
+        return Connection(self._folder, connection_id, self._key_file, self._unsaved)
 
     def _find(self, connection_id: str) -> None:
         if connection_id not in self.ids():
@@ -255,7 +278,9 @@ def _new_id() -> str:
     return f"{int(time.time() * 0x10000):012x}"  # so they sort by age, also within a second
 
 
-def _read_kept(file: Path) -> Kept:
+def _read_kept(file: Path, unsaved: Mapping[str, Kept]) -> Kept:
+    if newer := unsaved.get(file.stem):
+        return newer.model_copy(deep=True)
     with _explained():
         try:
             return Kept.model_validate_json(file.read_bytes())
