@@ -704,6 +704,7 @@ class PriceReasonOut(BaseModel):
     quantity: str
     from_price: str | None
     to_price: str | None
+    price_change_percent: str | None
     is_first: bool
 
 
