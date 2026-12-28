@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from calendar import monthrange
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from ..books import rows
@@ -17,6 +17,7 @@ from ..schemas import (
     SpendingSummaryOut,
     TotalOut,
 )
+from .prices import rounded
 from .tally import Tally
 
 # Enough to sum and prorate the full amounts from hledger before rounding a day's pace.
@@ -25,8 +26,6 @@ _DIGITS = 100
 
 def spending_view(
     tally: Tally,
-    start: date,
-    today: date,
     lines: Sequence[LineOut],
     outflows: set[str],
     targetable: Sequence[str],
@@ -42,7 +41,7 @@ def spending_view(
         if is_income(line.id) or not places.is_place(line.id):
             continue
         spent = _reverse(line.actual)
-        if line.target and Decimal(line.target.amount.quantity) <= 0:
+        if line.target and (line.direction == "out" or line.target.amount.quantity == "0"):
             budgeted = _reverse(line.target.value)
             included.append(
                 SpendingLineOut(
@@ -74,14 +73,12 @@ def spending_view(
             days = None
             if remaining and plan.value is not None:
                 names = {line.id for line in included}
-                days = _days(
-                    tally, start, today, targets, names, daily, Decimal(plan.value), decimals
-                )
+                days = _days(tally, targets, names, daily, Decimal(plan.value), decimals)
             summary = SpendingSummaryOut(
                 budgeted=plan, spent=actual, remaining=remaining, days=days
             )
         return SpendingOut(
-            today=str(today),
+            today=str(tally.today),
             included=included,
             outside=outside,
             outside_spent=_sum(tally, (line.spent for line in outside)),
@@ -119,8 +116,6 @@ def _remaining(budgeted: TotalOut, spent: TotalOut) -> TotalOut | None:
 
 def _days(
     tally: Tally,
-    start: date,
-    today: date,
     targets: set[str],
     included: set[str],
     daily: str,
@@ -128,24 +123,28 @@ def _days(
     decimals: int,
 ) -> list[SpendingDayOut] | None:
     """Use every place from the daily report, even one that nets to zero for the month."""
-    length = monthrange(start.year, start.month)[1]
-    cumulative = [Decimal(0)] * length
+    length = monthrange(tally.start.year, tally.start.month)[1]
+    by_line: defaultdict[str, list[Decimal]] = defaultdict(lambda: [Decimal(0)] * length)
     for name, asset, *values in rows(daily):
-        if tally.places.line_of(name, targets) not in included:
+        line = tally.places.line_of(name, targets)
+        if line not in included:
             continue
         for index, amount in enumerate(map(Decimal, values)):
             if asset != tally.main and amount:
                 return None
-            cumulative[index] -= amount
+            by_line[line][index] -= amount
 
     unit = Decimal(1).scaleb(-decimals)
     points = []
-    for day, amount in enumerate(cumulative, 1):
-        when = start.replace(day=day)
+    for day in range(1, length + 1):
+        when = tally.start.replace(day=day)
+        amount = sum((rounded(line[day - 1]) for line in by_line.values()), Decimal(0))
         pace = budget if day == length else (budget * day / length).quantize(unit, ROUND_HALF_UP)
         points.append(
             SpendingDayOut(
-                date=str(when), spent=plain(amount) if when <= today else None, pace=plain(pace)
+                date=str(when),
+                spent=plain(amount) if when <= tally.today else None,
+                pace=plain(pace),
             )
         )
     return points

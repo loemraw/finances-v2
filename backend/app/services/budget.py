@@ -27,7 +27,7 @@ from ..books import (
     month_text,
     rows,
 )
-from ..money import difference, money_text, plain
+from ..money import difference, money_decimals, money_text, plain
 from ..schemas import AmountOut, BudgetOut, LineOut, PartOut, TargetIn, TargetOut, TotalOut
 from ..validation import MONTH_RE
 from .errors import ConflictError, DomainValidationError
@@ -37,6 +37,7 @@ from .overview import (
     and_above,
     needed_main_asset,
 )
+from .prices import PRICE_PLACES
 from .spending import is_income, spending_view
 from .tally import (
     EQUITY,
@@ -75,7 +76,6 @@ class _Month:
     def __init__(self, books: Books, month: int, today: date) -> None:
         self._books = books
         self._month = month
-        self._today = today
         self._decimals = books.decimals()
         start, end = _first(month), _first(month + 1)
         self._tally = Tally(books, start, end, today=today)
@@ -163,14 +163,12 @@ class _Month:
                 "targetable": targetable,
                 "spending": spending_view(
                     self._tally,
-                    _first(self._month),
-                    self._today,
                     ordered,
                     outflows,
                     targetable,
                     self._blocked,
                     said.get("daily", ""),
-                    self._decimals.get(self._main, _DECIMALS),
+                    money_decimals(self._main, self._decimals.get(self._main, _DECIMALS)),
                 ),
             }
         )
@@ -186,7 +184,15 @@ class _Month:
             commands["targets"] = self._targets
             commands["values"] = [*self._targets, *self._tally.worth]
             if "places" in commands:
-                commands["daily"] = [*commands["places"], "-D", "-E", "--cumulative"]
+                # An inverted price can repeat forever. Keep enough digits to round after
+                # grouping, just as the monthly report for each line does.
+                commands["daily"] = [
+                    *commands["places"],
+                    "-D",
+                    "-E",
+                    "--cumulative",
+                    *exactly([self._main], places=PRICE_PLACES),
+                ]
         if not commands:
             return {}
         return dict(zip(commands, self._books.outputs(*commands.values()), strict=True))
@@ -280,13 +286,18 @@ def set_target(books: Books, body: TargetIn, *, spending: bool = False) -> None:
         asset = current.asset if current else main
         # In a rule as in the books, what a category gets is positive.
         amount = Decimal(body.amount or 0)
-        if spending and body.id not in places.everyday:
-            if is_income(body.id) or amount > 0:
+        if spending:
+            if is_income(body.id):
+                raise ConflictError(f"{title} is income. Its budget can't be changed here.")
+            if amount > 0:
                 raise DomainValidationError("A spending budget can't be for money coming in.")
             changing = _changing(rules, body.id, months)
+            # An inactive rule is visible for removal, but later incoming plans are hidden.
+            inactive = current if body.id in places.everyday else None
             if any(
                 isinstance(rule, MonthlyRule)
                 and rule.account == body.id
+                and rule is not inactive
                 and rule.number < 0
                 and any(rule.months.overlaps(part) for part in changing)
                 for rule in rules
