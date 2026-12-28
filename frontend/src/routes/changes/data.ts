@@ -1,7 +1,7 @@
-import { api, ApiError, reasonFor, unwrap, type Schemas } from '$lib/api/client';
+import { api, reasonFor, unwrap, type Schemas } from '$lib/api/client';
 import { withBook, type Asset, type Failed, type Fetch, type Ready } from '$lib/books/book';
-import { addDays, daysBetween, isDay, monthsBefore } from '$lib/days';
-import { formatGain, formatList, formatRecentDate } from '$lib/format';
+import { addDays, isDay, monthsBefore } from '$lib/days';
+import { formatGain, formatList, formatQuantity, formatRecentDate } from '$lib/format';
 import type { SelectGroup, SelectOption } from '$lib/ui';
 import { loadAccounts, type Account } from '../accounts/data';
 import { placeName } from '../budgets/data';
@@ -12,26 +12,31 @@ export type PriceReason = Schemas['PriceReasonOut'];
 export type Day = Schemas['DayOut'];
 export type Later = Schemas['LaterOut'];
 
-/** What the address says. Anything that's missing is the usual: the last two days, all accounts. */
+/** The address defaults to 30 days ending today, for all accounts. */
 export interface Asked {
 	since: string | null;
 	until: string | null;
 	of: string | null;
+	period?: string | null;
 }
 
 /** One that can't be loaded doesn't keep the others from being shown. */
 export type Part<T> = { value: T } | { reason: string };
 
-export interface ChangesData {
-	/** Where the books are, which may not be the browser's. */
-	today: string;
+export interface Dates {
 	since: string;
 	until: string;
-	/** An account, or null for the net worth. */
+}
+
+export interface Selection extends Dates {
 	of: string | null;
+	period: Period;
+}
+
+export interface ChangesData extends Selection {
+	/** Where the books are, which may not be the browser's. */
+	today: string;
 	change: Part<Change>;
-	/** Each day of the line, the latest first. */
-	days: Part<Day[]>;
 	main: string;
 	assets: Asset[];
 	accounts: Account[];
@@ -45,9 +50,6 @@ export type ChangesPage =
 			isNothing?: boolean;
 	  });
 
-/** The most days that the backend answers for at once. */
-const MOST_DAYS = 370;
-
 const NO_DAYS = 'The address asks for days that nothing can have changed between.';
 
 export async function loadChangesPage(asked: Asked, fetch?: Fetch): Promise<ChangesPage> {
@@ -59,48 +61,41 @@ export async function loadChangesPage(asked: Asked, fetch?: Fetch): Promise<Chan
 		}
 		const until = asked.until ?? today;
 		const isReal = isDay(until) && (asked.since === null || isDay(asked.since));
-		const since = isReal ? (asked.since ?? addDays(until, -2)) : '';
-		if (!isReal || since >= until) {
+		const since = isReal ? (asked.since ?? addDays(until, -30)) : '';
+		if (!isReal || since >= until || until > today) {
 			return { state: 'failed', problem, reason: NO_DAYS, isNothing: true };
 		}
-		const account = of ?? undefined;
-		const inPeriod = { from: since, to: until, account };
-		const inLine = { to: until, days: daysOfLine(since, until), account };
-		const [{ accounts }, changing, asking] = await Promise.all([
+		const period = periodFor(since, until, asked.period);
+		const [{ accounts }, change] = await Promise.all([
 			loadAccounts(fetch),
-			settle(unwrap(api.GET('/api/changes', { params: { query: inPeriod }, fetch }))),
-			settle(unwrap(api.GET('/api/changes/days', { params: { query: inLine }, fetch })))
+			loadChange({ since, until, of }, fetch)
 		]);
-		if ('error' in changing && 'error' in asking) {
-			const { error } = changing;
-			if (error instanceof ApiError && error.status === 422) {
-				return { state: 'failed', problem, reason: error.message, isNothing: true };
-			}
-			throw error;
-		}
-		const change = 'error' in changing ? { reason: reasonFor(changing.error) } : changing;
-		const days =
-			'error' in asking ? { reason: reasonFor(asking.error) } : { value: asking.value.days };
-		const period = { today, since, until, of };
-		return { state: 'ready', problem, ...period, change, days, main, assets, accounts };
+		return {
+			state: 'ready',
+			problem,
+			today,
+			since,
+			until,
+			of,
+			period,
+			change,
+			main,
+			assets,
+			accounts
+		};
 	});
 }
 
-function settle<T>(asked: Promise<T>): Promise<{ value: T } | { error: unknown }> {
-	return asked.then(
-		(value) => ({ value }),
-		(error: unknown) => ({ error })
-	);
-}
-
-/** The most days in "Day by day". */
-export const LISTED = 30;
-
-/** How many days the line has up to the last one: the period that's chosen, and at least a month. */
-function daysOfLine(since: string, until: string): number {
-	const month = monthsBefore(until, 1);
-	const count = daysBetween(since < month ? since : month, until) + 1;
-	return Math.min(Math.max(count, LISTED), MOST_DAYS);
+export async function loadChange(
+	{ since, until, of }: Dates & { of: string | null },
+	fetch?: Fetch
+): Promise<Part<Change>> {
+	try {
+		const query = { from: since, to: until, account: of ?? undefined };
+		return { value: await unwrap(api.GET('/api/changes', { params: { query }, fetch })) };
+	} catch (error) {
+		return { reason: reasonFor(error) };
+	}
 }
 
 /** What the books said at the end of a day, if that isn't what they say now. */
@@ -111,43 +106,42 @@ export function loadLater(day: string): Promise<Later | null> {
 /** Where the part about what changed afterwards is on the page. */
 export const AFTERWARDS = 'changed-afterwards';
 
-/** Another day than those that the picker knows. */
-export const OTHER = 'other';
+export const OTHER = 'custom';
+export const ONE_DAY = '1d';
 
-const STEPS: { id: string; ago: string; before: string; from: (until: string) => string }[] = [
-	{ id: '1d', ago: 'Yesterday', before: 'The day before', from: (day) => addDays(day, -1) },
-	{ id: '2d', ago: '2 days ago', before: '2 days before', from: (day) => addDays(day, -2) },
-	{ id: '1w', ago: 'A week ago', before: 'A week before', from: (day) => addDays(day, -7) },
-	{ id: '1m', ago: 'A month ago', before: 'A month before', from: (day) => monthsBefore(day, 1) },
-	{
-		id: '3m',
-		ago: '3 months ago',
-		before: '3 months before',
-		from: (day) => monthsBefore(day, 3)
-	},
-	{ id: '1y', ago: 'A year ago', before: 'A year before', from: (day) => monthsBefore(day, 12) }
-];
+const STEPS = [
+	{ value: ONE_DAY, label: '1 day', from: (day: string) => addDays(day, -1) },
+	{ value: '2d', label: '2 days', from: (day: string) => addDays(day, -2) },
+	{ value: '1w', label: '1 week', from: (day: string) => addDays(day, -7) },
+	{ value: '30d', label: '30 days', from: (day: string) => addDays(day, -30) },
+	{ value: '90d', label: '90 days', from: (day: string) => addDays(day, -90) },
+	{ value: '180d', label: '180 days', from: (day: string) => addDays(day, -180) },
+	{ value: '1m', label: '1 month', from: (day: string) => monthsBefore(day, 1) },
+	{ value: '3m', label: '3 months', from: (day: string) => monthsBefore(day, 3) },
+	{ value: '1y', label: '1 year', from: (day: string) => monthsBefore(day, 12) }
+] as const;
 
-export function sinceOptions(until: string, today: string): SelectOption[] {
-	const isToday = until === today;
-	return [
-		...STEPS.map(({ id, ago, before }) => ({ value: id, label: isToday ? ago : before })),
-		{ value: OTHER, label: 'Another day…' }
-	];
-}
+export type Period = (typeof STEPS)[number]['value'] | typeof OTHER;
 
-/** Which choice a day is. */
-export function stepOf(since: string, until: string): string {
-	return STEPS.find(({ from }) => from(until) === since)?.id ?? OTHER;
+export const periodOptions: SelectOption[] = [...STEPS, { value: OTHER, label: 'Custom' }];
+
+/** A URL without a named period takes fixed lengths before calendar periods. */
+export function stepOf(since: string, until: string): Period {
+	return STEPS.find(({ from }) => from(until) === since)?.value ?? OTHER;
 }
 
 export function dayOfStep(id: string, until: string): string | null {
-	return STEPS.find((step) => step.id === id)?.from(until) ?? null;
+	return STEPS.find(({ value }) => value === id)?.from(until) ?? null;
 }
 
-/** Where to start once another last day is chosen: as long before it as now, if that's a choice. */
-export function sinceFor(next: string, since: string, until: string): string {
-	return dayOfStep(stepOf(since, until), next) ?? (since < next ? since : addDays(next, -2));
+export function periodFor(since: string, until: string, period?: string | null): Period {
+	if (period === OTHER) {
+		return OTHER;
+	}
+	return (
+		STEPS.find(({ value, from }) => value === period && from(until) === since)?.value ??
+		stepOf(since, until)
+	);
 }
 
 export function ofOptions(accounts: Account[]): (SelectOption | SelectGroup)[] {
@@ -175,11 +169,6 @@ export function reasonName(
 		: placeName(account, accounts);
 }
 
-/** Whether prices did more than money, so that they come first. This is only about the order. */
-export function isMostlyPrices({ money, prices }: Change): boolean {
-	return Math.abs(Number(prices.total)) > Math.abs(Number(money.total));
-}
-
 /**
  * What to say about payees whose transactions are only partly about this account, such as a paycheck
  * of which some goes here. All the other parts are among the reasons.
@@ -195,31 +184,38 @@ export function splitWords({ split }: Change['money']): string | null {
 	);
 }
 
-/** "since Dec 24", "on Dec 24" for a single day, or "from Dec 10 to Dec 12". */
-export function periodWords(since: string, until: string, today: string): string {
-	if (until === today) {
-		return `since ${formatRecentDate(since)}`;
-	}
-	return addDays(since, 1) === until
-		? `on ${formatRecentDate(until)}`
-		: `from ${formatRecentDate(since)} to ${formatRecentDate(until)}`;
+/** The dates remain legible when the window crosses a year. */
+export function rangeWords(since: string, until: string): string {
+	return `${formatRecentDate(since)} – ${formatRecentDate(until)}`;
 }
 
-/** The answer in a few words: "Net worth: +$346.07 since Dec 24". */
-export function sayChange({
-	change,
-	of,
-	since,
-	until,
-	today,
-	main,
-	accounts
-}: ChangesData): string {
+export function periodWords(since: string, until: string): string {
+	return addDays(since, 1) === until ? `on ${formatRecentDate(until)}` : rangeWords(since, until);
+}
+
+/** The answer to announce after a new selection. */
+export function sayChange({ change, of, since, until, main, accounts }: ChangesData): string {
 	if (!('value' in change)) {
 		return '';
 	}
 	const { value } = change.value.change;
 	const name = of === null ? 'Net worth' : placeName(of, accounts);
 	const figure = value === null ? 'no price' : formatGain(value, main);
-	return `${name}: ${figure} ${periodWords(since, until, today)}`;
+	return `${name}: ${figure} ${periodWords(since, until)}`;
+}
+
+export function signOf(amount: string | null): 'gain' | 'loss' | undefined {
+	if (amount === null || !/[1-9]/.test(amount)) {
+		return undefined;
+	}
+	return amount.startsWith('-') ? 'loss' : 'gain';
+}
+
+export function formatPercent(amount: string | null): string {
+	if (amount === null) {
+		return '—';
+	}
+	const sign = signOf(amount);
+	const [whole, decimals = ''] = (sign ? amount : '0').split('.');
+	return `${sign === 'gain' ? '+' : ''}${formatQuantity(whole ?? '0')}.${decimals.padEnd(2, '0')}%`;
 }

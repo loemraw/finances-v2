@@ -1,54 +1,132 @@
 <script lang="ts">
 	import { formatGain, formatMoney, formatRecentDate, isVisible } from '$lib/format';
-	import { addDays } from '$lib/days';
-	import { reload } from '$lib/moves';
 	import { LoadProblem } from '$lib/ui';
 	import MissingPrices from '../budgets/MissingPrices.svelte';
+	import { placeName } from '../budgets/data';
 	import ChangedAfterwards from './ChangedAfterwards.svelte';
-	import DaysTable from './DaysTable.svelte';
 	import MoneyTable from './MoneyTable.svelte';
 	import PricesTable from './PricesTable.svelte';
 	import WorthLine from './WorthLine.svelte';
-	import { placeName } from '../budgets/data';
 	import {
 		AFTERWARDS,
-		isMostlyPrices,
-		LISTED,
+		loadChange,
 		periodWords,
+		signOf,
 		splitWords,
 		type Change,
 		type ChangesData,
-		type Later
+		type Dates,
+		type Later,
+		type Part,
+		type Selection
 	} from './data';
 
-	let { data }: { data: ChangesData } = $props();
+	interface Props {
+		data: ChangesData;
+		chartWindow: Dates | null;
+		onview: (dates: Dates) => void;
+		onselect: (asked: Partial<Selection>, plotted: Dates) => void;
+	}
+
+	let { data, chartWindow, onview, onselect }: Props = $props();
 
 	const id = $props.id();
 	const { today, since, until, of, main, assets, accounts } = $derived(data);
-	const change = $derived('value' in data.change ? data.change.value : null);
-	const days = $derived('value' in data.days ? data.days.value : null);
+	const view = $derived(chartWindow ?? { since, until });
+	let retried = $state.raw<{ source: ChangesData; change: Part<Change> } | null>(null);
+	const report = $derived(retried?.source === data ? retried.change : data.change);
+	const change = $derived('value' in report ? report.value : null);
 	/** What got its first price is in the change, and the table of prices says so. */
 	const unpriced = $derived.by(() => {
 		const priced = change?.prices.reasons.filter((r) => r.is_first).map((r) => r.asset) ?? [];
 		return change?.change.missing.filter((asset) => !priced.includes(asset)) ?? [];
 	});
-	const isPricesFirst = $derived(change !== null && isMostlyPrices(change));
-	const hasMoney = $derived(change !== null && isVisible(change.money.total, main));
-	const hasPrices = $derived(change !== null && isVisible(change.prices.total, main));
 	const split = $derived(change && splitWords(change.money));
 	/** What the books said about the first day back then, if that's something else. */
 	let later = $state.raw<Later | null>(null);
+	let compact = $state(false);
 	const name = $derived(of === null ? 'Net worth' : placeName(of, accounts));
-	const isDay = $derived(addDays(since, 1) === until);
 	const money = (amount: string | null) =>
 		amount === null ? 'No price' : formatMoney(amount, main);
+
+	async function retryReport() {
+		const source = data;
+		const change = await loadChange(source);
+		if (source === data) {
+			retried = { source, change };
+		}
+	}
 </script>
 
-{#snippet moneyPart(change: Change)}
-	<section class="ui-budget" aria-labelledby="{id}-money">
+{#snippet signed(amount: string, className: string)}
+	<span class={className} data-sign={signOf(amount)}>{formatGain(amount, main)}</span>
+{/snippet}
+
+{#if change}
+	<div class="ui-answer">
+		<h2 class="ui-answer__change" tabindex="-1" data-answer>
+			<strong class="ui-answer__figure">
+				{change.change.value === null ? 'No price' : formatGain(change.change.value, main)}
+			</strong>
+			<span>{periodWords(since, until)}</span>
+		</h2>
+		{#if change.change.value !== null}
+			<p class="ui-answer__sources">
+				<span>Prices {@render signed(change.prices.total, 'ui-amount')}</span>
+				<span>Money {@render signed(change.money.total, 'ui-amount')}</span>
+			</p>
+		{/if}
+		<div class="ui-answer__books">
+			<p class="ui-answer__ends">
+				<span
+					><span class="ui-amount">{money(change.start.value)}</span> on {formatRecentDate(
+						since
+					)}</span
+				>
+				<span aria-hidden="true">→</span>
+				<span
+					><span class="ui-amount">{money(change.end.value)}</span> on {formatRecentDate(
+						until
+					)}</span
+				>
+			</p>
+			{#if of === null && later}
+				<p>
+					<a href="#{AFTERWARDS}"
+						>The books said {formatMoney(later.said, main)} for {formatRecentDate(since)} at the time</a
+					>
+				</p>
+			{/if}
+		</div>
+		{#if unpriced.length > 0}
+			<p class="ui-answer__note"><MissingPrices missing={unpriced} {assets} /></p>
+		{/if}
+	</div>
+{:else if 'reason' in report}
+	<div class="ui-answer">
+		<LoadProblem
+			reason={report.reason}
+			onretry={retryReport}
+			findLoaded={() => document.querySelector<HTMLElement>('[data-answer]')}
+		/>
+	</div>
+{/if}
+
+<WorthLine {name} {main} {since} {until} {of} {today} {view} {onview} {onselect} />
+
+{#if change}
+	<PricesTable
+		reasons={change.prices.reasons}
+		total={change.prices.total}
+		{main}
+		{assets}
+		bind:compact
+	/>
+
+	<section class="ui-budget ui-changes-section" aria-labelledby="{id}-money">
 		<div class="ui-total">
 			<h3 id="{id}-money" class="ui-section__title">Money</h3>
-			<strong class="ui-total__figure">{formatGain(change.money.total, main)}</strong>
+			{@render signed(change.money.total, 'ui-total__figure')}
 		</div>
 		{#if split}
 			<p>{split}</p>
@@ -63,81 +141,9 @@
 			</p>
 		{/if}
 	</section>
-{/snippet}
-
-{#snippet pricesPart(change: Change)}
-	<section class="ui-budget" aria-labelledby="{id}-prices">
-		<div class="ui-total">
-			<h3 id="{id}-prices" class="ui-section__title">Prices</h3>
-			<strong class="ui-total__figure">{formatGain(change.prices.total, main)}</strong>
-		</div>
-		{#if change.prices.reasons.length > 0}
-			<PricesTable reasons={change.prices.reasons} {main} {assets} />
-		{:else}
-			<p>Prices changed nothing.</p>
-		{/if}
-	</section>
-{/snippet}
-
-{#if change}
-	<div class="ui-answer">
-		<h2 class="ui-answer__change" tabindex="-1" data-answer>
-			{#if change.change.value === null}
-				No price
-			{:else}
-				<strong class="ui-answer__figure">{formatGain(change.change.value, main)}</strong>
-			{/if}
-			{periodWords(since, until, today)}
-		</h2>
-		{#if change.change.value !== null && (hasMoney || hasPrices)}
-			<p>
-				{#if isPricesFirst}
-					Prices <span class="ui-amount">{formatGain(change.prices.total, main)}</span>, money
-					<span class="ui-amount">{formatGain(change.money.total, main)}</span>
-				{:else}
-					Money <span class="ui-amount">{formatGain(change.money.total, main)}</span>, prices
-					<span class="ui-amount">{formatGain(change.prices.total, main)}</span>
-				{/if}
-			</p>
-		{/if}
-		<div class="ui-answer__books">
-			<p>
-				<span class="ui-amount">{money(change.start.value)}</span>
-				{until === today ? 'then' : isDay ? 'the day before' : `on ${formatRecentDate(since)}`},
-				<span class="ui-amount">{money(change.end.value)}</span>
-				{until === today ? 'now' : isDay ? 'at the end of it' : `on ${formatRecentDate(until)}`}
-			</p>
-			{#if of === null && later}
-				<p>
-					<a href="#{AFTERWARDS}"
-						>The books said {formatMoney(later.said, main)} for {formatRecentDate(since)} at the time</a
-					>
-				</p>
-			{/if}
-		</div>
-		{#if unpriced.length > 0}
-			<p class="ui-answer__note"><MissingPrices missing={unpriced} {assets} /></p>
-		{/if}
-	</div>
-{:else if 'reason' in data.change}
-	<div class="ui-answer"><LoadProblem reason={data.change.reason} onretry={reload} /></div>
-{/if}
-
-{#if days}
-	<WorthLine {name} {days} {main} {since} {until} {of} />
-{/if}
-
-{#if change}
-	{#if isPricesFirst}
-		{@render pricesPart(change)}
-		{@render moneyPart(change)}
-	{:else}
-		{@render moneyPart(change)}
-		{@render pricesPart(change)}
-	{/if}
 
 	{#if change.not_explained !== null && isVisible(change.not_explained, main)}
-		<section class="ui-budget" aria-labelledby="{id}-rest">
+		<section class="ui-budget ui-changes-section" aria-labelledby="{id}-rest">
 			<div class="ui-total">
 				<h3 id="{id}-rest" class="ui-section__title">Not explained</h3>
 				<strong class="ui-total__figure">{formatGain(change.not_explained, main)}</strong>
@@ -152,12 +158,3 @@
 		<ChangedAfterwards day={since} {main} {accounts} bind:later />
 	{/key}
 {/if}
-
-<section class="ui-budget" aria-labelledby="{id}-days">
-	<h3 id="{id}-days" class="ui-section__title">Day by day</h3>
-	{#if days}
-		<DaysTable days={days.slice(0, LISTED)} {since} {until} {of} {main} {assets} {accounts} />
-	{:else if 'reason' in data.days}
-		<LoadProblem reason={data.days.reason} onretry={reload} />
-	{/if}
-</section>

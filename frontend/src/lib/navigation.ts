@@ -37,6 +37,7 @@ export function changesAddress(asked: {
 	since?: string | null;
 	until?: string | null;
 	of?: string | null;
+	period?: string | null;
 }): string {
 	const params = Object.entries(asked).filter((entry): entry is [string, string] => !!entry[1]);
 	return params.length > 0 ? `/changes?${new URLSearchParams(params)}` : '/changes';

@@ -7,7 +7,8 @@ export const load: PageLoad = ({ url, fetch }) => {
 		{
 			since: searchParams.get('since'),
 			until: searchParams.get('until'),
-			of: searchParams.get('of')
+			of: searchParams.get('of'),
+			period: searchParams.get('period')
 		},
 		fetch
 	);

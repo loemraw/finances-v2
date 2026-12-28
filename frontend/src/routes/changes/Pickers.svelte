@@ -1,43 +1,34 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { addDays } from '$lib/days';
 	import { formatRecentDate } from '$lib/format';
 	import { DayField, SelectField } from '$lib/ui';
 	import type { Account } from '../accounts/data';
-	import { dayOfStep, ofOptions, OTHER, sinceFor, sinceOptions, stepOf } from './data';
+	import { dayOfStep, ofOptions, OTHER, periodOptions, type Period, type Selection } from './data';
 
-	interface Props {
+	interface Props extends Selection {
 		today: string;
-		since: string;
-		until: string;
-		of: string | null;
 		accounts: Account[];
-		onask: (asked: { since?: string; until?: string; of?: string | null }) => void;
+		onask: (asked: Partial<Selection>) => void;
 	}
 
-	let { today, since, until, of, accounts, onask }: Props = $props();
+	let { today, since, until, of, period, accounts, onask }: Props = $props();
 
-	/** Someone wants another day than the list has, and hasn't chosen it yet. */
-	let isOther = $state(false);
 	let sinceError = $state<string | undefined>();
 	let untilError = $state<string | undefined>();
 	let element: HTMLElement | undefined = $state();
 
-	const step = $derived(isOther ? OTHER : stepOf(since, until));
-
 	$effect(() => {
 		void since;
 		void until;
-		isOther = false;
 		sinceError = untilError = undefined;
 	});
 
-	async function chooseStep(id: string) {
+	async function choosePeriod(id: string) {
+		sinceError = untilError = undefined;
 		const day = dayOfStep(id, until);
-		sinceError = undefined;
-		isOther = day === null;
-		if (day !== null) {
-			onask({ since: day });
-		} else {
+		onask({ period: id as Period, ...(day === null ? {} : { since: day }) });
+		if (id === OTHER) {
 			await tick();
 			element?.querySelector<HTMLElement>('.ui-period__since input')?.focus();
 		}
@@ -51,36 +42,49 @@
 	}
 
 	function chooseUntil(day: string) {
-		untilError = day <= today ? undefined : "Choose a day that isn't after today";
+		untilError =
+			day > today
+				? "Choose a day that isn't after today"
+				: period === OTHER && day <= since
+					? `Choose a day after ${formatRecentDate(since)}`
+					: undefined;
 		if (!untilError) {
-			onask({ until: day, since: sinceFor(day, since, until) });
+			onask({ until: day, since: dayOfStep(period, day) ?? since });
 		}
 	}
 </script>
 
-<div class="ui-period" bind:this={element} data-stay>
+<div class="ui-period ui-period--changes" bind:this={element} data-stay>
 	<SelectField
-		label="Of"
-		class="ui-period__of"
+		label="View"
+		class="ui-period__view"
 		options={ofOptions(accounts)}
 		value={of ?? ''}
 		onchoose={(id) => onask({ of: id || null })}
 	/>
 	<SelectField
-		label="Since"
-		options={sinceOptions(until, today)}
-		value={step}
-		onchoose={(id) => void chooseStep(id)}
+		label="Period"
+		class="ui-period__preset"
+		options={periodOptions}
+		value={period}
+		onchoose={(id) => void choosePeriod(id)}
 	/>
-	{#if step === OTHER}
+	{#if period === OTHER}
 		<DayField
-			label="Since the end of"
+			label="From"
 			class="ui-period__since"
 			value={since}
-			max={until}
+			max={addDays(until, -1)}
 			error={sinceError}
 			onchoose={chooseSince}
 		/>
 	{/if}
-	<DayField label="Until" value={until} max={today} error={untilError} onchoose={chooseUntil} />
+	<DayField
+		label={period === OTHER ? 'To' : 'Ending'}
+		class={period === OTHER ? 'ui-period__until' : 'ui-period__ending'}
+		value={until}
+		max={today}
+		error={untilError}
+		onchoose={chooseUntil}
+	/>
 </div>
