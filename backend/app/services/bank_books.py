@@ -715,7 +715,6 @@ class _Work:
         everyday = [(link, at) for link, at in opening if link.account.is_everyday]
         if not everyday:
             return
-        self._draft.declare_account(OPENING)
         today = date.today()
         [said] = self._draft.outputs(quantities_command(self._assets.values(), today))
         has = read_quantities(said)
@@ -724,13 +723,15 @@ class _Work:
             day = link.progress.since - timedelta(days=1)
             # What hledger says has many zeros at its end.
             amount = Decimal(plain(holds - has.get(link.id, {}).get(asset, Decimal(0))))
-            entry_id = self._draft.add(
-                f"{day} Opening balance\n"
-                f"    {link.id}    {self._draft.amount(amount, asset)}\n"
-                f"    {OPENING}"
-            )
-            self.counts.balances.add(link.id)
-            self._sample(entry_id, link, day, amount, asset)
+            if amount:
+                self._draft.declare_account(OPENING)
+                entry_id = self._draft.add(
+                    f"{day} Opening balance\n"
+                    f"    {link.id}    {self._draft.amount(amount, asset)}\n"
+                    f"    {OPENING}"
+                )
+                self.counts.balances.add(link.id)
+                self._sample(entry_id, link, day, amount, asset)
             self._questions.append(_ends_at(link.id, holds, asset, today))
 
     def record_holdings(self, kept: Sequence[tuple[Link, BankAccount]], opening: Set[str]) -> None:
