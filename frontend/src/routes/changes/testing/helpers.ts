@@ -1,6 +1,6 @@
 /** The two days most tests start from, and how to find and do things on "What changed". */
 
-import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, screen, within } from '@testing-library/svelte';
 import { expect } from 'vitest';
 import {
 	backend,
@@ -21,14 +21,18 @@ import { worth, type Change, type PriceReason, type Reason } from './fake-change
 export const CHECKING = 'Assets:Ally Bank:Checking';
 export const VANGUARD = 'Assets:Vanguard:Brokerage';
 export const TODAY = '2026-12-24';
-/** The end of this day is where the page starts to look. */
+/** The start of the explicit two-day fixture. */
 export const TWO_DAYS_AGO = '2026-12-22';
 
 /** Where the navigation leads for each page. */
 const addresses = new Map<string, string>();
 
 /** Opens a page by its name in the navigation, and waits for all that it asks for. */
-export async function openSection(name: string, withLayout = false): Promise<void> {
+export async function openSection(
+	name: string,
+	withLayout = false,
+	search?: URLSearchParams
+): Promise<void> {
 	if (!addresses.has(name)) {
 		await open('/accounts', true);
 		const navigation = screen.getByRole('navigation', { name: 'Primary' });
@@ -37,11 +41,18 @@ export async function openSection(name: string, withLayout = false): Promise<voi
 		close();
 		backend.reads.length = 0;
 	}
-	await open(addresses.get(name)!, withLayout);
+	const path = addresses.get(name)!;
+	await open(search ? `${path}?${search}` : path, withLayout);
 	await settle();
 }
 
 export const openChanges = (withLayout = false) => openSection('What changed', withLayout);
+export const openTwoDays = (withLayout = false) =>
+	openSection(
+		'What changed',
+		withLayout,
+		new URLSearchParams({ since: TWO_DAYS_AGO, until: TODAY })
+	);
 
 /** A reason with what a test doesn't care about filled in. */
 export function because(
@@ -55,7 +66,13 @@ export function because(
 }
 
 export function priced(asset: string, effect: string, more: Partial<PriceReason> = {}) {
-	const usual = { quantity: '142', from_price: '310.2', to_price: '317.43', is_first: false };
+	const usual = {
+		quantity: '142',
+		from_price: '310.2',
+		to_price: '317.43',
+		price_change_percent: '2.33',
+		is_first: false
+	};
 	return { asset, effect, ...usual, ...more };
 }
 
@@ -95,7 +112,12 @@ export function addTwoDays(): void {
 			total: '1202.58',
 			reasons: [
 				priced('VTI', '1026.66'),
-				priced('BTC', '175.92', { quantity: '0.0021', from_price: null, is_first: true })
+				priced('BTC', '175.92', {
+					quantity: '0.0021',
+					from_price: null,
+					price_change_percent: null,
+					is_first: true
+				})
 			]
 		}
 	});
@@ -134,7 +156,7 @@ export function expectSaidOnce(heard: string[], figure: string): void {
 	expect(saying[0]!.length, `"${saying[0]}" is short`).toBeLessThanOrEqual(120);
 }
 
-export type TableName = 'Money' | 'Prices' | 'Day by day';
+export type TableName = 'Money' | 'Prices';
 export const table = (name: TableName) => screen.getByRole('table', { name });
 export const hasTable = (name: TableName) => screen.queryByRole('table', { name }) !== null;
 
@@ -145,8 +167,8 @@ export function said(): string {
 	return textOf(copy);
 }
 
-export const sinceField = () => field('Since') as unknown as HTMLSelectElement;
-export const ofField = () => field('Of') as unknown as HTMLSelectElement;
+export const periodField = () => field('Period') as unknown as HTMLSelectElement;
+export const viewField = () => field('View') as unknown as HTMLSelectElement;
 
 /** Something with a name that isn't a table, such as a drawing, whatever kind of thing it is. */
 export function drawing(name: string | RegExp): HTMLElement {
@@ -175,8 +197,8 @@ export const askedChange = () => asked('/api/changes');
 
 // Doing things
 
-export async function chooseSince(name: string): Promise<void> {
-	await choose(sinceField(), name);
+export async function choosePeriod(name: string): Promise<void> {
+	await choose(periodField(), name);
 	await settle();
 }
 
@@ -188,13 +210,7 @@ export async function pickDay(input: HTMLInputElement, day: string): Promise<voi
 	await settle();
 }
 
-/** The field for "Another day…", the only one with a day besides "Until". */
-export async function otherDay(): Promise<HTMLInputElement> {
-	await chooseSince('Another day…');
-	return waitFor(() => {
-		const fields = [...document.querySelectorAll<HTMLInputElement>('input[type="date"]')];
-		const others = fields.filter((one) => one !== field('Until'));
-		expect(others).toHaveLength(1);
-		return others[0]!;
-	});
+export async function customFrom(): Promise<HTMLInputElement> {
+	await choosePeriod('Custom');
+	return field('From');
 }

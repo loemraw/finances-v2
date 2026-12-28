@@ -7,8 +7,10 @@ import shutil
 from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
 from app.books import Books
 from app.schemas import LargestOut
+from app.services import changes
 from app.services.changes import read_changes, read_days
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -73,3 +75,41 @@ def test_only_a_transaction_that_went_both_ways_is_split(tmp_path: Path) -> None
     assert split(RETIREMENT) == ["Payroll"]
     assert split("Assets:Checking") == ["Payroll"]
     assert split(None) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "percent"),
+    [
+        ("300", "305", "1.67"),
+        ("3", "2", "-33.33"),
+        ("100", "100.005", "0.01"),
+        ("100", "99.995", "-0.01"),
+        ("100", "99.996", "0.00"),
+        ("100", "100.0049999999999999999999999999999999999999", "0.00"),
+        (
+            "0.0000000000000000000000000000000000000001",
+            "0.000000000000000000000000000000000000000100005",
+            "0.01",
+        ),
+        ("100", "100.00", "0.00"),
+        ("100", "0", "-100.00"),
+        ("0.000", "100", None),
+        (None, "100", None),
+        ("100", None, None),
+        (None, None, None),
+    ],
+)
+def test_price_change_percent(
+    before: str | None, after: str | None, percent: str | None
+) -> None:
+    assert changes.price_change_percent(before, after) == percent
+
+
+def test_price_change_percent_is_in_the_change_report(tmp_path: Path) -> None:
+    books = payday(tmp_path)
+
+    report = read_changes(books, YESTERDAY, TODAY, RETIREMENT).model_dump(mode="json")
+    [price] = report["prices"]["reasons"]
+    assert price["asset"] == "VTI"
+    assert price["price_change_percent"] == "-12.00"
+    assert price["effect"] == "-1200"

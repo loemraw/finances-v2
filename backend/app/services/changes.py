@@ -11,7 +11,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal, localcontext
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from itertools import pairwise
 
 from ..books import (
@@ -64,11 +64,30 @@ from .search import account_inside
 
 # Enough to multiply and add up the largest amounts without rounding.
 _DIGITS = 100
+_PERCENT_PLACES = Decimal("0.01")
 _MOST_PAYEES = 3
 _ONE_DAY = timedelta(days=1)
 _KINDS = {"income": ReasonKind.INCOME, "expenses": ReasonKind.SPENDING}
 
 type _Amounts = dict[str, Decimal]  # by asset, without a 0
+
+
+def price_change_percent(before: str | None, after: str | None) -> str | None:
+    """Return the unit-price movement in percentage points, to two places.
+
+    A percentage cannot be worked out without both prices or from a zero starting price.
+    Keeping the calculation in Decimal avoids losing small price movements to float rounding.
+    """
+    if before is None or after is None:
+        return None
+    start = Decimal(before)
+    end = Decimal(after)
+    if not start:
+        return None
+    with localcontext() as context:
+        context.prec = _DIGITS
+        result = ((end - start) / start * 100).quantize(_PERCENT_PLACES, rounding=ROUND_HALF_UP)
+    return "0.00" if result.is_zero() else format(result, ".2f")
 
 
 def read_changes(books: Books, since: date, until: date, account: str | None) -> ChangesOut:
@@ -536,6 +555,7 @@ class _Changes:
             quantity=plain(change.end.quantities[asset]),
             from_price=before,
             to_price=after,
+            price_change_percent=price_change_percent(before, after),
             is_first=before is None and after is not None,
         )
 

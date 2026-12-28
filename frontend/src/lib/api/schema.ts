@@ -1328,6 +1328,8 @@ export interface components {
             from_price: string | null;
             /** Is First */
             is_first: boolean;
+            /** Price Change Percent */
+            price_change_percent: string | null;
             /** Quantity */
             quantity: string;
             /** To Price */

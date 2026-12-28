@@ -2319,7 +2319,20 @@
 		margin-bottom: var(--space-5);
 	}
 
-	.ui-period__of {
+	.ui-period--changes {
+		gap: 0.5625rem;
+		margin-bottom: var(--space-3);
+	}
+
+	.ui-period--changes > .ui-field {
+		min-width: 0;
+	}
+
+	.ui-period--changes .ui-field__control {
+		min-width: 0;
+	}
+
+	.ui-period__ending {
 		grid-column: 1 / -1;
 	}
 
@@ -2335,10 +2348,14 @@
 
 	/* What the page answers, before any of the details. */
 	.ui-answer {
-		margin-bottom: var(--space-4);
+		margin-bottom: var(--space-3);
 	}
 
 	.ui-answer__change {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: var(--space-1) var(--space-3);
 		font-size: var(--text-lg);
 		font-weight: var(--font-weight-regular);
 		line-height: var(--leading-tight);
@@ -2352,10 +2369,29 @@
 		white-space: nowrap;
 	}
 
-	.ui-answer__books {
+	.ui-answer__sources,
+	.ui-answer__ends {
 		display: flex;
 		flex-wrap: wrap;
-		column-gap: var(--space-4);
+		gap: 0 var(--space-3);
+		margin-top: var(--space-1);
+	}
+
+	.ui-answer__books {
+		color: var(--color-ink-muted);
+		font-size: var(--text-sm);
+	}
+
+	.ui-answer__ends {
+		column-gap: var(--space-2);
+	}
+
+	[data-sign='gain'] {
+		color: var(--color-positive);
+	}
+
+	[data-sign='loss'] {
+		color: var(--color-danger);
 	}
 
 	.ui-answer__books a {
@@ -2454,6 +2490,331 @@
 		margin-top: var(--space-2);
 		font-size: var(--text-sm);
 		color: var(--table-aside-ink);
+	}
+
+	.ui-worth-line {
+		display: grid;
+		gap: var(--space-2);
+		min-width: 0;
+	}
+
+	.ui-worth-line__header,
+	.ui-worth-line__tools {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-1) 0.375rem;
+	}
+
+	.ui-worth-line__header {
+		justify-content: space-between;
+		font-size: var(--text-sm);
+		overflow-wrap: anywhere;
+	}
+
+	.ui-worth-line__tools .ui-button {
+		gap: var(--space-1);
+		padding: var(--space-1) 0.625rem;
+	}
+
+	.ui-worth-line__drawing {
+		user-select: none;
+		touch-action: pan-y;
+		cursor: crosshair;
+	}
+
+	.ui-worth-line__keyboard:focus-visible + .ui-worth-line__drawing {
+		outline: var(--border-strong) solid var(--color-focus-bg);
+		outline-offset: calc(-1 * var(--border-strong));
+	}
+
+	.ui-worth-line__drawing .ui-line__path {
+		stroke-linecap: round;
+	}
+
+	.ui-worth-line__band {
+		fill: var(--color-accent);
+		opacity: 0.09;
+	}
+
+	.ui-worth-line__band[data-preview] {
+		opacity: 0.2;
+	}
+
+	.ui-worth-line__point {
+		fill: var(--color-accent);
+		stroke: var(--color-surface);
+		stroke-width: 1.6;
+	}
+
+	.ui-worth-line__point[data-context] {
+		fill: var(--color-ink-muted);
+	}
+
+	.ui-worth-line__guide {
+		stroke: var(--color-accent);
+		stroke-dasharray: 4 3;
+	}
+
+	.ui-worth-line__tip {
+		fill: var(--color-ink);
+	}
+
+	.ui-worth-line__tip-text {
+		fill: var(--color-bg);
+		font-size: var(--text-xs);
+		font-weight: var(--font-weight-semibold);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.ui-worth-line__strip {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: var(--space-1) var(--space-2);
+		min-height: 2.125rem;
+		padding: 0.375rem var(--space-3);
+		background-color: var(--color-surface-subtle);
+		border-top: var(--border-thin) solid var(--table-border-color);
+		font-size: var(--text-sm);
+	}
+
+	.ui-worth-line__strip .ui-amount {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+	}
+
+	@media (pointer: coarse) {
+		.ui-worth-line__day-link {
+			display: none;
+		}
+
+		.ui-worth-line__strip a {
+			display: inline-flex;
+			align-items: center;
+			min-width: var(--layout-touch-min);
+			min-height: var(--layout-touch-min);
+		}
+	}
+
+	.ui-worth-line__hint,
+	.ui-worth-line__quiet {
+		color: var(--color-ink-muted);
+		font-size: var(--text-sm);
+	}
+
+	.ui-changes-section {
+		gap: var(--space-2);
+		margin-top: 1.375rem;
+	}
+
+	.ui-changes-section .ui-total__figure {
+		font-weight: var(--font-weight-bold);
+	}
+
+	.ui-prices__heading,
+	.ui-prices__layouts {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+	}
+
+	.ui-prices__layouts {
+		gap: 0;
+	}
+
+	.ui-prices__layouts .ui-button {
+		padding: var(--space-1) var(--space-2);
+		font-size: var(--text-xs);
+	}
+
+	.ui-prices__layouts .ui-button + .ui-button {
+		margin-inline-start: calc(-1 * var(--border-thin));
+	}
+
+	.ui-prices__layouts .ui-button[aria-pressed='true']:not(:focus-visible) {
+		background-color: var(--color-ink);
+		color: var(--color-bg);
+	}
+
+	.ui-prices__layouts .ui-button:focus-visible {
+		position: relative;
+		z-index: 1;
+	}
+
+	.ui-table--prices th[scope='row'],
+	.ui-table--prices .ui-prices__effect {
+		font-weight: var(--font-weight-semibold);
+	}
+
+	.ui-prices__ticker,
+	.ui-prices__note {
+		color: var(--table-aside-ink);
+		font-size: var(--text-xs);
+		font-weight: var(--font-weight-regular);
+	}
+
+	.ui-prices__ticker {
+		margin-inline-start: var(--space-2);
+	}
+
+	.ui-prices__note {
+		display: block;
+		font-family: var(--font-sans);
+	}
+
+	@media (min-width: 768px) {
+		.ui-period.ui-period--changes {
+			gap: 0.875rem;
+			margin-bottom: var(--space-4);
+		}
+
+		.ui-period.ui-period--changes > .ui-period__view {
+			flex-basis: 11.5rem;
+		}
+
+		.ui-period.ui-period--changes > .ui-period__preset {
+			flex-basis: 8.5rem;
+		}
+
+		.ui-period.ui-period--changes > :is(.ui-period__since, .ui-period__until, .ui-period__ending) {
+			flex-basis: 9rem;
+		}
+
+		.ui-worth-line__tools .ui-button {
+			min-height: 2rem;
+		}
+
+		.ui-prices__layouts .ui-button {
+			min-height: 1.8125rem;
+		}
+
+		.ui-table--prices {
+			table-layout: auto;
+		}
+
+		.ui-table--prices thead {
+			background-color: var(--table-group-bg);
+		}
+	}
+
+	@media (max-width: 767.98px) {
+		.ui-changes-header {
+			margin-bottom: var(--space-3);
+		}
+
+		.ui-answer__change {
+			font-size: var(--text-base);
+		}
+
+		.ui-answer__figure {
+			font-size: 1.4375rem;
+		}
+
+		.ui-answer__sources {
+			font-size: var(--text-sm);
+		}
+
+		.ui-worth-line__header {
+			flex-direction: column;
+			align-items: flex-start;
+		}
+
+		.ui-worth-line__tools .ui-button {
+			min-width: var(--layout-touch-min);
+		}
+
+		.ui-worth-line__tools .ui-button span,
+		.ui-worth-line__separator {
+			display: none;
+		}
+
+		.ui-worth-line__strip {
+			min-height: 3.25rem;
+			padding-inline: var(--space-2);
+		}
+
+		.ui-worth-line__hint {
+			font-size: var(--text-xs);
+		}
+
+		.ui-changes-section .ui-total {
+			padding-inline-end: var(--space-2);
+		}
+
+		.ui-changes-section :is(.ui-total__figure, .ui-section__title) {
+			font-size: var(--text-base);
+		}
+
+		.ui-prices__heading {
+			gap: var(--space-1);
+		}
+
+		.ui-prices__layouts .ui-button {
+			padding-inline: 0.375rem;
+		}
+
+		.ui-table--prices thead {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
+
+		.ui-table--prices tbody tr {
+			display: flex;
+			flex-wrap: wrap;
+			justify-content: space-between;
+			gap: var(--space-1) var(--space-2);
+			padding: 0.625rem;
+			font-size: var(--text-sm);
+		}
+
+		.ui-table--prices tbody tr::after {
+			content: '';
+			width: 100%;
+			order: 0;
+		}
+
+		.ui-table--prices [data-fold='main'] {
+			order: -2;
+			max-width: 60%;
+		}
+
+		.ui-table--prices .ui-prices__effect {
+			order: -1;
+			text-align: end;
+		}
+
+		.ui-table--prices [data-label] {
+			order: 1;
+			font-size: var(--text-xs);
+		}
+
+		.ui-table--prices [data-label]::before,
+		.ui-table--prices .ui-prices__effect::before {
+			display: block;
+			color: var(--color-ink-muted);
+			font-family: var(--font-sans);
+			font-size: var(--text-xs);
+			font-weight: var(--font-weight-regular);
+		}
+
+		.ui-table--prices [data-label]::before {
+			content: attr(data-label);
+		}
+
+		.ui-table--prices .ui-prices__effect::before {
+			content: 'Effect';
+		}
+
+		.ui-prices__ticker {
+			display: block;
+			margin-inline-start: 0;
+		}
 	}
 
 	.ui-spending {

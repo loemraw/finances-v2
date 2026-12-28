@@ -6,7 +6,7 @@
 	import { changesAddress } from '$lib/navigation';
 	import { LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import Answer from './Answer.svelte';
-	import { sayChange } from './data';
+	import { sayChange, stepOf, type Dates, type Selection } from './data';
 	import Pickers from './Pickers.svelte';
 	import type { PageProps } from './$types';
 
@@ -18,22 +18,33 @@
 	export const snapshot = backToLink(findAnswer);
 
 	/** What was chosen, until it's answered. Another choice in the meantime adds to it. */
-	let chosen = $state.raw<{ since: string; until: string; of: string | null } | null>(null);
-	/** The new figure after something was chosen, for screen readers. */
+	let chosen = $state.raw<Selection | null>(null);
+	/** Chart browsing belongs to the open page. */
+	let chartWindow = $state.raw<Dates | null>(null);
 	let said = $state('');
 
-	/** Go to what was chosen, without moving anything that's in view. */
-	function ask(asked: { since?: string; until?: string; of?: string | null }) {
-		if (data.state === 'ready') {
-			const { today, since, until, of } = { ...data, ...chosen, ...asked };
-			chosen = { since, until, of };
-			// Without a last day, a link that someone keeps goes on until the day it's opened.
-			const address = changesAddress({ since, until: until === today ? null : until, of });
-			void goto(address, { keepFocus: true, noScroll: true });
+	function ask(asked: Partial<Selection>, plotted?: Dates) {
+		if (data.state !== 'ready') {
+			return;
 		}
+		const previous = chosen ?? data;
+		const { since, until, of, period } = { ...previous, ...asked };
+		if (plotted) {
+			chartWindow = plotted;
+		} else if (since !== previous.since || until !== previous.until || period !== previous.period) {
+			chartWindow = null;
+		}
+		chosen = { since, until, of, period };
+		const address = changesAddress({
+			since,
+			until: plotted || until !== data.today ? until : null,
+			of,
+			period: period === stepOf(since, until) ? null : period
+		});
+		void goto(address, { keepFocus: true, noScroll: true });
 	}
 
-	/** Whoever followed a link gets to the answer. In a picker, they stay there. */
+	/** Whoever followed a link gets to the answer. In a picker or chart they stay there. */
 	async function arrive() {
 		await tick();
 		if (!document.activeElement?.closest('[data-stay]')) {
@@ -42,23 +53,24 @@
 	}
 
 	function findAnswer(): HTMLElement | null {
-		return (
-			document.querySelector<HTMLElement>('[data-answer], [data-retry]') ??
-			document.querySelector('h1')
-		);
+		return document.querySelector('[data-answer], [data-retry]') ?? document.querySelector('h1');
 	}
 
 	$effect(() => {
 		if (data !== shown) {
 			shown = data;
-			said = untrack(() => chosen) && data.state === 'ready' ? sayChange(data) : '';
+			const wasChosen = untrack(() => chosen);
+			if (!wasChosen) {
+				chartWindow = null;
+			}
+			said = wasChosen && data.state === 'ready' ? sayChange(data) : '';
 			chosen = null;
 			void arrive();
 		}
 	});
 </script>
 
-<PageHeader title="What changed" />
+<PageHeader title="What changed" class="ui-changes-header" />
 
 <BooksProblem problem={data.problem} />
 
@@ -67,7 +79,7 @@
 		<Notice tone="error">
 			<div class="ui-stack ui-stack--sm">
 				<Reason reason={data.reason} />
-				<div><LinkButton href="/changes">The last two days</LinkButton></div>
+				<div><LinkButton href="/changes">The last 30 days</LinkButton></div>
 			</div>
 		</Notice>
 	{:else if data.reason !== data.problem}
@@ -80,7 +92,7 @@
 	</div>
 {:else}
 	<Pickers {...data} {...chosen} onask={ask} />
-	<Answer {data} />
+	<Answer {data} {chartWindow} onview={(dates) => (chartWindow = dates)} onselect={ask} />
 {/if}
 
 <p class="ui-announced" role="status">{said}</p>

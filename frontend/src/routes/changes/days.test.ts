@@ -5,265 +5,340 @@ import {
 	backend,
 	changes,
 	choose,
-	countAmount,
 	expectAmount,
 	field,
+	findAlert,
 	follow,
-	open,
-	rowOf,
+	goBack,
+	hrefOf,
+	press,
 	settle,
 	textOf,
 	transactions
 } from '../accounts/testing/harness';
 import { outsideBooks } from '../transactions/testing/fake-transactions';
+import { listed } from '../transactions/testing/helpers';
 import { dayAfter, MOST_DAYS, worth, type Later, type Since } from './testing/fake-changes';
 import {
 	addTwoDays,
 	asked,
 	askedChange,
 	CHECKING,
-	chooseSince,
+	choosePeriod,
+	customFrom,
 	drawing,
 	expectDrawable,
 	from,
-	hasTable,
-	ofField,
 	openChanges,
-	otherDay,
+	openTwoDays,
+	periodField,
 	pickDay,
 	said,
 	table,
 	TODAY,
-	TWO_DAYS_AGO
+	TWO_DAYS_AGO,
+	viewField
 } from './testing/helpers';
-import { listed } from '../transactions/testing/helpers';
 
-const LINE = 'Net worth from Nov 24 to Dec 24';
+const MONTH_START = '2026-11-24';
+const MONTH = /Net worth.*Nov 24.*Dec 24/;
+const chart = (name: RegExp = MONTH) => drawing(name);
+
+function dayLink(date: string, graph = chart()): HTMLElement {
+	return within(graph).getByRole('link', { name: new RegExp(`^${date}\\b`) });
+}
 
 /** A month whose first, last, highest and lowest day all differ. */
 function addMonth(): void {
 	addTwoDays();
-	changes.on('2026-11-24', { end: worth('310200.5') });
+	changes.between(MONTH_START, TODAY, from('310200.50', '15785.69', '325986.19'));
+	changes.on(MONTH_START, { end: worth('310200.50') });
 	for (let day = 1; day < 30; day++) {
-		changes.on(dayAfter('2026-11-24', day), { end: worth(String(320000 + day)) });
+		changes.on(dayAfter(MONTH_START, day), { end: worth(String(320000 + day)) });
 	}
 	changes.on('2026-12-05', { end: worth('298765.43') });
-	changes.on('2026-12-15', {
-		...{ end: worth('341000.25'), change: '1250.4', money: '1500', prices: '-249.6' },
-		largest: { kind: 'income', name: 'Income:Salary', effect: '1500' }
-	});
-	changes.on('2026-12-16', {
-		...{ end: worth('340000'), change: '-1000.25', money: '-1000.75', prices: '0.5' },
-		largest: { kind: 'spending', name: 'Expenses:Food:Groceries', effect: '-96.4' }
-	});
+	changes.on('2026-12-15', { end: worth('341000.25') });
+	changes.on('2026-12-16', { end: worth('340000') });
 	changes.on(TODAY, { end: worth('325986.19') });
 }
 
 describe('the net worth over time', () => {
-	it('is a line over at least a month, with its most important values in words', async () => {
+	it('fits the default report and describes its endpoints and extrema', async () => {
 		addMonth();
 		await openChanges();
 
-		const line = drawing(LINE);
+		expect(screen.getByRole('heading', { level: 1, name: 'What changed' })).toBeVisible();
+		expect(askedChange()).toEqual({ from: MONTH_START, to: TODAY });
+		expect(viewField()).toHaveDisplayValue('Net worth');
+		expect(periodField()).toHaveDisplayValue('30 days');
+		expect(field('Ending')).toHaveValue(TODAY);
+		expectAmount(said(), '+$15,785.69');
+
 		for (const amount of ['$310,200.50', '$325,986.19', '$341,000.25', '$298,765.43']) {
-			expect(line).toHaveAccessibleDescription(expect.stringContaining(amount));
+			expect(chart()).toHaveAccessibleDescription(expect.stringContaining(amount));
 		}
 		expectDrawable();
 	});
 
+	it('has one chart without a Day by day table', async () => {
+		addMonth();
+		await openChanges();
+
+		expect(chart()).toBeVisible();
+		expect(screen.queryByRole('table', { name: 'Day by day' })).toBeNull();
+	});
+
 	it.each([
-		['Yesterday', LINE],
-		['A week ago', LINE],
-		['3 months ago', 'Net worth from Sep 24 to Dec 24'],
-		['A year ago', 'Net worth from Dec 24, 2025 to Dec 24']
-	])('goes over the period that was chosen, but at least a month: %s', async (since, name) => {
+		['1 day', /Net worth.*Dec 23.*Dec 24/],
+		['1 week', /Net worth.*Dec 17.*Dec 24/],
+		['3 months', /Net worth.*Sep 24.*Dec 24/],
+		['1 year', /Net worth.*Dec 24, 2025.*Dec 24/]
+	] as const)('fits exactly the boundaries of %s', async (period, name) => {
 		addMonth();
 		await openChanges();
-		await chooseSince(since);
-		expect(drawing(new RegExp(`^${name}(, 2026)?$`))).toBeVisible();
+		await choosePeriod(period);
+
+		const graph = chart(name);
+		expect(graph).toBeVisible();
+		if (period === '1 day') {
+			expect(within(graph).getAllByRole('link')).toHaveLength(2);
+			expect(dayLink('Dec 23', graph)).toBeInTheDocument();
+			expect(dayLink('Dec 24', graph)).toBeInTheDocument();
+		}
 	});
 
-	it('shows the last days of a period that is longer than it can show', async () => {
+	it('refits to both Custom dates after editing a date', async () => {
 		addMonth();
 		await openChanges();
-		await pickDay(await otherDay(), '2023-12-24');
+		await pickDay(await customFrom(), '2026-12-12');
+		await pickDay(field('To'), '2026-12-15');
 
-		const first = dayAfter(TODAY, 1 - MOST_DAYS);
-		expect(first).toBe('2025-12-20');
-		expect(drawing(/^Net worth from Dec 20, 2025 to Dec 24(, 2026)?$/)).toBeVisible();
+		const graph = chart(/Net worth.*Dec 12.*Dec 15/);
+		expect(graph).toBeVisible();
+		expect(dayLink('Dec 12', graph)).toBeInTheDocument();
+		expect(dayLink('Dec 15', graph)).toBeInTheDocument();
+		expect(within(graph).queryByRole('link', { name: /^Dec 16\b/ })).toBeNull();
 	});
 
-	it('asks what changed on a day that is chosen in it', async () => {
+	it('includes both ends of a multi-year selection within the API request limit', async () => {
+		addMonth();
+		const start = '2023-12-24';
+		changes.on(start, { end: worth('183920.03') });
+		changes.between(start, TODAY, from('183920.03', '142066.16', '325986.19'));
+		await openChanges();
+		backend.reads.length = 0;
+		await pickDay(await customFrom(), start);
+
+		expect(askedChange()).toEqual({ from: start, to: TODAY });
+		expectAmount(said(), '+$142,066.16');
+		const graph = chart(/Net worth.*Dec 24, 2023.*Dec 24/);
+		expect(graph).toHaveAccessibleDescription(expect.stringContaining('$183,920.03'));
+		expect(graph).toHaveAccessibleDescription(expect.stringContaining('$325,986.19'));
+
+		const requests = backend.reads
+			.filter((read) => read.startsWith('/api/changes/days?'))
+			.map((read) => new URLSearchParams(read.split('?')[1]));
+		expect(requests.length).toBeGreaterThan(0);
+		expect(requests.length).toBeLessThanOrEqual(Math.ceil(1097 / MOST_DAYS) * 2);
+		for (const query of requests) {
+			expect(Number(query.get('days'))).toBeGreaterThan(0);
+			expect(Number(query.get('days'))).toBeLessThanOrEqual(MOST_DAYS);
+		}
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('opens a day with a real link, keeps the window and supports Back', async () => {
 		addMonth();
 		changes.between('2026-12-14', '2026-12-15', from('339749.85', '1250.4', '341000.25'));
+		changes.between('2026-12-15', '2026-12-16', from('341000.25', '-1000.25', '340000'));
 		await openChanges();
-		const link = within(drawing(LINE)).getByRole('link', { name: 'Dec 15, $341,000.25' });
-		await follow(link);
+		const original = address();
+		const link = dayLink('Dec 15');
+		expect(link).toHaveAccessibleName(/Dec 15.*\$341,000\.25/);
+		const url = new URL(hrefOf(link)!, 'http://localhost');
+		expect(url.pathname).toBe('/changes');
+		expect(url.searchParams.get('since')).toBe('2026-12-14');
+		expect(url.searchParams.get('until')).toBe('2026-12-15');
 
+		await follow(link);
 		expect(askedChange()).toEqual({ from: '2026-12-14', to: '2026-12-15' });
 		expectAmount(said(), '+$1,250.40');
-		expect(field('Until')).toHaveValue('2026-12-15');
+		expect(periodField()).toHaveDisplayValue('1 day');
+		expect(field('Ending')).toHaveValue('2026-12-15');
+
+		await follow(dayLink('Dec 16'));
+		expect(askedChange()).toEqual({ from: '2026-12-15', to: '2026-12-16' });
+		expectAmount(said(), '−$1,000.25');
+
+		await goBack();
+		expectAmount(said(), '+$1,250.40');
+		await goBack();
+		expect(address()).toBe(original);
+		expectAmount(said(), '+$15,785.69');
 	});
 
-	it('is no obstacle for someone who uses the Tab key', async () => {
+	it('offers a single Tab stop for inspecting dates by arrow key and selecting one with Enter', async () => {
 		addMonth();
 		await openChanges();
-		const links = within(drawing(LINE)).getAllByRole('link');
-		expect(links.length).toBeGreaterThanOrEqual(30);
-		for (const link of links) expect(link).toHaveAttribute('tabindex', '-1');
+		await choosePeriod('1 week');
+
+		const graph = chart(/Net worth.*Dec 17.*Dec 24/);
+		const controls = ['Earlier', 'Later', 'Zoom out', 'Zoom in', 'Fit selection'].map((name) =>
+			screen.getByRole('button', { name })
+		);
+		const focusable = [
+			graph,
+			...graph.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')
+		].filter((element) => element.tabIndex >= 0 && !controls.includes(element));
+		expect(focusable).toHaveLength(1);
+		const [inspect] = focusable;
+		inspect!.focus();
+		expect(inspect).toHaveFocus();
+
+		const before = address();
+		for (let step = 0; step < 8; step++) await fireEvent.keyDown(inspect!, { key: 'ArrowRight' });
+		await fireEvent.keyDown(inspect!, { key: 'ArrowLeft' });
+		expect(address()).toBe(before);
+		expect(textOf(document.body)).toMatch(/Dec 23.*\$320,029\.00/);
+		await fireEvent.keyDown(inspect!, { key: 'Enter' });
+		await settle();
+
+		expect(askedChange()).toEqual({ from: '2026-12-22', to: '2026-12-23' });
+		expect(field('Ending')).toHaveValue('2026-12-23');
+		expect(periodField()).toHaveDisplayValue('1 day');
+		expect(document.activeElement).not.toBe(document.body);
 	});
 
-	it('leaves out a day without a price, rather than drawing it as nothing', async () => {
+	it('represents a missing value as No price and can still open that day', async () => {
 		addMonth();
 		backend.addAsset('XAU', 'Gold');
 		changes.on('2026-12-05', { end: worth(null, ['XAU']) });
 		await openChanges();
 
-		const line = drawing(LINE);
-		expect(line).not.toHaveAccessibleDescription(expect.stringMatching(/\$0\.00|null|NaN/));
-		expect(line).toHaveAccessibleDescription(expect.stringContaining('$310,200.50'));
-		expect(within(line).queryByRole('link', { name: /^Dec 5, \$/ })).toBeNull();
+		const graph = chart();
+		expect(graph).not.toHaveAccessibleDescription(expect.stringMatching(/\$0\.00|null|NaN/));
+		expect(graph).toHaveAccessibleDescription(expect.stringContaining('$310,200.50'));
+		const link = dayLink('Dec 5', graph);
+		expect(link).toHaveAccessibleName(/Dec 5.*No price/i);
 		expectDrawable();
+
+		await follow(link);
+		expect(askedChange()).toEqual({ from: '2026-12-04', to: '2026-12-05' });
 	});
 
 	it('can be drawn when nothing changed', async () => {
 		addTwoDays();
 		await openChanges();
-		expect(drawing(LINE)).toHaveAccessibleDescription(expect.stringContaining('$1,000.00'));
+		expect(chart()).toHaveAccessibleDescription(expect.stringContaining('$1,000.00'));
 		expectDrawable();
 	});
 
-	it('is about the account that was chosen', async () => {
+	it('shows the chosen account, and preserves it when a day is opened', async () => {
 		addMonth();
-		changes.on(TODAY, { end: worth('77.7') }, CHECKING);
+		changes.on('2026-12-20', { end: worth('77.7') }, CHECKING);
 		await openChanges();
-		await choose(ofField(), 'Checking');
+		await choose(viewField(), 'Checking');
 		await settle();
+		await pickDay(field('Ending'), '2026-12-20');
 
-		const line = drawing('Checking from Nov 24 to Dec 24');
-		expect(line).toHaveAccessibleDescription(expect.stringContaining('$77.70'));
-		expect(asked('/api/changes/days')).toMatchObject({ to: TODAY, account: CHECKING });
-	});
-});
-
-describe('day by day', () => {
-	const words = (day: string) => textOf(rowOf(table('Day by day'), day));
-
-	it('lists 30 days, the latest first, with what each came to and its largest reason', async () => {
-		addMonth();
-		await openChanges();
-
-		const rows = within(table('Day by day'))
-			.getAllByRole('row')
-			.map((row) => /(Nov|Dec) \d+/.exec(textOf(row))?.[0])
-			.filter(Boolean);
-		expect(rows).toHaveLength(30);
-		expect(rows[0]).toBe('Dec 24');
-		expect(rows.at(-1)).toBe('Nov 25');
-
-		for (const amount of ['+$1,250.40', '+$1,500.00', '−$249.60']) {
-			expectAmount(words('Dec 15'), amount);
-		}
-		expect(words('Dec 15')).toContain('Salary');
-		for (const amount of ['−$1,000.25', '−$1,000.75', '+$0.50', '−$96.40']) {
-			expectAmount(words('Dec 16'), amount);
-		}
-		expect(words('Dec 16')).toContain('Groceries');
-		expect(textOf(table('Day by day'))).not.toMatch(/Income:|Expenses:|null|not explained/i);
-		expect(words('Dec 20'), 'a day on which nothing happened').not.toMatch(/[+−]\s?\$/);
-	});
-
-	it.each([
-		['price', 'VTI', /VTI|Total Market Fund/],
-		['unexplained', 'Equity:Unexplained changes', /Unexplained changes/],
-		['added', 'Equity:Opening balances', /Added accounts/],
-		['account', 'Assets:Ally Bank:Savings', /Savings/]
-	] as const)('calls the largest reason by its own name: %s', async (kind, name, says) => {
-		addMonth();
-		const largest = { kind, name, effect: '-12.5' };
-		changes.on('2026-12-15', { change: '-12.5', money: '-12.5', largest });
-		await openChanges();
-		expect(words('Dec 15')).toMatch(says);
-		expect(words('Dec 15')).not.toMatch(/Equity:|Assets:/);
-	});
-
-	it.each([
-		{ says: 'Mystery token', name: 'Mystery token' },
-		{ says: 'MYST', name: undefined }
-	])('never calls something without a price a price: $says', async ({ name, says }) => {
-		addMonth();
-		backend.addAsset('MYST', name);
-		const largest = { kind: 'no_price', name: 'MYST', effect: '-500' } as const;
-		changes.on('2026-12-15', { change: '-500', money: '0', prices: '-500', largest });
-		await openChanges();
-		expect(words('Dec 15').replaceAll(' ,', ',')).toMatch(
-			new RegExp(`${says}, no price\\s+−\\$500\\.00`)
-		);
-		expect(words('Dec 15')).not.toMatch(/(token|MYST) price/);
-	});
-
-	it('names no reason for a day that came to nothing, though money and prices moved', async () => {
-		addMonth();
-		const nothing = { change: '0', money: '100.5', prices: '-100.5', largest: null };
-		changes.on('2026-12-15', nothing);
-		await openChanges();
-		for (const amount of ['+$100.50', '−$100.50']) expectAmount(words('Dec 15'), amount);
-		expect(countAmount(words('Dec 15'), '+$100.50')).toBe(1);
-		expect(words('Dec 15')).not.toMatch(/[a-z]{4,}/i);
-	});
-
-	it('takes every figure of a day from the server, and says what is not explained', async () => {
-		addMonth();
-		changes.on('2026-12-15', { change: '9.99', money: '3', prices: '4', not_explained: '-0.55' });
-		changes.on('2026-12-16', { change: '9.99', money: '3', prices: '4', not_explained: '0.004' });
-		await openChanges();
-
-		for (const day of ['Dec 15', 'Dec 16']) {
-			for (const amount of ['+$9.99', '+$3.00', '+$4.00']) expectAmount(words(day), amount);
-			expect(words(day)).not.toMatch(/7\.00|2\.99/);
-		}
-		expect(words('Dec 15')).toMatch(/not explained/i);
-		expectAmount(words('Dec 15'), '−$0.55');
-		expect(words('Dec 16')).not.toMatch(/not explained/i);
-	});
-
-	it('opens each day, and Back leads to where one was', async () => {
-		addMonth();
-		changes.between('2026-12-14', '2026-12-15', from('339749.85', '1250.4', '341000.25'));
-		await openChanges();
-		const start = address();
-		await follow(within(rowOf(table('Day by day'), 'Dec 15')).getByRole('link'));
-
-		expect(askedChange()).toEqual({ from: '2026-12-14', to: '2026-12-15' });
-		expectAmount(said(), '+$1,250.40');
-		await open(start);
-		await settle();
-		expectAmount(said(), '+$346.07');
-	});
-
-	it('ends at "Until", and keeps the account when a day is opened', async () => {
-		addMonth();
-		await openChanges();
-		await choose(ofField(), 'Checking');
-		await settle();
-		await pickDay(field('Until'), '2026-12-20');
-
+		const graph = chart(/Checking.*Nov 20.*Dec 20/);
+		expect(graph).toHaveAccessibleDescription(expect.stringContaining('$77.70'));
 		expect(asked('/api/changes/days')).toMatchObject({ to: '2026-12-20', account: CHECKING });
-		expect(within(table('Day by day')).queryAllByRole('row', { name: /Dec 2[1-4]/ })).toEqual([]);
-		await follow(within(rowOf(table('Day by day'), 'Dec 15')).getByRole('link'));
-		const expected = { from: '2026-12-14', to: '2026-12-15', account: CHECKING };
-		expect(askedChange()).toEqual(expected);
+		expect(within(graph).queryByRole('link', { name: /^Dec 24\b/ })).toBeNull();
+		await follow(dayLink('Dec 15', graph));
+		expect(askedChange()).toEqual({
+			from: '2026-12-14',
+			to: '2026-12-15',
+			account: CHECKING
+		});
+		expect(viewField()).toHaveDisplayValue('Checking');
 	});
 
-	it('says why it could not be loaded, and what changed is there all the same', async () => {
+	it('pans, zooms and fits without changing the address or report', async () => {
 		addMonth();
-		backend.failAll('GET', /\/changes\/days/, 'The disk is full');
+		changes.on('2026-11-23', { end: worth('351234.56') });
+		await openChanges();
+		const before = address();
+		const report = askedChange();
+
+		await press('Earlier');
+		await settle();
+		const earlier = chart(/Net worth.*(?:Oct|Nov).*Dec/);
+		expect(within(earlier).queryByRole('link', { name: /^Dec 24\b/ })).toBeNull();
+		expect(earlier).toHaveAccessibleDescription(expect.stringContaining('$351,234.56'));
+		await press('Later');
+		await settle();
+		expect(chart()).toBeVisible();
+
+		await press('Zoom out');
+		await settle();
+		const expanded = chart(/Net worth.*(?:Oct|Nov).*Dec 24/);
+		expect(expanded).toHaveAccessibleDescription(expect.stringContaining('$351,234.56'));
+		const expandedDates = within(expanded).getAllByRole('link').length;
+		expect(expandedDates).toBeGreaterThan(31);
+		await press('Zoom in');
+		await settle();
+		const narrower = chart(/Net worth.*(?:Oct|Nov).*Dec/);
+		expect(within(narrower).getAllByRole('link').length).toBeLessThan(expandedDates);
+
+		await press('Fit selection');
+		await settle();
+		expect(chart()).toBeVisible();
+		expect(chart()).not.toHaveAccessibleDescription(expect.stringContaining('$351,234.56'));
+		expect(address()).toBe(before);
+		expect(askedChange()).toEqual(report);
+		expectAmount(said(), '+$15,785.69');
+		expect(field('Ending')).toHaveValue(TODAY);
+	});
+
+	it('does not browse past the books’ today even when the browser is a day ahead', async () => {
+		addMonth();
+		backend.serverDay = '2026-12-23';
+		await openChanges();
+		await press('Zoom out');
+		await settle();
+		const later = screen.getByRole('button', { name: 'Later' });
+		if (!later.hasAttribute('disabled')) await fireEvent.click(later);
+		await settle();
+
+		const graph = chart(/Net worth.*(?:Oct|Nov).*Dec 23/);
+		expect(within(graph).queryByRole('link', { name: /^Dec 24\b/ })).toBeNull();
+		expect(askedChange()).toEqual({ from: '2026-11-23', to: '2026-12-23' });
+		expect(field('Ending')).toHaveValue('2026-12-23');
+	});
+
+	it('keeps the report usable when the chart fails and retries the chart', async () => {
+		addMonth();
+		const stop = backend.failAll('GET', /\/api\/changes\/days/, 'The disk is full');
 		await openChanges();
 
-		await waitFor(() => expect(said()).toContain('The disk is full'));
-		expectAmount(said(), '+$346.07');
-		expect(table('Money')).toBeVisible();
-		expect(hasTable('Day by day')).toBe(false);
+		await findAlert('The disk is full');
+		expectAmount(said(), '+$15,785.69');
+		expect(field('Ending')).toBeEnabled();
+
+		stop();
+		await press('Try again');
+		await waitFor(() => expect(chart()).toBeVisible());
+		expect(screen.queryByRole('alert')).toBeNull();
+		expectAmount(said(), '+$15,785.69');
+	});
+
+	it('keeps the newest chart when an older answer takes longer', async () => {
+		addTwoDays();
+		changes.on('2026-11-10', { end: worth('9876.54') });
+		changes.on('2026-12-10', { end: worth('1234.56') });
+		await openTwoDays();
+		const release = backend.hold('GET', /\/api\/changes\/days\?.*\bto=2026-11-10\b/);
+		await pickDay(field('Ending'), '2026-11-10');
+		expect(asked('/api/changes/days')).toMatchObject({ to: '2026-11-10' });
+		await pickDay(field('Ending'), '2026-12-10');
+		const newest = /Net worth.*Dec 8.*Dec 10/;
+		expect(chart(newest)).toHaveAccessibleDescription(expect.stringContaining('$1,234.56'));
+
+		release();
+		await settle();
+		expect(chart(newest)).toHaveAccessibleDescription(expect.stringContaining('$1,234.56'));
+		expect(chart(newest)).not.toHaveAccessibleDescription(expect.stringContaining('$9,876.54'));
 	});
 });
 
@@ -328,7 +403,7 @@ describe('what changed afterwards', () => {
 			TWO_DAYS_AGO,
 			later({ transactions: [add('Corner Market'), add('Gas Station', 'changed'), gone] })
 		);
-		await openChanges();
+		await openTwoDays();
 
 		expect(asked('/api/changes/later')).toEqual({ day: TWO_DAYS_AGO });
 		expect(said()).toMatch(/On Dec 22, the books said \$325,640\.12/);
@@ -359,10 +434,10 @@ describe('what changed afterwards', () => {
 	};
 	const hasLead = () => /at the time/i.test(textOf(document.body));
 
-	it('is called "Changed afterwards", as "Since" is what someone chooses', async () => {
+	it('is called "Changed afterwards", independently of the period', async () => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
-		await openChanges();
+		await openTwoDays();
 		expect(screen.getByRole('region', { name: 'Changed afterwards' })).toHaveTextContent(
 			'the books said $325,640.12'
 		);
@@ -379,14 +454,16 @@ describe('what changed afterwards', () => {
 	])('is what a line next to the figures leads to, also for $what', async ({ says }) => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later(says()));
-		await openChanges();
+		await openTwoDays();
 
 		const link = lead();
 		expect(link, 'the line').toBeDefined();
 		const isBefore = (element: Element) =>
 			Boolean(link!.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING);
-		expect(isBefore(drawing(LINE)), 'it is above the line that is drawn').toBe(true);
-		const answer = screen.getAllByText(/since Dec 22/).filter((one) => !isBefore(one));
+		expect(isBefore(chart(/Net worth.*Dec 22.*Dec 24/)), 'it is above the line that is drawn').toBe(
+			true
+		);
+		const answer = screen.getAllByText(/Dec 22.*Dec 24/).filter((one) => !isBefore(one));
 		expect(answer.length, 'it is below the figure').toBeGreaterThan(0);
 
 		await follow(link!);
@@ -409,7 +486,7 @@ describe('what changed afterwards', () => {
 	])('has no line at the top when $what', async ({ arrange }) => {
 		addTwoDays();
 		const release = arrange();
-		await openChanges();
+		await openTwoDays();
 		expect(hasLead()).toBe(false);
 		expectAmount(said(), '+$346.07');
 		release();
@@ -418,17 +495,17 @@ describe('what changed afterwards', () => {
 	it('has no line at the top for another day or for one account', async () => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
-		await openChanges();
+		await openTwoDays();
 		expect(hasLead()).toBe(true);
 		const release = backend.hold('GET', /changes\/later\?day=2026-12-17/);
-		await chooseSince('A week ago');
+		await choosePeriod('1 week');
 		expect(hasLead(), 'before the answer for that day').toBe(false);
 		release();
 		await settle();
 		expect(hasLead()).toBe(false);
-		await chooseSince('2 days ago');
+		await choosePeriod('2 days');
 		expect(hasLead()).toBe(true);
-		await choose(ofField(), 'Checking');
+		await choose(viewField(), 'Checking');
 		await settle();
 		expect(hasLead()).toBe(false);
 	});
@@ -442,7 +519,7 @@ describe('what changed afterwards', () => {
 				TWO_DAYS_AGO,
 				later({ transactions: [add('Corner Market'), add('Gas Station', 'changed'), gone] })
 			);
-			await openChanges();
+			await openTwoDays();
 			await fireEvent.click(opener());
 			await settle();
 
@@ -465,7 +542,7 @@ describe('what changed afterwards', () => {
 			addTwoDays();
 			const transactions = [add('Bakery', since)];
 			changes.changedSince(TWO_DAYS_AGO, later({ effect: '19.41', transactions }));
-			await openChanges();
+			await openTwoDays();
 
 			// It may say which it was right away, or that it's one of the three.
 			const words = `(added, changed or deleted|${since})`;
@@ -480,7 +557,7 @@ describe('what changed afterwards', () => {
 	it('says what is not from transactions, such as a price, also when that is all', async () => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later({ effect: '0', others: '7.25' }));
-		await openChanges();
+		await openTwoDays();
 		expect(said()).toMatch(/On Dec 22, the books said \$325,640\.12/);
 		expectAmount(said(), '+$7.25');
 		expect(said()).not.toMatch(/\b0 transactions|[+−]?\$0\.00/);
@@ -492,14 +569,14 @@ describe('what changed afterwards', () => {
 			TWO_DAYS_AGO,
 			later({ others: '7.25', transactions: [add('Corner Market')] })
 		);
-		await openChanges();
+		await openTwoDays();
 		for (const amount of ['−$58.43', '+$7.25']) expectAmount(said(), amount);
 		expect(said()).not.toMatch(/51\.18|19\.41/);
 	});
 
 	it('says nothing when the books say the same as then', async () => {
 		addTwoDays();
-		await openChanges();
+		await openTwoDays();
 		expect(asked('/api/changes/later')).toEqual({ day: TWO_DAYS_AGO });
 		expect(said()).not.toMatch(/the books said|from before/i);
 	});
@@ -508,11 +585,11 @@ describe('what changed afterwards', () => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
 		const release = backend.hold('GET', /changes\/later/);
-		await openChanges();
+		await openTwoDays();
 
 		expectAmount(said(), '+$346.07');
 		expect(table('Money')).toBeVisible();
-		expect(table('Day by day')).toBeVisible();
+		expect(chart(/Net worth.*Dec 22.*Dec 24/)).toBeVisible();
 		release();
 		await waitFor(() => expect(said()).toContain('the books said'));
 	});
@@ -520,20 +597,20 @@ describe('what changed afterwards', () => {
 	it('is no failure of the page when it fails, and says why', async () => {
 		addTwoDays();
 		backend.failAll('GET', /changes\/later/, 'The disk is full');
-		await openChanges();
+		await openTwoDays();
 
 		await waitFor(() => expect(said()).toContain('The disk is full'));
 		expectAmount(said(), '+$346.07');
 		expect(table('Money')).toBeVisible();
-		expect(table('Day by day')).toBeVisible();
+		expect(chart(/Net worth.*Dec 22.*Dec 24/)).toBeVisible();
 	});
 
 	it('is about the day that is shown, also when the answer for another one is late', async () => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
 		const release = backend.hold('GET', /changes\/later\?day=2026-12-22/);
-		await openChanges();
-		await chooseSince('A week ago');
+		await openTwoDays();
+		await choosePeriod('1 week');
 		expect(asked('/api/changes/later')).toEqual({ day: '2026-12-17' });
 		release();
 		await settle();
@@ -543,18 +620,18 @@ describe('what changed afterwards', () => {
 	it('goes away when another day is chosen', async () => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
-		await openChanges();
+		await openTwoDays();
 		expect(said()).toContain('the books said');
-		await chooseSince('A week ago');
+		await choosePeriod('1 week');
 		expect(said()).not.toContain('the books said');
 	});
 
 	it('is only about the net worth', async () => {
 		addTwoDays();
 		changes.changedSince(TWO_DAYS_AGO, later({ transactions: [add('Corner Market')] }));
-		await openChanges();
+		await openTwoDays();
 		backend.reads.length = 0;
-		await choose(ofField(), 'Checking');
+		await choose(viewField(), 'Checking');
 		await settle();
 		expect(asked('/api/changes/later')).toBeUndefined();
 		expect(said()).not.toContain('the books said');
