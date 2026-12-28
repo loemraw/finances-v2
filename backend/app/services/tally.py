@@ -116,7 +116,7 @@ class Places:
 class Tally:
     """What crossed the line from one day until before another one, for each place by itself."""
 
-    def __init__(self, books: Books, start: date, end: date) -> None:
+    def __init__(self, books: Books, start: date, end: date, *, today: date | None = None) -> None:
         self._books = books
         assets = books.assets()
         self.main = needed_main_asset(assets)
@@ -125,7 +125,7 @@ class Tally:
         self.places = Places(names.accounts, books.accounts())
         self._start = start
         # Later transactions don't count yet.
-        self._until = min(end, date.today() + timedelta(days=1))
+        self._until = min(end, (today or date.today()) + timedelta(days=1))
         self._everyday = any_name((), above=topmost(self.places.everyday))
         self._opening = any_name((), above=[OPENING])
 

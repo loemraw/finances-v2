@@ -567,6 +567,38 @@ class LineOut(BaseModel):
     query: str
 
 
+# For the spending view, payments are positive and refunds are negative.
+
+
+class SpendingLineOut(BaseModel):
+    id: str
+    budgeted: TotalOut | None
+    spent: TotalOut
+    remaining: TotalOut | None
+
+
+class SpendingDayOut(BaseModel):
+    date: str
+    spent: str | None
+    pace: str
+
+
+class SpendingSummaryOut(BaseModel):
+    budgeted: TotalOut
+    spent: TotalOut
+    remaining: TotalOut | None
+    days: list[SpendingDayOut] | None
+
+
+class SpendingOut(BaseModel):
+    today: str
+    included: list[SpendingLineOut]
+    outside: list[SpendingLineOut]
+    outside_spent: TotalOut
+    eligible: list[str]
+    summary: SpendingSummaryOut | None
+
+
 class BudgetOut(BaseModel):
     model_config = ConfigDict(serialize_by_alias=True)
 
@@ -579,6 +611,7 @@ class BudgetOut(BaseModel):
     not_shown: TotalOut | None
     lines: list[LineOut]
     targetable: list[str]
+    spending: SpendingOut
 
 
 class TargetIn(_Input):

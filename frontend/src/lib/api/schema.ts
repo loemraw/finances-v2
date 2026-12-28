@@ -833,6 +833,7 @@ export interface components {
             month: string;
             not_shown: components["schemas"]["TotalOut"] | null;
             out: components["schemas"]["TotalOut"];
+            spending: components["schemas"]["SpendingOut"];
             /** Targetable */
             targetable: string[];
             unexplained: components["schemas"]["TotalOut"];
@@ -1448,6 +1449,44 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** SpendingDayOut */
+        SpendingDayOut: {
+            /** Date */
+            date: string;
+            /** Pace */
+            pace: string;
+            /** Spent */
+            spent: string | null;
+        };
+        /** SpendingLineOut */
+        SpendingLineOut: {
+            budgeted: components["schemas"]["TotalOut"] | null;
+            /** Id */
+            id: string;
+            remaining: components["schemas"]["TotalOut"] | null;
+            spent: components["schemas"]["TotalOut"];
+        };
+        /** SpendingOut */
+        SpendingOut: {
+            /** Eligible */
+            eligible: string[];
+            /** Included */
+            included: components["schemas"]["SpendingLineOut"][];
+            /** Outside */
+            outside: components["schemas"]["SpendingLineOut"][];
+            outside_spent: components["schemas"]["TotalOut"];
+            summary: components["schemas"]["SpendingSummaryOut"] | null;
+            /** Today */
+            today: string;
+        };
+        /** SpendingSummaryOut */
+        SpendingSummaryOut: {
+            budgeted: components["schemas"]["TotalOut"];
+            /** Days */
+            days: components["schemas"]["SpendingDayOut"][] | null;
+            remaining: components["schemas"]["TotalOut"] | null;
+            spent: components["schemas"]["TotalOut"];
+        };
         /** SyncOut */
         SyncOut: {
             /** Added */
@@ -1913,7 +1952,9 @@ export interface operations {
     };
     put_target_api_budget_target_put: {
         parameters: {
-            query?: never;
+            query?: {
+                spending?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
