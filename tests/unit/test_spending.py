@@ -355,3 +355,42 @@ def test_today_is_the_last_actual_day(tmp_path: Path, hledger: str) -> None:
         future = budget(app, following)["spending"]["summary"]
         assert figures(future) == (12, 0, 12)
         assert all(day["spent"] is None for day in future["days"])
+
+
+def test_a_spending_edit_cannot_replace_an_incoming_plan(
+    tmp_path: Path, hledger: str
+) -> None:
+    rules = """\
+~ monthly from 2024-01 to 2024-05
+    (Assets:Brokerage)  200 USD
+~ monthly from 2024-05
+    (Assets:Brokerage)  -100 USD
+~ monthly from 2024-05 to 2024-06  ; only-this-month:
+    (Expenses:Rent)  -50 USD
+"""
+    with opened(tmp_path, hledger, rules=rules) as app:
+        path = "/api/budget/target?spending=true"
+        body = {"id": BROKERAGE, "month": "2024-02", "only_month": False}
+        for month, only in [("2024-02", False), ("2024-05", True)]:
+            for amount in ("-125", None):
+                edit = {**body, "month": month, "only_month": only, "amount": amount}
+                refused = app.put(path, json=edit)
+                assert refused.status_code == 409
+                assert refused.json()["detail"]
+                assert (tmp_path / "books/budget.journal").read_text() == rules
+        # A later exception survives a change from February on.
+        app.put(path, json={**body, "id": RENT, "amount": "-125"}).raise_for_status()
+        may = budget(app, "2024-05")
+        assert may["spending"]["summary"] is None
+        assert {
+            line["id"]: number(line["target"]["amount"]["quantity"])
+            for line in may["lines"]
+        } == {
+            RENT: 50,
+            BROKERAGE: 100,
+        }
+        # The original signed endpoint can still deliberately change the incoming plan.
+        change(app, "2024-05", BROKERAGE, "75")
+        lines = budget(app, "2024-05")["lines"]
+        brokerage = next(row for row in lines if row["id"] == BROKERAGE)
+        assert number(brokerage["target"]["amount"]["quantity"]) == 75

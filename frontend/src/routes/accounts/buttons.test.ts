@@ -126,12 +126,12 @@ describe('every button has a box', () => {
 		}
 	});
 
-	it('in the budget and the form for a target', async () => {
+	it('in the budget and the budget form', async () => {
 		addMonth();
 		budget.addTarget('Expenses:Groceries', '-600', '2026-12');
 		await openBudget();
 		expectBoxes();
-		await openForm('Change target for Groceries', 'Target for Groceries');
+		await openForm('Edit budget for Groceries');
 		expectBoxes();
 	});
 

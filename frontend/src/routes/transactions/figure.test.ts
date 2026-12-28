@@ -20,7 +20,7 @@ import {
 	textOutsideTables,
 	transactions
 } from '../accounts/testing/harness';
-import { DECEMBER, linksTo, openBudget } from '../budgets/testing/helpers';
+import { DECEMBER, linksTo, openBudget, showOutside } from '../budgets/testing/helpers';
 import {
 	addGroceries,
 	addTwoDays,
@@ -70,6 +70,7 @@ function addMortgage(): { query: string; id: string } {
 
 async function openMortgage(): Promise<void> {
 	await openBudget();
+	await showOutside();
 	await pick('Home: Mortgage');
 	await screen.findByRole('table', { name: 'Transactions' });
 }
@@ -246,6 +247,7 @@ describe('a list that was opened from a figure', () => {
 		addMortgage();
 		await openBudget();
 		backend.failAll('GET', /\/api\/transactions/, 'The disk is full');
+		await showOutside();
 		await pick('Home: Mortgage');
 		await findAlert('The disk is full');
 		expect(textOf(document.body)).not.toMatch(/in \d+ transactions?,|\$0\.00/);
@@ -255,6 +257,7 @@ describe('a list that was opened from a figure', () => {
 		const { query } = addMortgage();
 		await openBudget();
 		transactions.behind(query, {}, '0');
+		await showOutside();
 		await pick('Home: Mortgage');
 		await settle();
 		expect(document.body).toHaveTextContent('Nothing found');
@@ -338,13 +341,22 @@ describe('Back from a list that was opened from a figure', () => {
 });
 
 describe('every figure on Budgets', () => {
+	it('reveals the outside row again after Back from its transactions', async () => {
+		addMortgage();
+		await openMortgage();
+		await goBack();
+		const table = await screen.findByRole('table', { name: 'Outside budget' });
+		expect(within(table).getByRole('link', { name: 'Home: Mortgage' })).toBeVisible();
+	});
+
 	it('leads to a list with the parts that count', async () => {
 		const { query } = addMortgage();
-		budget.spend(DECEMBER, { 'Income:Salary': '5200' });
-		budget.addTarget('Income:Salary', '5000', DECEMBER);
-		transactions.behind(budget.queryOf('Income:Salary', DECEMBER), {}, '5200');
+		budget.spend(DECEMBER, { 'Expenses:Rent': '-5200' });
+		budget.addTarget('Expenses:Rent', '-5000', DECEMBER);
+		transactions.behind(budget.queryOf('Expenses:Rent', DECEMBER), {}, '-5200');
 		await openBudget();
-		const links = [...linksTo(query), ...linksTo(budget.queryOf('Income:Salary', DECEMBER))].map(
+		await showOutside();
+		const links = [...linksTo(query), ...linksTo(budget.queryOf('Expenses:Rent', DECEMBER))].map(
 			(link) => link.getAttribute('href')!
 		);
 		expect(links.length).toBeGreaterThanOrEqual(2);

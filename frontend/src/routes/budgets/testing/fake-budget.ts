@@ -12,6 +12,7 @@ import {
 	Refusal,
 	required,
 	text,
+	today,
 	type Answer,
 	type Body,
 	type FakeBackend,
@@ -186,8 +187,7 @@ export class FakeBudget {
 
 	private month(query: URLSearchParams): Answer {
 		only(Object.fromEntries(query), ['month']);
-		const now = new Date();
-		const current = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+		const current = (this.backend.serverDay ?? today()).slice(0, 7);
 		const month = this.read(query.get('month') ?? current);
 		if (this.backend.main === null) throw new Refusal(409, NO_MAIN);
 
@@ -200,6 +200,7 @@ export class FakeBudget {
 		});
 		const sideOf = (isIn: boolean) =>
 			places.filter(({ total }) => size(total) > 0n === isIn).flatMap(({ some }) => some);
+		const lines = this.lines(month, counted);
 		return {
 			status: 200,
 			body: {
@@ -210,9 +211,81 @@ export class FakeBudget {
 				unexplained: this.total(unexplained),
 				not_shown: this.notShown.get(month) ?? null,
 				unexplained_query: this.queryOf('Equity:Unexplained changes', month),
-				lines: this.lines(month, counted),
+				lines,
+				spending: this.spending(month, lines),
 				targetable: this.targetable
 			}
+		};
+	}
+
+	/** A page test can supply the daily readout. Otherwise all payments fall on day one. */
+	daily = new Map<number, string>();
+
+	private spending(month: string, lines: Line[]) {
+		const day = this.backend.serverDay ?? today();
+		const choices = this.targetable.filter((id) => !id.startsWith('Income:'));
+		const eligible = choices.filter(
+			(id) => !lines.some((line) => line.target && (isInside(id, line.id) || isInside(line.id, id)))
+		);
+		const reverse = (total: Total): Total => ({
+			value: total.value === null ? null : printDecimal(-size(total)),
+			missing: total.missing
+		});
+		const sum = (totals: Total[]): Total => ({
+			value:
+				totals.length && totals.every((total) => total.value === null)
+					? null
+					: printDecimal(totals.reduce((acc, total) => acc + size(total), 0n)),
+			missing: [...new Set(totals.flatMap((total) => total.missing))]
+		});
+		const included = lines.flatMap(({ id, target, actual }) =>
+			target && choices.includes(id) && size(target.value) <= 0n
+				? [
+						{
+							id,
+							budgeted: reverse(target.value),
+							spent: reverse(actual),
+							remaining: target.left.missing.length ? null : reverse(target.left)
+						}
+					]
+				: []
+		);
+		const outside = lines
+			.filter(
+				({ id, target, actual }) =>
+					!target && !id.startsWith('Income:') && (id.startsWith('Expenses:') || size(actual) < 0n)
+			)
+			.map(({ id, actual }) => ({ id, budgeted: null, spent: reverse(actual), remaining: null }));
+		const budgeted = sum(included.map((row) => row.budgeted));
+		const spent = sum(included.map((row) => row.spent));
+		const complete = !spent.missing.length && !budgeted.missing.length;
+		const remaining = complete ? sum(included.map((row) => row.remaining!)) : null;
+		const first = new Date(`${month}-01`);
+		const length = new Date(
+			Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)
+		).getUTCDate();
+		const cent = parseDecimal('0.01');
+		const divisor = BigInt(length) * cent;
+		const days = complete
+			? Array.from({ length }, (_, index) => {
+					const date = `${month}-${String(index + 1).padStart(2, '0')}`;
+					const pace = printDecimal(
+						((size(budgeted) * BigInt(index + 1) + divisor / 2n) / divisor) * cent
+					);
+					return {
+						date,
+						spent: date > day ? null : (this.daily.get(index + 1) ?? spent.value),
+						pace
+					};
+				})
+			: null;
+		return {
+			today: day,
+			included,
+			outside,
+			eligible,
+			outside_spent: sum(outside.map((row) => row.spent)),
+			summary: included.length ? { budgeted, spent, remaining, days } : null
 		};
 	}
 
