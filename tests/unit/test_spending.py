@@ -40,12 +40,19 @@ account {SALARY}
 
 @contextmanager
 def opened(
-    folder: Path, hledger: str, entries: str = "", rules: str = "", accounts: str = ""
+    folder: Path,
+    hledger: str,
+    entries: str = "",
+    rules: str = "",
+    accounts: str = "",
+    prices: str = "",
 ) -> Iterator[TestClient]:
     books = Books.create(folder / "books", hledger=hledger)
     with books.write("Set up") as draft:
         draft.put("accounts.journal", ACCOUNTS + accounts)
         draft.put("budget.journal", rules)
+        if prices:
+            draft.put("prices.journal", prices)
         if entries:
             for entry in entries.strip().split("\n\n"):
                 draft.add(entry + "\n")
@@ -286,6 +293,38 @@ def test_a_zero_plan_and_a_purchase_returned_in_full(
             Decimal("1.234567890123456")
         ] * 28 + [0]
         assert all(number(day["pace"]) == 0 for day in days)
+
+
+def test_a_group_valued_at_an_inverse_price_keeps_every_digit_through_month_end(
+    tmp_path: Path, hledger: str
+) -> None:
+    entries = """\
+2024-12-03 First
+    Expenses:Food:A  1 GBP
+    Assets:Checking
+
+2024-12-04 Second
+    Expenses:Food:B  1 GBP
+    Assets:Checking
+"""
+    with opened(
+        tmp_path,
+        hledger,
+        entries,
+        rules="~ monthly from 2024-12\n    (Expenses:Food)  90 USD\n",
+        accounts="commodity 1,000.00 GBP\naccount Expenses:Food:A\naccount Expenses:Food:B\n",
+        prices="P 2024-12-01 USD 3 GBP\n",
+    ) as app:
+        spending = budget(app, "2024-12")["spending"]
+        [food] = spending["included"]
+        summary = spending["summary"]
+        # Rounding each third separately would lose the last digit.
+        third = Decimal("0.333333333333333333")
+        both = Decimal("0.666666666666666667")
+        assert amounts(food, "spent") == amounts(summary, "spent") == (both,)
+        assert [number(day["spent"]) for day in summary["days"]] == [0, 0, third] + [
+            both
+        ] * 28
 
 
 def test_missing_prices_only_affect_the_part_that_needs_them(
