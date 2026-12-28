@@ -926,18 +926,12 @@
 		padding-left: var(--space-8);
 	}
 
-	.ui-table--targets [data-fold='action'] {
-		grid-row: 2 / 4;
-		align-self: end;
+	.ui-budget__label {
+		display: none;
 	}
 
-	.ui-table .ui-table__left {
-		grid-area: 3 / 1 / 4 / 4;
-	}
-
-	.ui-table__left .ui-amount {
-		font-family: var(--font-mono);
-		font-variant-numeric: tabular-nums;
+	.ui-table--budget .ui-progress {
+		height: var(--space-1);
 	}
 
 	/* An amount in a sentence stays in one piece. */
@@ -1063,13 +1057,44 @@
 			content: '× ';
 		}
 
-		.ui-table__target::before {
-			content: 'of ';
-			font-family: var(--font-sans);
+		.ui-table--budget tr {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--layout-touch-min);
+			align-items: center;
+			row-gap: var(--space-1);
 		}
 
-		.ui-table--targets .ui-table__target .ui-table__note {
+		.ui-table--budget [data-fold='main'] {
+			grid-area: 1 / 1;
+		}
+
+		.ui-table--budget [data-fold='figure'] {
+			grid-area: 1 / 2;
+		}
+
+		.ui-table--budget [data-fold='action'] {
+			grid-area: 1 / 3;
+		}
+
+		.ui-table--budget [data-details] {
+			width: var(--layout-touch-min);
+		}
+
+		.ui-table--budget [data-fold='detail'] {
+			align-self: start;
+		}
+
+		.ui-table--budget [data-fold='detail']:nth-child(4) {
+			text-align: right;
+		}
+
+		.ui-table--budget :is(th, [data-fold='detail']) .ui-table__note {
 			margin-left: 0;
+			max-width: none;
+		}
+
+		.ui-budget__label {
+			display: block;
+			font-family: var(--font-sans);
 		}
 
 		/* The same length in every row, however wide its figure is. */
@@ -1346,18 +1371,12 @@
 			width: 14rem;
 		}
 
-		.ui-table--targets thead th:nth-child(1) {
-			width: 29%;
+		.ui-table--budget thead .ui-table__number {
+			width: 20%;
 		}
 
-		.ui-table--targets thead th:nth-child(2),
-		.ui-table--targets thead th:nth-child(3) {
-			width: 17%;
-		}
-
-		.ui-table--targets thead td,
-		.ui-table--lines thead td {
-			width: 10rem;
+		.ui-table--budget thead td {
+			width: calc(1.875rem + 2 * var(--table-padding-x));
 		}
 
 		.ui-table tr[data-has-parts] > *,
@@ -1861,7 +1880,51 @@
 		background-color: color-mix(in srgb, var(--table-bg) 70%, var(--color-bg));
 	}
 
-	.ui-table--transactions [data-details] {
+	.ui-table--budget [data-editable] [data-line] {
+		cursor: pointer;
+	}
+
+	.ui-table--budget [data-open] {
+		background-color: color-mix(in srgb, var(--color-accent) 8%, var(--table-bg));
+	}
+
+	.ui-budget [data-outside] {
+		max-width: 100%;
+		white-space: normal;
+		text-align: left;
+		overflow-wrap: anywhere;
+	}
+
+	.ui-budget [data-outside]::before,
+	.ui-table [data-details]::after {
+		content: '';
+		flex: none;
+		width: 0.5rem;
+		height: 0.5rem;
+		border-top: var(--border-thin) solid;
+		border-right: var(--border-thin) solid;
+		transform: translateX(-0.125rem) rotate(45deg);
+	}
+
+	.ui-table [data-details][aria-expanded='true']::after {
+		transform: translateY(0.0625rem) rotate(-45deg);
+	}
+
+	.ui-budget [data-outside][aria-expanded='true']::before {
+		transform: translateY(-0.125rem) rotate(135deg);
+	}
+
+	.ui-table--budget [data-details] span {
+		display: none;
+	}
+
+	@media (max-width: 767.98px) {
+		.ui-table--transactions [data-details]::after {
+			content: none;
+		}
+	}
+
+	.ui-table [data-details] {
 		--button-border-color: var(--table-border-color);
 		--button-ink: var(--table-aside-ink);
 		padding-inline: var(--space-2);
@@ -1914,6 +1977,10 @@
 	}
 
 	@media (hover: hover) {
+		.ui-table--budget [data-editable]:not([data-open]):has([data-line]:hover) {
+			background-color: color-mix(in srgb, var(--color-accent) 4%, var(--table-bg));
+		}
+
 		.ui-table--transactions
 			[data-transaction]:not([data-transaction=''], [data-open]):has([data-line]:hover) {
 			--register-fill: color-mix(in srgb, var(--color-accent) 4%, var(--table-bg));
@@ -1926,6 +1993,7 @@
 			--register-branch: var(--color-accent);
 		}
 
+		.ui-table--budget tbody:has([data-line]:hover):not(:has(a:hover)) [data-details],
 		.ui-table--transactions
 			tbody:has([data-line]:hover):not(:has(select:hover, [data-mark]:hover))
 			[data-details] {
@@ -1938,7 +2006,7 @@
 			--register-fill: var(--register-active);
 		}
 
-		.ui-table--transactions [data-details]:hover:enabled:not(:focus-visible) {
+		.ui-table [data-details]:hover:enabled:not(:focus-visible) {
 			background-color: var(--color-accent);
 			border-color: var(--color-accent);
 			color: var(--color-accent-ink);
@@ -1972,31 +2040,18 @@
 			border-color: transparent;
 		}
 
-		.ui-table--transactions [data-details],
+		.ui-table [data-details],
 		.ui-table--transactions [data-mark] {
 			min-height: 1.875rem;
 			padding-block: var(--space-1);
 		}
 
-		.ui-table--transactions [data-details] {
+		.ui-table [data-details] {
 			width: 1.875rem;
 		}
 
 		.ui-table--transactions [data-details] span {
 			display: none;
-		}
-
-		.ui-table--transactions [data-details]::after {
-			content: '';
-			width: 0.5rem;
-			height: 0.5rem;
-			border-top: var(--border-thin) solid;
-			border-right: var(--border-thin) solid;
-			transform: translateX(-0.125rem) rotate(45deg);
-		}
-
-		.ui-table--transactions [data-details][aria-expanded='true']::after {
-			transform: translateY(0.0625rem) rotate(-45deg);
 		}
 
 		.ui-table--transactions {
@@ -2399,6 +2454,53 @@
 		margin-top: var(--space-2);
 		font-size: var(--text-sm);
 		color: var(--table-aside-ink);
+	}
+
+	.ui-spending {
+		touch-action: pan-y;
+		cursor: crosshair;
+		user-select: none;
+	}
+
+	.ui-spending:focus-visible {
+		border-color: var(--color-focus-ink);
+		outline: var(--border-strong) solid var(--color-focus-bg);
+		outline-offset: 0;
+	}
+
+	.ui-spending:focus-visible + .ui-spending__readout {
+		color: var(--color-focus-ink);
+		background-color: var(--color-focus-bg);
+		outline: var(--border-strong) solid var(--color-focus-ink);
+	}
+
+	.ui-spending__readout {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1) var(--space-2);
+		margin-top: var(--space-2);
+		font-size: var(--text-sm);
+	}
+
+	.ui-spending__readout .ui-amount {
+		font-family: var(--font-mono);
+	}
+
+	.ui-spending__key::before {
+		content: '';
+		display: inline-block;
+		vertical-align: middle;
+		width: var(--space-5);
+		margin-inline: var(--space-1);
+		border-top: var(--border-strong) solid var(--color-accent);
+	}
+
+	.ui-spending__key[data-pace]::before {
+		border-top: var(--border-strong) dashed var(--color-ink-muted);
+	}
+
+	.ui-spending:focus-visible + .ui-spending__readout .ui-spending__key::before {
+		border-color: currentColor;
 	}
 
 	/* Money from left to right. */

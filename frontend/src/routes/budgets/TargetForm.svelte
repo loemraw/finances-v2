@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { formatMoney, formatMonthName } from '$lib/format';
-	import { NUMBER_MESSAGE } from '$lib/input';
+	import { NUMBER_MESSAGE, parseAmount } from '$lib/input';
 	import {
 		Button,
 		focusFirstInvalid,
@@ -13,7 +13,7 @@
 	} from '$lib/ui';
 	import type { Account } from '../accounts/data';
 	import SaveFailure from '../transactions/SaveFailure.svelte';
-	import { groupPlaces, placeName, plainDirection, readTarget, type Target } from './data';
+	import { formTitle, groupPlaces, placeName, type Target } from './data';
 	import { ONLY, type TargetDraft } from './target-draft.svelte';
 
 	interface Props {
@@ -38,20 +38,12 @@
 
 	let form: HTMLFormElement | undefined = $state();
 
-	const hint = $derived.by(() => {
-		const plain =
-			plainDirection(draft.place) === 'in'
-				? 'Money in. Start with \u2212 for money out.'
-				: 'Money out. Start with + for money in.';
-		return asset === main ? plain : `In ${asset}. ${plain}`;
-	});
-
 	/** Save it, or remove the target if the amount is null. */
 	async function send(amount: string | null) {
 		await draft.send(month, amount, {
 			name: placeName(draft.place, accounts),
 			amount: amount === null ? '' : formatMoney(amount, asset),
-			months: draft.when === ONLY ? `only in ${monthName}` : `from ${monthName} on`
+			months: draft.when === ONLY ? `for ${monthName} only` : `from ${monthName} on`
 		});
 		if (draft.failed) {
 			// A button that can't be pressed loses the focus.
@@ -64,12 +56,14 @@
 		if (busy) {
 			return;
 		}
-		const amount = readTarget(draft.typed, draft.place);
+		const amount = parseAmount(draft.typed);
 		draft.errors = {
 			place: draft.place ? undefined : "Choose what it's for",
 			amount: draft.typed.trim()
 				? amount === null
-					? NUMBER_MESSAGE
+					? /^[-−]/.test(draft.typed.trim())
+						? 'Enter zero or a positive amount'
+						: NUMBER_MESSAGE
 					: undefined
 				: 'Enter an amount'
 		};
@@ -83,7 +77,7 @@
 
 <form class="ui-stack" aria-labelledby="{id}-title" novalidate onsubmit={save} bind:this={form}>
 	<h4 id="{id}-title" class="ui-panel__title">
-		{draft.line === null ? 'Add a target' : `Target for ${placeName(draft.line, accounts)}`}
+		{formTitle(draft.line, draft.editing, accounts)}
 	</h4>
 	<div class="ui-form__row">
 		{#if draft.line === null}
@@ -94,12 +88,19 @@
 				error={draft.errors.place}
 			/>
 		{/if}
-		<TextField label="Target" mono {hint} bind:value={draft.typed} error={draft.errors.amount} />
+		<TextField
+			label="Budgeted"
+			mono
+			inputmode="decimal"
+			hint="In {asset}. Enter 0 to include it without budgeting any money."
+			bind:value={draft.typed}
+			error={draft.errors.amount}
+		/>
 		<RadioField
 			label="Which months"
 			options={[
-				{ value: 'on', label: `From ${monthName} on` },
-				{ value: ONLY, label: `Only ${monthName}` }
+				{ value: ONLY, label: `Only ${monthName}` },
+				{ value: 'on', label: `From ${monthName} on` }
 			]}
 			bind:value={draft.when}
 		/>
@@ -111,7 +112,7 @@
 		<Button type="submit" variant="primary" disabled={draft.running === 'remove'}>Save</Button>
 		<Button disabled={busy} onclick={oncancel}>Cancel</Button>
 		{#if target}
-			<Button data-remove disabled={busy} onclick={() => send(null)}>Remove target</Button>
+			<Button data-remove disabled={busy} onclick={() => send(null)}>Remove from budget</Button>
 		{/if}
 		<SavingNote saving={draft.running !== null} />
 	</div>

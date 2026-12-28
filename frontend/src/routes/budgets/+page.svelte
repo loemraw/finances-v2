@@ -1,11 +1,11 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import BooksProblem from '$lib/books/BooksProblem.svelte';
 	import { formatMonth } from '$lib/format';
 	import { backToLink, reload } from '$lib/moves';
 	import { focusLost, LinkButton, LoadProblem, Notice, PageHeader, Reason } from '$lib/ui';
 	import BudgetMonth from './BudgetMonth.svelte';
-	import { monthAddress, monthAfter, thisMonth } from './data';
+	import { monthAddress, monthAfter } from './data';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -13,7 +13,17 @@
 	let shown = untrack(() => data);
 
 	/** Back puts the focus on the link that someone left by. */
-	export const snapshot = backToLink(findTitle);
+	let outsideOpen = $state(false);
+	const links = backToLink(findTitle);
+	const capture = () => ({ link: links.capture(), outsideOpen });
+	export const snapshot = {
+		capture,
+		async restore(saved: ReturnType<typeof capture>) {
+			outsideOpen = saved.outsideOpen;
+			await tick();
+			links.restore(saved.link);
+		}
+	};
 
 	function findTitle(): HTMLElement | null {
 		return (
@@ -27,6 +37,7 @@
 	$effect(() => {
 		if (data !== shown) {
 			shown = data;
+			outsideOpen = false;
 			void focusLost(findTitle);
 		}
 	});
@@ -67,12 +78,12 @@
 		<nav class="ui-views" aria-label="Month" data-sveltekit-keepfocus data-sveltekit-noscroll>
 			<a href={monthAddress(monthAfter(month, -1))}>Previous month</a>
 			<a href={monthAddress(monthAfter(month, 1))}>Next month</a>
-			{#if month !== thisMonth()}
+			{#if month !== data.budget.spending.today.slice(0, 7)}
 				<a href="/budgets">This month</a>
 			{/if}
 		</nav>
 	</div>
 	{#key data}
-		<BudgetMonth initial={data} />
+		<BudgetMonth initial={data} bind:outsideOpen />
 	{/key}
 {/if}
