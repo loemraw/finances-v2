@@ -27,7 +27,7 @@ from ..books import (
     month_text,
     rows,
 )
-from ..money import difference, money_text, plain
+from ..money import difference, money_decimals, money_text, plain
 from ..schemas import AmountOut, BudgetOut, LineOut, PartOut, TargetIn, TargetOut, TotalOut
 from ..validation import MONTH_RE
 from .errors import ConflictError, DomainValidationError
@@ -37,6 +37,8 @@ from .overview import (
     and_above,
     needed_main_asset,
 )
+from .prices import PRICE_PLACES
+from .spending import is_income, spending_view
 from .tally import (
     EQUITY,
     Amounts,
@@ -65,22 +67,25 @@ def read_budget(books: Books, month: str | None) -> BudgetOut:
     elif not MONTH_RE.fullmatch(month):
         raise DomainValidationError("The month must be one like 2026-12")
     number = month_number(month)
-    return books.at_once(lambda: _Month(books, number).read())
+    return books.at_once(lambda: _Month(books, number, today).read())
 
 
 class _Month:
     """What hledger says about one month."""
 
-    def __init__(self, books: Books, month: int) -> None:
+    def __init__(self, books: Books, month: int, today: date) -> None:
         self._books = books
         self._month = month
         self._decimals = books.decimals()
         start, end = _first(month), _first(month + 1)
-        self._tally = Tally(books, start, end)
+        self._tally = Tally(books, start, end, today=today)
         self._main = self._tally.main
         self._places = self._tally.places
         rules = [rule for rule in books.rules() if month in rule.months]
         self._rules = [rule for rule in rules if isinstance(rule, MonthlyRule)]
+        self._blocked = {
+            name for rule in rules for name in _accounts_of(rule) if self._places.is_place(name)
+        }
         # Everyday accounts with a target from before they were one. In a rule together with a place
         # they're only the other side of its target.
         self._former = {
@@ -123,7 +128,10 @@ class _Month:
         sums += [{} for _ in idle]
         targets |= idle
         lines = []
+        outflows = set()
         for (name, parts), actual in zip(members.items(), sums, strict=True):
+            if self._tally.sign(actual) < 0:
+                outflows.add(name)
             meant = (values.get(name) or amounts.get(name, {})) if name in targets else None
             direction = self._direction(name, meant, actual)
             line = LineOut(
@@ -140,6 +148,8 @@ class _Month:
             lines.append(((meant is None, direction == "in", *size, name), line))
         equity = {name for name in self._places.equity if OPENING not in and_above(name)}
         unexplained = any_name((), above=topmost(equity or {UNEXPLAINED}))
+        ordered = [line for _, line in sorted(lines, key=lambda placed: placed[0])]
+        targetable = sorted(self._places.targetable, key=lambda name: (name.casefold(), name))
         return BudgetOut.model_validate(
             {
                 "month": month_text(self._month),
@@ -149,9 +159,16 @@ class _Month:
                 "unexplained": total(together(said.get("unexplained", ""))),
                 "unexplained_query": self._tally.search(unexplained),
                 "not_shown": self._not_shown(said.get("remainders", "")),
-                "lines": [line for _, line in sorted(lines, key=lambda placed: placed[0])],
-                "targetable": sorted(
-                    self._places.targetable, key=lambda name: (name.casefold(), name)
+                "lines": ordered,
+                "targetable": targetable,
+                "spending": spending_view(
+                    self._tally,
+                    ordered,
+                    outflows,
+                    targetable,
+                    self._blocked,
+                    said.get("daily", ""),
+                    money_decimals(self._main, self._decimals.get(self._main, _DECIMALS)),
                 ),
             }
         )
@@ -166,6 +183,16 @@ class _Month:
         if self._books.rules():
             commands["targets"] = self._targets
             commands["values"] = [*self._targets, *self._tally.worth]
+            if "places" in commands:
+                # An inverted price can repeat forever. Keep enough digits to round after
+                # grouping, just as the monthly report for each line does.
+                commands["daily"] = [
+                    *commands["places"],
+                    "-D",
+                    "-E",
+                    "--cumulative",
+                    *exactly([self._main], places=PRICE_PLACES),
+                ]
         if not commands:
             return {}
         return dict(zip(commands, self._books.outputs(*commands.values()), strict=True))
@@ -242,9 +269,9 @@ class _Month:
         return self._tally.search(self._places.pattern(whole, line))
 
 
-def set_target(books: Books, body: TargetIn) -> None:
+def set_target(books: Books, body: TargetIn, *, spending: bool = False) -> None:
     """Set or remove what a place should come to, in one month or from one on."""
-    with books.write("Set a target") as draft:
+    with books.write("Change the budget") as draft:
         main = needed_main_asset(draft.assets())
         places = Places(draft.names().accounts, draft.accounts())
         title = places.title(body.id)
@@ -259,17 +286,39 @@ def set_target(books: Books, body: TargetIn) -> None:
         asset = current.asset if current else main
         # In a rule as in the books, what a category gets is positive.
         amount = Decimal(body.amount or 0)
+        if spending:
+            if is_income(body.id):
+                raise ConflictError(f"{title} is income. Its budget can't be changed here.")
+            if amount > 0:
+                raise DomainValidationError("A spending budget can't be for money coming in.")
+            changing = _changing(rules, body.id, months)
+            # An inactive rule is visible for removal, but later incoming plans are hidden.
+            inactive = current if body.id in places.everyday else None
+            if any(
+                isinstance(rule, MonthlyRule)
+                and rule.account == body.id
+                and rule is not inactive
+                and rule.number < 0
+                and any(rule.months.overlaps(part) for part in changing)
+                for rule in rules
+            ):
+                raise ConflictError(
+                    f"{title} already has a budget for money coming in during these months. "
+                    "Choose months that leave that budget unchanged."
+                )
         target = (
             None if body.amount is None else (amount.copy_negate() if amount else amount, asset)
         )
 
         when = f"{'only in' if body.only_month else 'from'} {_first(month):%B %Y}"
         when += "" if body.only_month else " on"
-        draft.message = (
-            f"Remove the target for {title} {when}"
-            if body.amount is None
-            else f"Set the target for {title} to {money_text(Decimal(body.amount), asset)} {when}"
-        )
+        if body.amount is None:
+            draft.message = f"Remove {title} from the budget {when}"
+        else:
+            purpose = "money coming in from " if amount > 0 else ""
+            draft.message = (
+                f"Budget {money_text(amount.copy_abs(), asset)} for {purpose}{title} {when}"
+            )
         _change_and_confirm(draft, places, rules, body.id, months, target)
 
 
@@ -281,7 +330,7 @@ def _refuse_unless_targetable(places: Places, name: str) -> None:
         )
     if category := places.shown_under.get(name):
         raise ConflictError(
-            f"The budget shows {title} under {places.title(category)}. Set the target there."
+            f"The budget shows {title} under {places.title(category)}. Budget for it there."
         )
     if name not in places.targetable:
         raise DomainValidationError("There's no category or account of that name to budget for")
@@ -310,13 +359,13 @@ def refuse_added_up_targets(after: State, now: State, before: State) -> None:
     places = Places(after.names, after.accounts)
     _, one, other = found[0]
     if one == other:
-        reason = f"{places.title(one)} would have two targets in the same months."
+        reason = f"{places.title(one)} would be budgeted twice in the same months."
     elif places.shown_under.get(one) == other:
         reason = f"The budget shows {places.title(one)} under {places.title(other)} now."
     else:
         reason = (
-            f"{places.title(one)} and {places.title(other)} would have targets in the same months, "
-            "which add up."
+            f"Budgeting for {places.title(one)} and {places.title(other)} in the same months "
+            "would count some spending twice."
         )
     raise ConflictError(f"{reason} Undo the later change first.")
 
@@ -381,7 +430,7 @@ def _refuse_if_in_the_way(
     ]
     if len(current) > 1 or any(rule.months.overlaps(months) for rule in by_hand):
         raise ConflictError(
-            f"The target for {places.title(name)} was written by hand in budget.journal, in "
+            f"The budget for {places.title(name)} was written by hand in budget.journal, in "
             "another form than the app uses. Change it there."
         )
     if is_set:
@@ -392,8 +441,8 @@ def _refuse_if_in_the_way(
                     continue
                 if any(rule.months.overlaps(part) for part in changing):
                     raise ConflictError(
-                        f"{places.title(other)} has a target in the same months. "
-                        f"Remove that one before setting one for {places.title(name)}."
+                        f"{places.title(other)} is already in the budget in the same months. "
+                        f"Remove it before budgeting for {places.title(name)}."
                     )
     return current[0] if current else None
 
@@ -438,7 +487,7 @@ def _change_and_confirm(
                         meant = [number + extra for number, extra in zip(meant, more, strict=True)]
                     if _planned(found, account, asset, end - first) != meant:
                         raise DomainValidationError(
-                            f"hledger wouldn't read the target for {places.title(name)} as it's "
+                            f"hledger wouldn't read the budget for {places.title(name)} as it's "
                             "meant, or would change another one. Look in budget.journal, and at "
                             "`alias`, `apply account` and `decimal-mark` lines."
                         )
@@ -471,8 +520,11 @@ def _targets(output: str) -> dict[str, Amounts]:
     """The targets in a budget report of one month."""
     found: defaultdict[str, Amounts] = defaultdict(dict)
     for (name, asset), [amount] in _by_month(output).items():
-        if amount and name != "Total:":
-            found[name][asset] = amount
+        if name != "Total:":
+            # A hand-written rule for zero counts too. Keep its name but no zero asset.
+            amounts = found[name]
+            if amount:
+                amounts[asset] = amount
     return dict(found)
 
 

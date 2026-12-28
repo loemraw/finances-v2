@@ -129,9 +129,16 @@ def grouped(number: Decimal, decimals: int) -> str:
     return f"{sign}{int(whole.lstrip('-')):,}" + (f".{fraction}" if fraction else "")
 
 
+def money_decimals(asset: str, fallback: int) -> int:
+    """The currency's usual decimals, or the caller's choice for other assets."""
+    if asset in _WITHOUT_CENTS:
+        return 0
+    return 2 if asset in _SYMBOLS else fallback
+
+
 def money_text(number: Decimal, asset: str) -> str:
     """For people, as on the pages: $1,700.00, or 5 VTI. No digit is lost."""
     symbol = _SYMBOLS.get(asset)
-    text = grouped(number.copy_abs(), 0 if symbol is None or asset in _WITHOUT_CENTS else 2)
+    text = grouped(number.copy_abs(), money_decimals(asset, 0))
     sign = "\N{MINUS SIGN}" if number < 0 else ""
     return f"{sign}{text} {asset}" if symbol is None else f"{sign}{symbol}{text}"

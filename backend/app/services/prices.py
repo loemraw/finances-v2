@@ -15,7 +15,7 @@ from ..money import plain
 
 _ONE_OF = "One of each asset"
 # A price that hledger turned around, such as 1/3, takes more decimals than what it's used for.
-_PLACES = 40
+PRICE_PLACES = 40
 
 type Prices = dict[str, Decimal]  # by asset, without those that have none
 
@@ -37,7 +37,7 @@ def one_of_each(symbols: Sequence[str], day: date) -> str:
 def prices_command(symbols: Sequence[str], main: str, *period: str) -> list[str]:
     """Asks for the prices at the end of the period, or of each day in it with `-D -H`."""
     as_table = ["-E", "-N", "-O", "csv", "--layout", "bare"]
-    worth = [f"--value=end,{main}", *exactly(symbols, places=_PLACES)]
+    worth = [f"--value=end,{main}", *exactly(symbols, places=PRICE_PLACES)]
     return ["balance", *as_table, f"^{_ONE_OF}:", *period, *worth]
 
 

@@ -1,6 +1,5 @@
 import { api, unwrap, type Schemas } from '$lib/api/client';
 import { withBook, type Asset, type Failed, type Fetch, type Ready } from '$lib/books/book';
-import { parseAmount, today } from '$lib/input';
 import type { SelectGroup } from '$lib/ui';
 import { unknownName } from '$lib/unknown';
 import { loadAccounts, type Account } from '../accounts/data';
@@ -17,7 +16,9 @@ export function loadBudget(month: string | null, fetch?: Fetch): Promise<Budget>
 
 /** Set what a place should come to, or remove that. */
 export async function saveTarget(target: Schemas['TargetIn']): Promise<void> {
-	await unwrap(api.PUT('/api/budget/target', { body: target }));
+	await unwrap(
+		api.PUT('/api/budget/target', { params: { query: { spending: true } }, body: target })
+	);
 }
 
 export interface BudgetData {
@@ -65,11 +66,6 @@ export async function loadBudgetPage(month: string | null, fetch?: Fetch): Promi
 		: page;
 }
 
-/** The month today is in, as "2026-12". */
-export function thisMonth(): string {
-	return today().slice(0, 7);
-}
-
 /** The month so many months after another one, or before it. */
 export function monthAfter(month: string, count: number): string {
 	const [year = 0, number = 1] = month.split('-').map(Number);
@@ -93,11 +89,6 @@ function isIncome(id: string): boolean {
 /** Whether it's for an account that has become an everyday one, so nothing counts toward it. */
 export function isIdle(line: Line, accounts: Account[]): boolean {
 	return accounts.some((account) => account.id === line.id && account.everyday);
-}
-
-/** Whether a target for one of them would also count in the other's. The backend refuses that. */
-export function addUp(one: string, other: string): boolean {
-	return one === other || one.startsWith(`${other}:`) || other.startsWith(`${one}:`);
 }
 
 /** What people call a line: "Food: Groceries" for a category, and otherwise the account's name. */
@@ -147,24 +138,16 @@ export function size(amount: string): string {
 	return amount.replace(/^-/, '');
 }
 
-/** Which way a plain amount goes. */
-export function plainDirection(id: string): 'in' | 'out' {
-	return isIncome(id) ? 'in' : 'out';
+/** A part of a line uses the sign of the change to everyday accounts. Show spending as positive. */
+export function spendingOf({ value, missing }: Total): Total {
+	return {
+		value:
+			value === null || value === '0' ? value : value.startsWith('-') ? size(value) : `-${value}`,
+		missing
+	};
 }
 
-/** A typed target, signed as in transactions, or null if it isn't a number. */
-export function readTarget(text: string, id: string): string | null {
-	const [, sign = '', digits = ''] = /^([-+\u2212]?)\s*(\S*)$/.exec(text.trim()) ?? [];
-	const amount = parseAmount(digits);
-	const isOut = sign ? sign !== '+' : plainDirection(id) === 'out';
-	return isOut && amount !== null && amount !== '0' ? `-${amount}` : amount;
-}
-
-/** A target as someone would type it. */
-export function typedTarget(amount: string, id: string): string {
-	const direction = amount.startsWith('-') ? 'out' : 'in';
-	if (amount === '0' || direction === plainDirection(id)) {
-		return size(amount);
-	}
-	return direction === 'in' ? `+${amount}` : amount;
+export function formTitle(id: string | null, editing: boolean, accounts: Account[]): string {
+	if (id === null) return 'Add to budget';
+	return `${editing ? 'Edit budget' : 'Include in budget'} for ${placeName(id, accounts)}`;
 }

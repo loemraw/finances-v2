@@ -116,16 +116,17 @@ class Places:
 class Tally:
     """What crossed the line from one day until before another one, for each place by itself."""
 
-    def __init__(self, books: Books, start: date, end: date) -> None:
+    def __init__(self, books: Books, start: date, end: date, *, today: date | None = None) -> None:
         self._books = books
         assets = books.assets()
         self.main = needed_main_asset(assets)
         self.by_name = by_name(assets, self.main)
         names = books.names()
         self.places = Places(names.accounts, books.accounts())
-        self._start = start
+        self.start = start
+        self.today = today or date.today()
         # Later transactions don't count yet.
-        self._until = min(end, date.today() + timedelta(days=1))
+        self._until = min(end, self.today + timedelta(days=1))
         self._everyday = any_name((), above=topmost(self.places.everyday))
         self._opening = any_name((), above=[OPENING])
 
@@ -147,7 +148,7 @@ class Tally:
     @property
     def questions(self) -> dict[str, list[str]]:
         """What to ask hledger, for `read`. Nothing if it's all still to come."""
-        if self._start >= self._until:
+        if self.start >= self._until:
             return {}
         days = ["-O", "csv", *self._days]
         return {
@@ -200,10 +201,10 @@ class Tally:
         """Finds the transactions behind the figures of these accounts, on the Transactions page."""
         # What `tomorrow` means would depend on when and where the search is used. In a month to
         # come this range ends before it starts, so hledger finds nothing.
-        days = f"{self._start}..{self._until}"
-        is_from_first_to_first = self._start.day == self._until.day == 1
-        if is_from_first_to_first and 28 <= (self._until - self._start).days <= 31:
-            days = str(self._start)[:7]
+        days = f"{self.start}..{self._until}"
+        is_from_first_to_first = self.start.day == self._until.day == 1
+        if is_from_first_to_first and 28 <= (self._until - self.start).days <= 31:
+            days = str(self.start)[:7]
         everyday = "any:tag:^everyday$" if self._is_tag_exact else account_inside(self._everyday)
         without = f" not:{account_inside(self._opening)}" if self._has_openings else ""
         return f'date:{days} acct:"{accounts}" {everyday}{without}'

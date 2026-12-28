@@ -43,7 +43,7 @@ export async function openBudget(
 	await screen.findByRole('heading', { level: 2, name: month });
 }
 
-export const table = (name: 'Targets' | 'Everything else') => screen.getByRole('table', { name });
+export const table = (name: 'In budget' | 'Outside budget') => screen.getByRole('table', { name });
 
 /** The row of a line, which starts with its name. "Food itself" is a part of Food. */
 export function line(name: string): HTMLElement {
@@ -51,7 +51,8 @@ export function line(name: string): HTMLElement {
 		.getAllByRole('row')
 		.filter(
 			(row) =>
-				textOf(row).startsWith(name) && !/^([:\w]| itself)/.test(textOf(row).slice(name.length))
+				within(row).queryByRole('link', { name }) !== null ||
+				(textOf(row).startsWith(name) && !/^([:\w]| itself)/.test(textOf(row).slice(name.length)))
 		);
 	expect(rows, `the row of ${name}`).toHaveLength(1);
 	return rows[0]!;
@@ -60,18 +61,22 @@ export function line(name: string): HTMLElement {
 export const words = (name: string) => textOf(line(name));
 
 /** Which of these lines a table has, from top to bottom. */
-export function listed(name: 'Targets' | 'Everything else', lines: string[]): string[] {
+export function listed(name: 'In budget' | 'Outside budget', lines: string[]): string[] {
 	const found = screen.queryByRole('table', { name });
 	if (!found) return [];
 	return within(found)
 		.getAllByRole('row')
-		.flatMap((row) => lines.filter((one) => textOf(row).startsWith(one)));
+		.flatMap((row) =>
+			lines.filter(
+				(one) => within(row).queryByRole('link', { name: one }) || textOf(row).startsWith(one)
+			)
+		);
 }
 
-/** What the page says at "Money in", "Money out" or "Left over". */
+/** What the page says above the chart, where "Spent" may also appear in the legend. */
 export function figure(label: string): string {
 	const names = screen.getAllByText(label).filter((element) => !element.closest('option, table'));
-	expect(names, label).toHaveLength(1);
+	expect(names.length, label).toBeGreaterThan(0);
 	let element: HTMLElement | null = names[0]!;
 	while (element && !/\d|No price/.test(textOf(element))) element = element.parentElement;
 	return textOf(element!);
@@ -88,17 +93,24 @@ export const linksTo = (q: string, scope: HTMLElement = document.body) =>
 
 export const formCalled = (name: string) => screen.getByRole('form', { name });
 
-/** Opens a form for a target, and returns it. */
-export async function openForm(button: string, form: string): Promise<HTMLElement> {
+/** Expands the outside section if needed. */
+export async function showOutside(): Promise<void> {
+	const toggle = await screen.findByRole('button', { name: /^Outside budget \(\d+\)/ });
+	if (toggle.getAttribute('aria-expanded') !== 'true') await fireEvent.click(toggle);
+	await screen.findByRole('table', { name: 'Outside budget' });
+}
+
+export async function openForm(button: string): Promise<HTMLElement> {
+	if (button.startsWith('Include in budget')) await showOutside();
 	await press(button);
-	const found = await screen.findByRole('form', { name: form });
+	const found = await screen.findByRole('form', { name: button });
 	await settle();
 	return found;
 }
 
 /** Fills in a form for a target: how much, and "From December on" or "Only December". */
 export async function fillIn(form: HTMLElement, amount: string, months: string): Promise<void> {
-	await type(field('Target', form), amount);
+	await type(field('Budgeted', form), amount);
 	await chooseMonths(form, months);
 }
 

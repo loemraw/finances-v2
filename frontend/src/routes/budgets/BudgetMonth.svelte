@@ -1,18 +1,16 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
-	import { formatMoney, formatMonth, formatMonthName } from '$lib/format';
+	import { formatMoney, formatMonthName } from '$lib/format';
 	import { figureAddress } from '$lib/navigation';
-	import { Button, focusLost, Notice, SavingNote, showErrors } from '$lib/ui';
+	import { Button, Figure, focusLost, Notice, SavingNote, showErrors } from '$lib/ui';
 	import SaveFailure from '../transactions/SaveFailure.svelte';
 	import SaveOutcome from '../transactions/SaveOutcome.svelte';
 	import { show, type Outcome } from '../transactions/shown';
 	import {
-		addUp,
 		isIdle,
 		loadBudgetPage,
 		placeName,
 		size,
-		thisMonth,
 		type BudgetData,
 		type Line,
 		type Total
@@ -21,10 +19,12 @@
 	import MissingPrices from './MissingPrices.svelte';
 	import MonthFigure from './MonthFigure.svelte';
 	import { TargetDraft } from './target-draft.svelte';
+	import SpendingChart from './SpendingChart.svelte';
 	import TargetForm from './TargetForm.svelte';
 
 	/** What the page shows first. It refreshes itself after a save. */
-	let { initial }: { initial: BudgetData } = $props();
+	let { initial, outsideOpen = $bindable(false) }: { initial: BudgetData; outsideOpen?: boolean } =
+		$props();
 
 	/** Where someone is on the page. */
 	interface Place {
@@ -58,23 +58,18 @@
 	/** While something is being saved, nothing else on the page can start. */
 	const busy = $derived(retrying || (draft !== null && draft.running !== null));
 	const budget = $derived(loaded.budget);
-	const withTarget = $derived(budget.lines.filter((line) => line.target !== null));
-	const others = $derived(budget.lines.filter((line) => line.target === null));
-	/** What the open form is about, unless that's chosen there or the month doesn't list it any more. */
-	const openLine = $derived(budget.lines.find((line) => line.id === draft?.line) ?? null);
-	/**
-	 * What can get a target: nothing that has one, or that's in or around something that does. What
-	 * someone has chosen stays, whatever is saved meanwhile.
-	 */
-	const targetable = $derived.by(() => {
-		const chosen = draft?.place;
-		const places = budget.targetable.filter(
-			(place) =>
-				place === chosen ||
-				!withTarget.some((line) => !isIdle(line, loaded.accounts) && addUp(line.id, place))
-		);
-		return chosen && !places.includes(chosen) ? [...places, chosen] : places;
-	});
+	const spending = $derived(budget.spending);
+	const summary = $derived(spending.summary);
+	const outside = $derived(spending.outside_spent);
+	const idle = $derived(
+		budget.lines.filter((line) => line.target && isIdle(line, loaded.accounts))
+	);
+	const byId = $derived(new Map(budget.lines.map((line) => [line.id, line])));
+	const withTarget = $derived(spending.included);
+	const others = $derived(spending.outside);
+	const openLine = $derived(draft?.line ? byId.get(draft.line) : null);
+	const targetable = $derived(spending.eligible);
+	const monthName = $derived(formatMonthName(budget.month));
 
 	function hasAny({ value, missing }: Total): boolean {
 		return value !== '0' || missing.length > 0;
@@ -90,12 +85,11 @@
 
 	/** Set the target of a line, or of whatever is chosen in the form. */
 	async function open(line: Line | null) {
-		if (draft?.line !== (line?.id ?? null)) {
-			if (!isStale) {
-				done = null;
-			}
-			draft = new TargetDraft(line);
+		if (draft?.line === (line?.id ?? null)) return close();
+		if (!isStale) {
+			done = null;
 		}
+		draft = new TargetDraft(line);
 		await focusOn('form :is(select, input)');
 	}
 
@@ -103,17 +97,17 @@
 	async function remove(line: Line) {
 		done = null;
 		draft = draft?.line === line.id ? draft : new TargetDraft(line);
-		const monthName = formatMonthName(budget.month);
+
 		await draft.send(budget.month, null, {
 			name: placeName(line.id, loaded.accounts),
 			amount: '',
-			months: line.target?.only_month ? `only in ${monthName}` : `from ${monthName} on`
+			months: line.target?.only_month ? `for ${monthName} only` : `from ${monthName} on`
 		});
 		// A button that can't be pressed loses the focus.
 		const find = () => body?.querySelector<HTMLElement>(`[data-target="${CSS.escape(line.id)}"]`);
 		await focusLost(find);
 		if (draft?.failed) {
-			showErrors(find()?.closest('tbody'));
+			showErrors(find()?.closest('section'));
 		}
 	}
 
@@ -146,6 +140,7 @@
 			if (isNewer) {
 				shown = refreshing;
 				loaded = next;
+				if (!next.budget.spending.outside.length) outsideOpen = false;
 				stale = null;
 			}
 			done = outcome.isSaved ? outcome : null;
@@ -153,7 +148,15 @@
 			stale = outcome;
 		}
 		await tick();
-		if (from && !from.element.isConnected && document.activeElement === document.body) {
+		if (finished && ((from && from.control >= 0) || document.activeElement === document.body)) {
+			await focusOn(
+				'[data-result] button',
+				`[data-target="${CSS.escape(finished.place)}"]`,
+				'[data-add-target]',
+				'[data-outside]',
+				'[data-result]'
+			);
+		} else if (from && !from.element.isConnected && document.activeElement === document.body) {
 			returnTo(from);
 		} else if (isStale && from?.element.matches(':disabled')) {
 			// It can't be pressed until the page has loaded.
@@ -250,27 +253,21 @@
 	/>
 {/snippet}
 
-{#snippet table(label: string, lines: Line[])}
+{#snippet table(included: boolean)}
 	<LinesTable
-		{label}
-		{lines}
-		isOver={budget.month < thisMonth()}
+		{included}
+		lines={included ? withTarget : others}
+		{byId}
+		{targetable}
 		main={loaded.main}
 		assets={loaded.assets}
 		accounts={loaded.accounts}
 		openId={draft?.line ?? null}
 		disabled={busy || isStale}
 		onopen={open}
-		onremove={remove}
 	>
 		{#snippet form()}
-			{#if draft && openLine && isIdle(openLine, loaded.accounts)}
-				<!-- There's nothing to fill in. -->
-				{#if draft.failed}
-					<Notice tone="error"><SaveFailure {...draft.failed} /></Notice>
-				{/if}
-				<SavingNote saving={draft.running !== null} />
-			{:else if draft}
+			{#if draft}
 				{@render targetForm(draft)}
 			{/if}
 		{/snippet}
@@ -281,11 +278,38 @@
 	onfocusin={({ target }) => (lastFocused = target instanceof HTMLElement ? target : null)}
 	bind:this={body}
 >
-	<div class="ui-figures">
-		<MonthFigure label="Money in" total={budget.in} main={loaded.main} assets={loaded.assets} />
-		<MonthFigure label="Money out" total={budget.out} main={loaded.main} assets={loaded.assets} />
-		<MonthFigure label="Left over" total={budget.left} main={loaded.main} assets={loaded.assets} />
-	</div>
+	{#if summary}
+		<div class="ui-figures">
+			<MonthFigure
+				label="Budgeted"
+				total={summary.budgeted}
+				main={loaded.main}
+				assets={loaded.assets}
+			/>
+			<MonthFigure label="Spent" total={summary.spent} main={loaded.main} assets={loaded.assets} />
+			{#if summary.remaining}
+				<MonthFigure
+					label="Remaining"
+					total={summary.remaining}
+					main={loaded.main}
+					assets={loaded.assets}
+				/>
+			{:else}
+				<Figure label="Remaining" value="—" />
+			{/if}
+		</div>
+		{#if budget.month <= spending.today.slice(0, 7)}
+			{#if summary.days}
+				{#key summary}
+					<SpendingChart days={summary.days} main={loaded.main} />
+				{/key}
+			{:else}
+				<p>The chart needs a price for every day. Some prices are missing.</p>
+			{/if}
+		{/if}
+	{:else}
+		<p class="ui-section">Nothing in your budget for {monthName} yet.</p>
+	{/if}
 
 	{#if hasAny(budget.unexplained)}
 		{@const { value, missing } = budget.unexplained}
@@ -324,18 +348,18 @@
 		</div>
 	{/if}
 
-	<section class="ui-budget" aria-labelledby="{id}-targets">
+	<section class="ui-budget" aria-labelledby="{id}-included">
 		<div class="ui-section__header">
-			<h3 id="{id}-targets" class="ui-section__title">Targets</h3>
+			<h3 id="{id}-included" class="ui-section__title">In budget</h3>
 			{#if targetable.length > 0}
 				<div>
 					<Button
 						data-add-target
 						disabled={busy || isStale}
-						aria-expanded={draft?.line === null ? 'true' : undefined}
+						aria-expanded={draft?.line === null}
 						onclick={() => open(null)}
 					>
-						Add a target
+						Add to budget
 					</Button>
 				</div>
 			{/if}
@@ -344,25 +368,56 @@
 			<div class="ui-panel">{@render targetForm(draft)}</div>
 		{/if}
 		{#if withTarget.length > 0}
-			{@render table('Targets', withTarget)}
-		{:else}
-			<p>
-				No targets in {formatMonth(budget.month)}.
-				{budget.targetable.length > 0
-					? 'Set one for anything you want to keep an eye on.'
-					: 'You can set them once there are categories.'}
-			</p>
+			{@render table(true)}
 		{/if}
 	</section>
 
-	<section class="ui-budget" aria-labelledby="{id}-others">
-		<h3 id="{id}-others" class="ui-section__title">Everything else</h3>
-		{#if others.length > 0}
-			{@render table('Everything else', others)}
-		{:else}
-			<p>No {withTarget.length > 0 ? 'other ' : ''}money went in or out.</p>
-		{/if}
-	</section>
+	{#if others.length > 0}
+		<section class="ui-budget">
+			<h3>
+				<Button
+					data-outside
+					aria-expanded={outsideOpen}
+					onclick={() => (outsideOpen = !outsideOpen)}
+				>
+					Outside budget ({others.length}) · {outside.value === null
+						? 'No price'
+						: `${formatMoney(outside.value, loaded.main)} spent`}
+				</Button>
+			</h3>
+			{#if outside.missing.length}
+				<p><MissingPrices missing={outside.missing} assets={loaded.assets} /></p>
+			{/if}
+			{#if outsideOpen}
+				{@render table(false)}
+			{/if}
+		</section>
+	{/if}
+
+	{#each idle as line (line.id)}
+		{@const name = placeName(line.id, loaded.accounts)}
+		<section class="ui-budget" data-line={line.id}>
+			<div class="ui-section__header">
+				<p>{name} is an everyday account now, so nothing counts toward its budget.</p>
+				{#if line.target?.by_hand}
+					<span class="ui-table__note">Set in budget.journal</span>
+				{:else}
+					<Button
+						aria-label="Remove {name} from budget"
+						data-target={line.id}
+						disabled={busy || isStale}
+						onclick={() => remove(line)}>Remove from budget</Button
+					>
+				{/if}
+			</div>
+			{#if draft?.line === line.id}
+				{#if draft.failed}
+					<Notice tone="error"><SaveFailure {...draft.failed} /></Notice>
+				{/if}
+				<SavingNote saving={draft.running !== null} />
+			{/if}
+		</section>
+	{/each}
 
 	<SaveOutcome {stale} {done} disabled={busy} onretry={refreshAgain} bind:element={result} />
 </div>
