@@ -54,6 +54,7 @@
 	let load: (() => Promise<void>) | null = null;
 
 	let hover = $state<number | null>(null);
+	let touched = $state<number | null>(null);
 	let keyboard = $state<number | null>(null);
 	let gesture = $state.raw<Gesture | null>(null);
 	let wheel = 0;
@@ -76,6 +77,7 @@
 		const controller = new AbortController();
 		cancelPointer();
 		keyboard = null;
+		touched = null;
 
 		async function read() {
 			const result = await loadDays(asked, asked.of, controller.signal);
@@ -170,7 +172,7 @@
 					(selected[index - 1]?.value == null && selected[index + 1]?.value == null))
 		)
 	);
-	const at = $derived(points[hover ?? keyboard ?? -1]);
+	const at = $derived(points[hover ?? keyboard ?? touched ?? -1]);
 	const keyboardPoint = $derived(points[keyboard ?? plottedSpan]);
 	const preview = $derived(
 		gesture?.canDrag && at && gesture.start !== at.index
@@ -289,6 +291,7 @@
 		const end = dayAt(event);
 		cancelPointer();
 		if (start === end) {
+			touched = canDrag ? null : end;
 			chooseDay(end);
 		} else if (canDrag) {
 			onselect(
@@ -323,6 +326,7 @@
 		if (event.key === 'Escape') {
 			cancelPointer();
 			keyboard = null;
+			touched = null;
 		} else if (event.key === 'Home' || event.key === 'End') {
 			event.preventDefault();
 			hover = null;
@@ -511,6 +515,7 @@
 							{@const start = (x(links[place - 1] ?? index) + x(index)) / 2}
 							{@const end = (x(links[place + 1] ?? index) + x(index)) / 2}
 							<a
+								class="ui-worth-line__day-link"
 								href={dayAddress(point.date)}
 								aria-label="{formatRecentDate(point.date)}, {money(point.amount)}"
 								tabindex="-1"

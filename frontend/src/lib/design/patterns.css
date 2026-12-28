@@ -2584,6 +2584,19 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	@media (pointer: coarse) {
+		.ui-worth-line__day-link {
+			display: none;
+		}
+
+		.ui-worth-line__strip a {
+			display: inline-flex;
+			align-items: center;
+			min-width: var(--layout-touch-min);
+			min-height: var(--layout-touch-min);
+		}
+	}
+
 	.ui-worth-line__hint,
 	.ui-worth-line__quiet {
 		color: var(--color-ink-muted);
