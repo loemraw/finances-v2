@@ -25,7 +25,7 @@ import {
 	addGroceries,
 	addTwoDays,
 	CHECKING,
-	openChanges,
+	openTwoDays,
 	table as tableOfChanges,
 	TODAY,
 	TWO_DAYS_AGO
@@ -106,7 +106,7 @@ describe('a list that was opened from a figure', () => {
 	it('leads from a reason in "What changed" to exactly the transactions behind it', async () => {
 		addTwoDays();
 		addGroceries();
-		await openChanges();
+		await openTwoDays();
 		const query = changes.queryOf('Expenses:Food:Groceries', TWO_DAYS_AGO, TODAY);
 		const [link] = linksTo(query, rowOf(tableOfChanges('Money'), 'Food: Groceries'));
 		await open(link!.getAttribute('href')!);
@@ -197,7 +197,7 @@ describe('a list that was opened from a figure', () => {
 		const { wholeFoods } = addGroceries();
 		const query = changes.queryOf('Expenses:Food:Groceries', TWO_DAYS_AGO, TODAY);
 		transactions.declare('Expenses:Gifts');
-		await openChanges();
+		await openTwoDays();
 		await open(linksTo(query)[0]!.getAttribute('href')!);
 		await waitFor(() => expect(picker("Trader Joe's, Dec 24")).toBeEnabled());
 		transactions.behind(query, { [wholeFoods]: '-61.4' }, '-61.4');
@@ -284,7 +284,7 @@ describe('Back from a list that was opened from a figure', () => {
 	const changesTable = () => tableOfChanges('Money');
 
 	it.each([
-		['a reason in "What changed"', openChanges, inTable(changesTable, 'Food: Groceries')],
+		['a reason in "What changed"', openTwoDays, inTable(changesTable, 'Food: Groceries')],
 		['a row of "Cash flow"', openFlow, inTable(tableOfFlow, 'Groceries')],
 		['a part of a row of "Cash flow"', openFlow, inTable(tableOfFlow, 'Interest')],
 		['the diagram', openFlow, inTable(() => diagram(), 'Groceries, −$602.15')]
@@ -306,7 +306,7 @@ describe('Back from a list that was opened from a figure', () => {
 
 	it('leads there also when one went on to another list', async () => {
 		addAll();
-		await openChanges(true);
+		await openTwoDays(true);
 		const find = inTable(changesTable, 'Food: Groceries');
 		await follow(find());
 		await follow(await screen.findByRole('link', { name: 'Show without this' }));
@@ -325,7 +325,7 @@ describe('Back from a list that was opened from a figure', () => {
 			...{ said: '325640.12', says: '325635.12', effect: '-5', others: '0' },
 			transactions: [{ ...it, since: 'added' }]
 		});
-		await openChanges(true);
+		await openTwoDays(true);
 		const find = () =>
 			within(screen.getByRole('region', { name: 'Changed afterwards' })).getByRole('link', {
 				name: /Late One/
