@@ -212,8 +212,8 @@ def get_budget(
 
 
 @router.put("/budget/target", status_code=status.HTTP_204_NO_CONTENT, tags=["budget"])
-def put_target(books: OpenBooks, body: TargetIn) -> Response:
-    budget.set_target(books, body)
+def put_target(books: OpenBooks, body: TargetIn, spending: bool = False) -> Response:
+    budget.set_target(books, body, spending=spending)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
