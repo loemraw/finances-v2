@@ -31,6 +31,7 @@ export interface PriceReason {
 	quantity: string;
 	from_price: string | null;
 	to_price: string | null;
+	price_change_percent: string | null;
 	is_first: boolean;
 }
 
